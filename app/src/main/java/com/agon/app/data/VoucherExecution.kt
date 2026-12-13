@@ -43,8 +43,13 @@ fun boxBalanceOf(state: AppState, wellId: String?): Long {
     return income - outcome
 }
 
-private fun auditEntry(v: Voucher, actorId: String, actorName: String, action: String, now: Long, detail: String) =
-    AuditEntry(eid(), actorId, actorName, action, v.type.label(), v.id, v.wellId, now, "${v.number} · $detail")
+private fun auditEntry(
+    v: Voucher, actorId: String, actorName: String, actorRole: Role?,
+    action: String, now: Long, detail: String
+) = AuditEntry(
+    eid(), actorId, actorName, action, v.type.label(), v.id, v.wellId, now,
+    "${v.number} · $detail", actorRole?.name, "نجاح"
+)
 
 object VoucherExecution {
 
@@ -124,8 +129,13 @@ object VoucherExecution {
             else -> Unit // سندات المياه والزيادات والتسليم: تفعيل تشغيلي بلا أثر مالي
         }
 
+        val approvalDetail = if (isWater) {
+            "اعتماد أمين الصندوق: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)} · بلا تحصيل نقدي"
+        } else {
+            "اعتماد الطرف المخول: $actorName ($actorId) · ${formatTime(now)}"
+        }
         val trail = v.auditTrail +
-            VoucherAudit(VoucherAction.APPROVED, actorId, actorName, actorRole, now, newStatus, effect, "اعتماد الطرف المخول") +
+            VoucherAudit(VoucherAction.APPROVED, actorId, actorName, actorRole, now, newStatus, effect, approvalDetail) +
             VoucherAudit(VoucherAction.EXECUTED, actorId, actorName, actorRole, now, newStatus, effect,
                 when {
                     isWater -> "تفعيل السند للضخ"
@@ -143,11 +153,16 @@ object VoucherExecution {
             expenses = expenses, purchases = purchases,
             inventoryItems = inventoryItems, stockMovements = stockMovements,
             executedTransactionIds = state.executedTransactionIds + key,
-            audit = state.audit + auditEntry(v, actorId, actorName, "اعتماد وتنفيذ سند", now,
-                "المنشئ ${v.createdByName} · المعتمد $actorName · الأثر ${formatMoney(effect)}"),
+            audit = state.audit + auditEntry(
+                v, actorId, actorName, actorRole, "اعتماد وتنفيذ سند", now,
+                "المنشئ ${v.createdByName} · المعتمد $actorName ($actorId) · تاريخ الاعتماد ${formatTime(now)} · الأثر ${formatMoney(effect)}"
+            ),
             notifications = state.notifications + AppNotification(
-                eid(), v.wellId, listOf(Role.MANAGER.name, Role.ACCOUNTANT.name, Role.OPERATOR.name),
-                "اعتماد وتنفيذ سند", "${v.number} · ${v.type.label()}", now, refId = v.id
+                eid(), v.wellId,
+                if (isWater) listOf(Role.OPERATOR.name, Role.MANAGER.name)
+                else listOf(Role.MANAGER.name, Role.ACCOUNTANT.name, Role.OPERATOR.name),
+                if (isWater) "سند مياه معتمد جاهز للضخ" else "اعتماد وتنفيذ سند",
+                "${v.number} · ${v.type.label()}", now, refId = v.id
             )
         )
         return ExecutionOutcome.Success(next, effect)

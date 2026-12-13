@@ -61,11 +61,30 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     val list = vm.visibleVouchers()
         .filter { filter == "الكل" || it.status.label() == filter || it.type.label() == filter }
         .sortedByDescending { it.createdAt }
+    var linkedBaseId by remember { mutableStateOf<String?>(null) }
+    val approvedWaterVouchers = vm.waterVouchers().filter {
+        it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+    }
     FormScreen("سندات المياه والسندات", "إنشاء سند المياه واعتماده من أمين الصندوق مباشرة — والتحصيل مستقل عن الاعتماد") {
         if (vm.canCreateWaterVoucher()) AppCard {
             SectionTitle("إنشاء سند مياه واعتماده", Icons.Default.Add)
             Text("نوع السند", style = MaterialTheme.typography.labelLarge)
-            ChipSelector(waterVoucherTypes.map { it.label() }, type.label(), { label -> type = waterVoucherTypes.first { it.label() == label } })
+            ChipSelector(waterVoucherTypes.map { it.label() }, type.label(), { label ->
+                type = waterVoucherTypes.first { it.label() == label }
+                if (type != VoucherType.INCREASE) linkedBaseId = null
+            })
+            if (type == VoucherType.INCREASE && approvedWaterVouchers.isNotEmpty()) {
+                val baseOptions: List<Pair<String?, String>> = listOf(null to "سند زيادة مستقل") +
+                    approvedWaterVouchers.map { it.id to "${it.number} · ${it.beneficiaryName}" }
+                DropdownPicker("ربط بسند مياه معتمد (اختياري)", baseOptions, linkedBaseId, { bid ->
+                    linkedBaseId = bid
+                    val base = approvedWaterVouchers.firstOrNull { it.id == bid }
+                    if (base != null) {
+                        beneficiaryId = base.beneficiaryId
+                        beneficiaryName = base.beneficiaryName
+                    }
+                })
+            }
             val benOptions: List<Pair<String?, String>> = listOf(null to "إدخال اسم يدوي") + bens.map { it.id to it.name }
             DropdownPicker("اختيار مستفيد مسجل (اختياري)", benOptions, beneficiaryId, { id ->
                 beneficiaryId = id
@@ -97,9 +116,9 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             }
             if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             PrimaryButton("حفظ واعتماد السند", {
-                val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes)
+                val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes, linkedBaseId)
                 res.onSuccess { v ->
-                    msg = null; beneficiaryName = ""; beneficiaryId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""
+                    msg = null; beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""
                     vm.showToast("تم حفظ واعتماد السند ${v.number} وأصبح جاهزاً للضخ")
                 }.onFailure { err ->
                     msg = err.message ?: "تعذّر حفظ واعتماد السند"
@@ -108,7 +127,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
         } else if (vm.role == Role.MANAGER) {
             AppCard {
                 SectionTitle("متابعة سندات المياه", Icons.Default.FactCheck)
-                Text("إنشاء سندات المياه واعتمادها من اختصاص أمين الصندوق من هذه الصفحة. يمكنك الاطلاع على السندات ومتابعة التنفيذ وإسناد المشغّلين أو رفض السند مع توثيق السبب.",
+                Text("إنشاء سندات المياه واعتمادها من اختصاص أمين الصندوق من هذه الصفحة دون اشتراط اعتماد المدير. يمكنك الاطلاع على السندات ومتابعة الضخ والتنفيذ وإسناد المشغّلين.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
@@ -198,7 +217,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     }, confirmButton = {
         Button(onClick = { vm.showToast(vm.modifyVoucher(modifyFor!!, modAmount, modNotes) ?: "تم التعديل"); modifyFor = null }) { Text("حفظ التعديل") }
     }, dismissButton = {
-        TextButton(onClick = { vm.showToast(vm.cancelVoucher(modifyFor!!, "إلغاء من المدير") ?: "تم الإلغاء"); modifyFor = null }) { Text("إلغاء السند") }
+        TextButton(onClick = { vm.showToast(vm.cancelVoucher(modifyFor!!, "إلغاء السند المعلق") ?: "تم الإلغاء"); modifyFor = null }) { Text("إلغاء السند") }
     })
 }
 
@@ -212,7 +231,12 @@ fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
     val id = vm.selectedVoucherId.collectAsState().value
     val v = id?.let { vm.voucher(it) }
     var payAmount by remember { mutableStateOf("") }
+    var payReceiptNo by remember { mutableStateOf("") }
     var showPay by remember { mutableStateOf(false) }
+    var showIncrease by remember { mutableStateOf(false) }
+    var incQty by remember { mutableStateOf("1") }
+    var incMethod by remember { mutableStateOf(PaymentMethod.CASH) }
+    var incReason by remember { mutableStateOf("") }
     var showReject by remember { mutableStateOf(false) }
     var rejectText by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
@@ -333,7 +357,29 @@ fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
             if (v.rejectReason.isNotBlank()) InfoRow("سبب الرفض", v.rejectReason)
             if (vm.canApproveVoucher(v)) PrimaryButton(vm.approvalLabel(v), { vm.showToast(vm.approveVoucher(v.id) ?: "تم الاعتماد والتنفيذ") }, icon = Icons.Default.Check)
             if (vm.canRejectVoucher(v)) SecondaryButton("رفض الطلب مع السبب", { rejectText = ""; showReject = true }, icon = Icons.Default.Cancel)
-            if (v.status == VoucherStatus.PENDING && vm.allowed(Res.WATER_VOUCHER, Cap.ARCHIVE)) SecondaryButton("إلغاء السند", { vm.showToast(vm.cancelVoucher(v.id, "إلغاء من المدير") ?: "تم الإلغاء") }, icon = Icons.Default.Cancel)
+            if (v.status == VoucherStatus.PENDING && vm.allowed(Res.WATER_VOUCHER, Cap.ARCHIVE)) SecondaryButton("إلغاء السند", { vm.showToast(vm.cancelVoucher(v.id, "إلغاء السند المعلق") ?: "تم الإلغاء") }, icon = Icons.Default.Cancel)
+        }
+        if (v.type.category() == VoucherCategory.WATER_SALE &&
+            v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+        ) {
+            val baseVoucher = v.linkedVoucherId?.let { bid -> s.vouchers.firstOrNull { it.id == bid } }
+            val linkedIncreases = s.vouchers.filter { it.linkedVoucherId == v.id }
+            AppCard {
+                SectionTitle("حماية السند المعتمد والعمليات المستقلة", Icons.Default.Lock)
+                Text("يُمنع التعديل المباشر على السند المعتمد. أي كمية أو مبلغ إضافي يُوثق بسند زيادة مستقل، والتحصيل يتم بسند قبض مستقل.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (baseVoucher != null) {
+                    InfoRow("مرتبط بالسند الأصلي", "${baseVoucher.number} · ${baseVoucher.beneficiaryName}")
+                }
+                if (linkedIncreases.isNotEmpty()) {
+                    InfoRow("سندات الزيادة المرتبطة", linkedIncreases.joinToString("، ") { "${it.number} (+${it.requestedQty})" })
+                }
+                if (vm.canCreateWaterVoucher()) {
+                    SecondaryButton("إصدار سند زيادة موثق", {
+                        incQty = "1"; incMethod = v.paymentMethod; incReason = ""; showIncrease = true
+                    }, icon = Icons.Default.Add)
+                }
+            }
         }
         AppCard {
             SectionTitle("التحصيل والدفعات المرتبطة بالسند", Icons.Default.Paid)
@@ -344,10 +390,14 @@ fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
                 InfoRow("رقم الإيصال / المستلم", "${p.receiptNo.ifBlank { p.number }} · ${p.createdByName}")
             }
             if (vm.allowed(Res.FUND, Cap.COLLECT) &&
-                (v.status == VoucherStatus.APPROVED || v.status == VoucherStatus.EXECUTED) &&
+                v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
                 v.remaining > 0
             ) {
-                PrimaryButton("تسجيل سند قبض للمتبقي", { payAmount = formatMoney(v.remaining); showPay = true }, icon = Icons.Default.Paid)
+                PrimaryButton("تسجيل سند قبض للمتبقي", {
+                    payAmount = formatMoney(v.remaining)
+                    payReceiptNo = "${v.number}-R${ps.size + 1}"
+                    showPay = true
+                }, icon = Icons.Default.Paid)
             } else if (v.remaining == 0L) {
                 StatusChip("السند مسدد بالكامل", Success)
             }
@@ -505,17 +555,42 @@ fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
         onDismissRequest = { showPay = false }, title = { Text("تسجيل سند قبض فعلي") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("المتبقي: ${moneyWithCurrency(v.remaining, v.currency)} — القبض مرتبط بهذا السند تحديدًا ولا يتجاوز المتبقي.")
+                Text("المتبقي: ${moneyWithCurrency(v.remaining, v.currency)} — القبض مستقل عن الاعتماد ويُسجّل المبلغ المستلم فعلياً فقط.")
                 AppTextField(payAmount, { payAmount = it }, "المبلغ المستلم", keyboardType = KeyboardType.Decimal)
+                AppTextField(payReceiptNo, { payReceiptNo = it }, "رقم سند القبض")
             }
         },
         confirmButton = {
             Button(onClick = {
-                val e = vm.payRemainingVoucher(v.id, payAmount)
+                val e = vm.recordReceipt(v.id, v.beneficiaryId, payAmount, payReceiptNo.ifBlank { "${v.number}-R${vm.paymentsForVoucher(v.id).size + 1}" })
                 if (e != null) msg = e else { msg = null; showPay = false; vm.showToast("تم تسجيل سند القبض وتحديث المتبقي") }
             }) { Text("تأكيد القبض") }
         },
         dismissButton = { TextButton(onClick = { showPay = false }) { Text("إلغاء") } }
+    )
+    if (showIncrease && v != null) AlertDialog(
+        onDismissRequest = { showIncrease = false },
+        title = { Text("إصدار سند زيادة موثق") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("يُنشئ سند زيادة مستقل ومعتمد مرتبط بـ ${v.number} دون تعديل السند الأصلي.", style = MaterialTheme.typography.bodySmall)
+                AppTextField(incQty, { incQty = it }, "الكمية الإضافية (${v.unit})", keyboardType = KeyboardType.Number)
+                ChipSelector(PaymentMethod.entries.map { it.label() }, incMethod.label(), { l -> incMethod = PaymentMethod.entries.first { it.label() == l } })
+                AppTextField(incReason, { incReason = it }, "سبب الزيادة الموثقة", maxLines = 2, singleLine = false)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val res = vm.createAndApproveIncreaseVoucher(v.id, incQty, "1", incMethod, incReason)
+                res.onSuccess { created ->
+                    msg = null; showIncrease = false
+                    vm.showToast("صدر سند الزيادة الموثق ${created.number}")
+                }.onFailure { err ->
+                    msg = err.message ?: "تعذّر إصدار سند الزيادة"
+                }
+            }) { Text("إصدار واعتماد") }
+        },
+        dismissButton = { TextButton(onClick = { showIncrease = false }) { Text("إلغاء") } }
     )
 }
 

@@ -154,6 +154,84 @@ fun recordVoucherChange(
 )
 
 /**
+ * المرحلة الثانية: منع التعديل المباشر على السند المعتمد/المنفذ/المغلق من جميع الأدوار.
+ * أي زيادة أو تسوية بعد الاعتماد تتم عبر مستند مستقل موثق (سند زيادة أو سند قبض).
+ */
+fun checkModifyVoucher(state: AppState, voucher: Voucher, actor: Actor): PolicyResult {
+    if (voucher.status != VoucherStatus.PENDING) {
+        return PolicyResult.Denied("يُمنع التعديل المباشر على السند بعد اعتماده أو تنفيذه — أنشئ سند زيادة أو تسوية موثقة مستقلة")
+    }
+    if (voucher.executionId != null) {
+        return PolicyResult.Denied("يُمنع التعديل المباشر على سند منفذ")
+    }
+    val isWater = voucher.type.category() == VoucherCategory.WATER_SALE
+    val cap = requireCapability(
+        state, actor,
+        if (isWater) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER,
+        Cap.EDIT, voucher.wellId
+    )
+    if (cap is PolicyResult.Denied) return cap
+    val allowedOwner = if (isWater) canManageWaterVoucher(actor.role)
+    else canManageFinancialVoucher(actor.role, voucher.createdBy, actor.id)
+    if (!allowedOwner) return PolicyResult.Denied("تعديل السند المعلق لمنشئه المخول فقط")
+    return PolicyResult.Allowed(actor.role!!)
+}
+
+/** منع الإلغاء المباشر بعد الاعتماد أو بعد بدء الضخ الفعلي. */
+fun checkCancelVoucher(state: AppState, voucher: Voucher, actor: Actor): PolicyResult {
+    if (voucher.status == VoucherStatus.CANCELLED) {
+        return PolicyResult.Denied("السند ملغى بالفعل")
+    }
+    if (voucher.status != VoucherStatus.PENDING) {
+        return PolicyResult.Denied("يُمنع إلغاء السند المعتمد أو المنفذ مباشرة — استخدم تسوية موثقة مستقلة")
+    }
+    if (voucher.executionId != null) {
+        return PolicyResult.Denied("لا يمكن إلغاء سند منفذ — استخدم تسوية موثقة")
+    }
+    val isWater = voucher.type.category() == VoucherCategory.WATER_SALE
+    if (isWater && voucher.pumpedQty > 0) {
+        return PolicyResult.Denied("لا يمكن إلغاء سند بدأ ضخه فعلياً")
+    }
+    val cap = requireCapability(
+        state, actor,
+        if (isWater) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER,
+        Cap.ARCHIVE, voucher.wellId
+    )
+    if (cap is PolicyResult.Denied) return cap
+    val allowedOwner = if (isWater) canManageWaterVoucher(actor.role)
+    else canManageFinancialVoucher(actor.role, voucher.createdBy, actor.id)
+    if (!allowedOwner) return PolicyResult.Denied("إلغاء السند لمنشئه المخول فقط")
+    return PolicyResult.Allowed(actor.role!!)
+}
+
+/** التحقق من إصدار سند زيادة موثق ومستقل مرتبط بسند مياه معتمد دون المساس بأصل السند. */
+fun checkIncreaseVoucher(
+    state: AppState,
+    baseVoucher: Voucher,
+    actor: Actor,
+    additionalQty: Int,
+    reason: String
+): PolicyResult {
+    if (baseVoucher.type.category() != VoucherCategory.WATER_SALE) {
+        return PolicyResult.Denied("سند الزيادة الموثق يُصدر لسندات بيع المياه فقط")
+    }
+    if (baseVoucher.status !in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)) {
+        return PolicyResult.Denied("سند الزيادة المستقل يتطلب وجود سند مياه معتمد")
+    }
+    if (additionalQty !in 1..9999) {
+        return PolicyResult.Denied("الكمية الإضافية يجب أن تكون بين 1 و 9999")
+    }
+    if (reason.isBlank()) {
+        return PolicyResult.Denied("سبب الزيادة الموثقة إلزامي")
+    }
+    val createCap = requireCapability(state, actor, Res.WATER_VOUCHER, Cap.CREATE, baseVoucher.wellId)
+    if (createCap is PolicyResult.Denied) return createCap
+    val approveCap = requireCapability(state, actor, Res.WATER_VOUCHER, Cap.APPROVE, baseVoucher.wellId)
+    if (approveCap is PolicyResult.Denied) return approveCap
+    return PolicyResult.Allowed(actor.role!!)
+}
+
+/**
  * المرحلة الرابعة: إنشاء سند المياه لا يُنشئ أي حركة مالية.
  * تُستدعى من AppViewModel.createVoucher لضمان عدم تسجيل قبض تلقائي.
  */

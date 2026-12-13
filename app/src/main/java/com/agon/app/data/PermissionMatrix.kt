@@ -346,6 +346,7 @@ object CentralPermissions {
         "حفظ الملاحظة الرقابية" to (Res.AUDIT_NOTE to Cap.AUDIT),
         "سند مياه جديد" to (Res.WATER_VOUCHER to Cap.CREATE),
         "حفظ واعتماد السند" to (Res.WATER_VOUCHER to Cap.APPROVE),
+        "إصدار سند زيادة موثق" to (Res.WATER_VOUCHER to Cap.CREATE),
         "مشاركة السند PDF" to (Res.WATER_VOUCHER to Cap.EXPORT),
         "حفظ السند PDF" to (Res.WATER_VOUCHER to Cap.EXPORT),
         "مشاركة كصورة" to (Res.WATER_VOUCHER to Cap.EXPORT),

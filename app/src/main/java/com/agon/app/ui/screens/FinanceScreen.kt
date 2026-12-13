@@ -114,13 +114,16 @@ private fun PaymentsTab(vm: AppViewModel) {
             if (e != null) msg = e else { msg = null; amount = ""; note = ""; vm.showToast("تم تسجيل الدفعة وربطها") }
         }, icon = Icons.Default.Check)
     }
-    SectionTitle("سندات عليها متبقي — دفع لاحق للمدير فقط", Icons.Default.Receipt)
-    vouchers.filter { it.status == VoucherStatus.APPROVED && it.paymentMethod != PaymentMethod.CASH }.forEach { v ->
+    SectionTitle("سندات معتمدة عليها متبقي — تسوية بسند قبض", Icons.Default.Receipt)
+    vouchers.filter {
+        it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+            it.remaining > 0
+    }.forEach { v ->
         AppCard {
             InfoRow(v.number, moneyWithCurrency(v.remaining, v.currency))
             InfoRow("المستفيد", v.beneficiaryName)
-            if (vm.allowed(Res.FUND, Cap.COLLECT)) SecondaryButton("دفع المتبقي", { vm.showToast(vm.payRemainingVoucher(v.id, formatMoney(v.remaining)) ?: "تم الدفع") }, icon = Icons.Default.Paid)
-            else Text("الدفع بعد الاعتماد يقتصر على المدير", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (vm.allowed(Res.FUND, Cap.COLLECT)) SecondaryButton("دفع المتبقي", { vm.showToast(vm.payRemainingVoucher(v.id, formatMoney(v.remaining)) ?: "تم تسجيل سند القبض") }, icon = Icons.Default.Paid)
+            else Text("تسوية المتبقي بسند قبض من اختصاص أمين الصندوق فقط", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
     SectionTitle("مشتريات عليها متبقي — دفع لاحق للمورد", Icons.Default.ShoppingCart)

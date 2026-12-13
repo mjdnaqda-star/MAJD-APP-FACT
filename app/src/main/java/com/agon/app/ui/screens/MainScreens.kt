@@ -111,7 +111,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 }
                 SectionTitle("آخر السندات", Icons.Default.ListAlt)
                 val recent = vm.visibleVouchers().sortedByDescending { it.createdAt }.take(4)
-                if (recent.isEmpty()) EmptyState("لا توجد سندات بعد — ابدأ بإنشاء سند مياه من شاشة السندات.")
+                if (recent.isEmpty()) EmptyState("لا توجد سندات مسجلة في هذا البئر حالياً.")
                 else recent.forEach { v ->
                     AppCard {
                         InfoRow(v.number, v.status.label())
@@ -885,12 +885,17 @@ fun AssistantScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     }
     if (preview) ConfirmDialog(
         title = "معاينة وتأكيد يدوي",
-        message = "سند مياه للمستفيد «$ben» بمبلغ ${formatMoney(parseMoney(amount))} وكمية $qty. سيُنشأ السند بحالة انتظار الاعتماد مع دفعة حسب طريقة الدفع المختارة لاحقًا. هل تؤكد التنفيذ؟",
-        confirmLabel = "تأكيد إنشاء السند",
+        message = "سند مياه للمستفيد «$ben» بمبلغ ${formatMoney(parseMoney(amount))} وكمية $qty. سيُحفظ السند ويُعتمد من أمين الصندوق مباشرة دون تحصيل نقدي تلقائي. هل تؤكد التنفيذ؟",
+        confirmLabel = "حفظ واعتماد السند",
         onConfirm = {
-            val e = vm.createVoucher(VoucherType.WATER, null, ben, amount, PaymentMethod.CASH, "", qty, "مسودة مؤكدة من المساعد")
+            val res = vm.createAndApproveWaterVoucher(VoucherType.WATER, null, ben, PaymentMethod.CASH, qty, notes = "مسودة مؤكدة من المساعد")
             preview = false
-            if (e != null) vm.showToast(e) else { vm.showToast("تم إنشاء السند"); onNavigate(Routes.VOUCHERS) }
+            res.onSuccess {
+                vm.showToast("تم حفظ واعتماد السند ${it.number}")
+                onNavigate(Routes.VOUCHERS)
+            }.onFailure { err ->
+                vm.showToast(err.message ?: "تعذّر إنشاء السند")
+            }
         },
         onDismiss = { preview = false }
     )

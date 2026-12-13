@@ -430,7 +430,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         qtyText: String,
         durationText: String = "1",
         discountText: String = "0",
-        notes: String = ""
+        notes: String = "",
+        linkedVoucherId: String? = null
     ): Result<Voucher> {
         val wid = wellId ?: return Result.failure(IllegalStateException("اختر البئر"))
         val check = checkCreateVoucher(state.value, session?.userId ?: "", role, wid, type)
@@ -440,6 +441,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         guard(Res.WATER_VOUCHER, Cap.CREATE, wid)?.let { return Result.failure(IllegalStateException(it)) }
         guard(Res.WATER_VOUCHER, Cap.APPROVE, wid)?.let { return Result.failure(IllegalStateException(it)) }
+
+        if (linkedVoucherId != null) {
+            if (type != VoucherType.INCREASE) {
+                return Result.failure(IllegalStateException("الربط بسند سابق متاح لسندات الزيادة الموثقة فقط"))
+            }
+            val base = state.value.vouchers.firstOrNull { it.id == linkedVoucherId && it.wellId == wid }
+                ?: return Result.failure(IllegalStateException("السند الأصلي غير موجود في هذا البئر"))
+            if (base.type.category() != VoucherCategory.WATER_SALE ||
+                base.status !in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+            ) {
+                return Result.failure(IllegalStateException("سند الزيادة المستقل يُربط بسند مياه معتمد فقط"))
+            }
+        }
 
         val well = state.value.wells.firstOrNull { it.id == wid }
             ?: return Result.failure(IllegalStateException("بيانات البئر غير متوفرة"))
@@ -460,13 +474,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val executionId = "EX-$id"
         var createdVoucher: Voucher? = null
 
-        val ok = repo.transact(VoucherExecution.keyFor(id)) { s ->
+        val ok = repo.transactGuarded(VoucherExecution.keyFor(id), state.value.actor(), Res.WATER_VOUCHER, Cap.APPROVE, wid) { s ->
             val (no, counters) = nextNo(well.code, type.name, s.counters)
             val detail = buildString {
                 append("الطريقة: ${well.saleMethod.label()}")
                 if (well.saleMethod != SaleMethod.QUANTITY) append(" · المدة: $duration")
                 if (notes.isNotBlank()) append(" · ${notes.trim()}")
             }
+            val approvalNote = "اعتماد أمين الصندوق: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)} · بلا قبض تلقائي"
             val v = Voucher(
                 id = id, number = no, wellId = wid, orgId = well.orgId, type = type,
                 beneficiaryId = beneficiaryId, beneficiaryName = beneficiaryName.trim(),
@@ -478,14 +493,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 approvedBy = actorName, approvedAt = now,
                 createdBy = actorId, createdByName = actorName, createdAt = now,
                 wellName = well.name, wellCode = well.code, managerName = well.managerName,
-                notes = detail, creatorRole = role, requiredApproverRole = Role.TREASURER,
+                notes = detail, linkedVoucherId = linkedVoucherId,
+                creatorRole = role, requiredApproverRole = Role.TREASURER,
                 approverId = actorId, approverName = actorName, approverRole = role,
                 executionId = executionId, executedAt = now, effectAmount = 0L,
                 auditTrail = listOf(
                     VoucherAudit(VoucherAction.CREATED, actorId, actorName, role, now, VoucherStatus.PENDING, 0L,
                         "إنشاء سند مياه · ${moneyWithCurrency(rawTotal, well.currency)} · $qty ${well.unitName}"),
                     VoucherAudit(VoucherAction.APPROVED, actorId, actorName, role, now, VoucherStatus.APPROVED, 0L,
-                        "حفظ واعتماد فوري من أمين الصندوق (بلا قبض تلقائي)"),
+                        approvalNote),
                     VoucherAudit(VoucherAction.EXECUTED, actorId, actorName, role, now, VoucherStatus.APPROVED, 0L,
                         "جاهز للضخ لدى موظف التشغيل")
                 )
@@ -502,12 +518,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     listOf(Role.OPERATOR, Role.MANAGER),
                     id
                 ),
-                audit = s.audit + audit(
-                    "إنشاء واعتماد سند مياه",
-                    type.label(),
-                    id,
-                    "$no · ${moneyWithCurrency(rawTotal, well.currency)} · معتمد بلا تحصيل نقدي",
-                    wid
+                audit = s.audit + AuditEntry(
+                    id = uid("A"),
+                    actorId = actorId,
+                    actorName = actorName,
+                    action = "إنشاء واعتماد سند مياه",
+                    entity = type.label(),
+                    entityId = id,
+                    wellId = wid,
+                    at = now,
+                    details = "$no · المعتمد: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)} · ${moneyWithCurrency(rawTotal, well.currency)} · معتمد بلا تحصيل نقدي",
+                    actorRole = role?.name,
+                    result = "نجاح"
                 )
             )
         }
@@ -518,6 +540,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             Result.failure(IllegalStateException("تعذّر حفظ واعتماد السند"))
         }
+    }
+
+    /**
+     * إصدار سند زيادة موثق ومستقل مرتبط بسند مياه معتمد دون تعديل السند الأصلي مباشرة.
+     */
+    fun createAndApproveIncreaseVoucher(
+        baseVoucherId: String,
+        additionalQtyText: String,
+        durationText: String = "1",
+        method: PaymentMethod = PaymentMethod.CASH,
+        reason: String
+    ): Result<Voucher> {
+        val wid = wellId ?: return Result.failure(IllegalStateException("اختر البئر"))
+        val base = state.value.vouchers.firstOrNull { it.id == baseVoucherId && it.wellId == wid }
+            ?: return Result.failure(IllegalStateException("السند الأصلي غير موجود"))
+        val qty = additionalQtyText.toIntOrNull()
+            ?: return Result.failure(IllegalStateException("أدخل كمية إضافية صحيحة"))
+        val check = checkIncreaseVoucher(state.value, base, state.value.actor(), qty, reason)
+        if (check is PolicyResult.Denied) {
+            guard(Res.WATER_VOUCHER, Cap.CREATE, wid)
+            return Result.failure(IllegalStateException(check.reason))
+        }
+        return createAndApproveWaterVoucher(
+            type = VoucherType.INCREASE,
+            beneficiaryId = base.beneficiaryId,
+            beneficiaryName = base.beneficiaryName,
+            method = method,
+            qtyText = qty.toString(),
+            durationText = durationText,
+            discountText = "0",
+            notes = "زيادة موثقة على ${base.number}: ${reason.trim()}",
+            linkedVoucherId = base.id
+        )
     }
 
     /** الإنشاء: سند المياه لأمين الصندوق فقط، والسندات المالية للمدير أو المحاسب. */
@@ -537,9 +592,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val well = currentWell ?: return "بيانات البئر غير متوفرة"
         val amount = parseMoney(amountText)
         if (amount <= 0) return "أدخل مبلغًا صحيحًا"
-        if (type == VoucherType.WATER && beneficiaryName.isBlank()) return "أدخل اسم المستفيد أو اختره من القائمة"
-        val qty = qtyText.toIntOrNull()?.coerceIn(1, 9999) ?: return "أدخل كمية صحيحة"
         val isWater = type.category() == VoucherCategory.WATER_SALE
+        if (isWater && beneficiaryName.isBlank()) return "أدخل اسم المستفيد أو اختره من القائمة"
+        val qty = qtyText.toIntOrNull()?.coerceIn(1, 9999) ?: return "أدخل كمية صحيحة"
         val id = uid("V")
         val now = nowMillis()
         val reqRole = approverRoleFor(type, role)
@@ -605,15 +660,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelVoucher(id: String, reason: String = ""): String? {
         val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
+        val check = checkCancelVoucher(state.value, v, state.value.actor())
+        if (check is PolicyResult.Denied) {
+            if (v.status != VoucherStatus.PENDING) {
+                repo.mutate { s ->
+                    s.copy(audit = s.audit + audit("محاولة إلغاء سند معتمد", v.type.label(), id,
+                        "${v.number} · ${check.reason}", v.wellId).copy(result = "مرفوض"))
+                }
+            }
+            return check.reason
+        }
         guard(if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER, Cap.ARCHIVE, v.wellId)?.let { return it }
-        val allowedActor = if (v.type.category() == VoucherCategory.WATER_SALE)
-            canManageWaterVoucher(role) else canManageFinancialVoucher(role, v.createdBy, session?.userId)
-        if (!allowedActor) return "إلغاء السند لمنشئه المخول فقط"
-        if (v.type.category() == VoucherCategory.FINANCIAL_ADMIN && v.executionId != null)
-            return "لا يمكن إلغاء سند منفذ — استخدم تسوية موثقة"
-        if (v.type.category() == VoucherCategory.WATER_SALE && v.pumpedQty > 0)
-            return "لا يمكن إلغاء سند بدأ ضخه فعلياً"
-        if (v.status == VoucherStatus.CANCELLED) return "السند ملغى بالفعل"
         val now = nowMillis()
         repo.mutate { s ->
             s.copy(
@@ -630,11 +687,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun modifyVoucher(id: String, newAmountText: String, newNotes: String): String? {
         val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
+        val check = checkModifyVoucher(state.value, v, state.value.actor())
+        if (check is PolicyResult.Denied) {
+            if (v.status != VoucherStatus.PENDING) {
+                repo.mutate { s ->
+                    s.copy(audit = s.audit + audit("محاولة تعديل مباشر على سند معتمد", v.type.label(), id,
+                        "${v.number} · ${check.reason}", v.wellId).copy(result = "مرفوض"))
+                }
+            }
+            return check.reason
+        }
         guard(if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER, Cap.EDIT, v.wellId)?.let { return it }
-        val allowedActor = if (v.type.category() == VoucherCategory.WATER_SALE)
-            canManageWaterVoucher(role) else canManageFinancialVoucher(role, v.createdBy, session?.userId)
-        if (!allowedActor) return "تعديل السند لمنشئه المخول فقط"
-        if (v.status != VoucherStatus.PENDING) return "التعديل متاح للسند المعلق فقط — يُمنع تعديل السند المعتمد"
         val amount = parseMoney(newAmountText)
         if (amount <= 0) return "أدخل مبلغًا صحيحًا"
         val now = nowMillis()
@@ -695,14 +758,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val purchase = purchaseId?.let { id -> s.purchases.firstOrNull { it.id == id && it.wellId == wid } }
         val expense = expenseId?.let { id -> s.expenses.firstOrNull { it.id == id && it.wellId == wid } }
         if (v != null) {
+            if (v.type.category() == VoucherCategory.WATER_SALE) {
+                if (v.status !in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)) {
+                    return "لا يُسجّل تحصيل لسند مياه غير معتمد — اعتمد السند أولاً ثم أصدر سند قبض مستقل"
+                }
+                return payRemainingVoucher(v.id, amountText)
+            }
             if (v.status == VoucherStatus.APPROVED) {
-                if (!can(Perm.PAY_REMAINING)) return "الدفع بعد الاعتماد يقتصر على المدير"
-                if (v.paymentMethod == PaymentMethod.CASH) return "السند النقدي لا يقبل دفعًا إضافيًا"
+                if (!(can(Perm.PAY_REMAINING) || can(Perm.COLLECT))) return "تسوية المتبقي لأمين الصندوق المخول فقط"
             } else if (!can(Perm.RECORD_PAYMENT)) return "لا تملك صلاحية تسجيل دفعة"
             if (v.status == VoucherStatus.CANCELLED || v.status == VoucherStatus.CLOSED) return "السند مغلق أو ملغى"
             if (amount > v.remaining) return "المبلغ أكبر من المتبقي"
         } else if (purchase != null) {
-            if (!can(Perm.PAY_REMAINING)) return "الدفع اللاحق للمشتريات يقتصر على المدير"
+            if (!(can(Perm.PAY_REMAINING) || can(Perm.DISBURSE))) return "الدفع اللاحق للمشتريات لأمين الصندوق المخول فقط"
             if (purchase.status != DocStatus.APPROVED && purchase.status != DocStatus.EXECUTED) return "الشراء غير معتمد اعتمادًا مزدوجًا"
             if (amount > purchase.remaining) return "المبلغ أكبر من المتبقي"
         } else if (expense != null) {
@@ -1443,7 +1511,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /* ------------------- صلاحيات المدير العام (المرحلة الثانية) -------------- */
     /** طلبات الاعتماد التي تخص المدير: الطلبات المالية والإدارية التي أنشأها المحاسب. */
     fun pendingManagerApprovals() = visibleVouchers().filter {
-        it.status == VoucherStatus.PENDING && approverRoleFor(it.type, it.creatorRole) == Role.MANAGER
+        it.status == VoucherStatus.PENDING &&
+            it.type.category() != VoucherCategory.WATER_SALE &&
+            approverRoleFor(it.type, it.creatorRole) == Role.MANAGER
     }.sortedByDescending { it.createdAt }
     fun waterVoucherApprovals() = emptyList<Voucher>()
     fun canRejectVoucher(v: Voucher) = checkReject(state.value, v, state.value.actor()) is PolicyResult.Allowed
