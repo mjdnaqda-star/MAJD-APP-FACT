@@ -1,0 +1,2099 @@
+package com.agon.app.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.agon.app.data.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.security.SecureRandom
+import java.util.UUID
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo = AppRepository(app.applicationContext)
+    val state: StateFlow<AppState> = repo.state
+    private val secureRandom = SecureRandom()
+
+    private val _toast = MutableStateFlow<String?>(null)
+    val toast: StateFlow<String?> = _toast.asStateFlow()
+    private val _selectedVoucherId = MutableStateFlow<String?>(null)
+    private val _runningSessionId = MutableStateFlow<String?>(null)
+    val selectedVoucherId: StateFlow<String?> = _selectedVoucherId.asStateFlow()
+    private val _diagnostics = MutableStateFlow<List<String>>(emptyList())
+    val diagnostics: StateFlow<List<String>> = _diagnostics.asStateFlow()
+
+    init { viewModelScope.launch { repo.load() } }
+
+    fun showToast(msg: String?) { _toast.value = msg }
+    fun clearToast() { _toast.value = null }
+    fun selectVoucher(id: String?) { _selectedVoucherId.value = id }
+
+    /* ----------------------------- الجلسة والصلاحيات ---------------------------- */
+    val session: Session? get() = state.value.session
+    val role: Role? get() = session?.role
+    val wellId: String? get() = session?.activeWellId
+    val currentWell: Well? get() = state.value.wells.firstOrNull { it.id == wellId }
+    val currentUser: User? get() = state.value.users.firstOrNull { it.id == session?.userId }
+    val actorName: String get() = if (role == Role.DEVELOPER) "المطوّر الأساسي" else (currentUser?.name ?: "مستخدم")
+
+    fun can(perm: Perm) = hasPerm(state.value, perm)
+
+    /** فحص الصلاحية الدقيقة للواجهة. */
+    /** فحص صلاحية زر فعلي بالاسم — من السجل المركزي. */
+    fun buttonAllowed(label: String) = CentralPermissions.buttonAllowed(state.value, label)
+    fun allowed(res: Res, cap: Cap, targetWellId: String? = null): Boolean =
+        CentralPermissions.require(state.value, state.value.actor(), res, cap, targetWellId) is PolicyResult.Allowed
+
+    /** حارس منطق الأعمال: يرفض العملية ويسجّل المحاولة المرفوضة في سجل التدقيق. */
+    private fun guard(res: Res, cap: Cap, targetWellId: String? = null): String? {
+        val actor = state.value.actor()
+        val check = CentralPermissions.require(state.value, actor, res, cap, targetWellId)
+        if (check is PolicyResult.Denied) {
+            repo.mutate { st -> st.copy(audit = st.audit + AuditEntry(
+                uid("A"), actor.id, actor.name, "محاولة ${cap.label()} على ${res.label()}",
+                res.label(), "-", targetWellId ?: wellId, nowMillis(), check.reason,
+                actor.role?.name, "مرفوض")) }
+            return check.reason
+        }
+        return null
+    }
+    fun canNavigate(route: String) = canOpen(state.value, route)
+    /** عنوان لوحة الدخول الخاصة بالدور الحالي. */
+    fun boardTitle() = role?.boardTitle() ?: "الرئيسية"
+    fun visibleScreens() = allScreens.filter { it.showInDrawer && canNavigate(it.route) }
+        .map { if (it.route == Routes.DASHBOARD && role != Role.DEVELOPER) it.copy(title = boardTitle()) else it }
+    private fun uid(prefix: String) = "$prefix-" + UUID.randomUUID().toString().take(8).uppercase()
+    private fun secureCode(prefix: String): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val sb = StringBuilder(prefix).append('-')
+        repeat(8) { sb.append(alphabet[secureRandom.nextInt(alphabet.length)]) }
+        return sb.toString()
+    }
+    private fun audit(action: String, entity: String, id: String, details: String = "", well: String? = wellId) =
+        AuditEntry(uid("A"), session?.userId ?: "SYSTEM", actorName, action, entity, id, well,
+            nowMillis(), details, role?.name, "نجاح")
+    private fun notify(title: String, body: String, roles: List<Role>, refId: String = "") =
+        AppNotification(uid("N"), wellId, roles.map { it.name }, title, body, nowMillis(), refId = refId)
+    private fun nextNo(well: String, kind: String, counters: Map<String, Long>): Pair<String, Map<String, Long>> {
+        val key = "$well|$kind"
+        val n = (counters[key] ?: 0L) + 1L
+        return Pair("$well-$kind-${n.toString().padStart(6, '0')}", counters + (key to n))
+    }
+
+    fun touchSession() {
+        val s = state.value.session ?: return
+        val now = nowMillis()
+        if (isSessionExpired(state.value, now)) {
+            repo.mutate { st ->
+                st.copy(session = null, audit = st.audit + AuditEntry(
+                    uid("A"), s.userId, actorName, "انتهاء مهلة الجلسة", "الجلسة", s.userId,
+                    s.activeWellId, now, "تسجيل خروج تلقائي بعد انتهاء المهلة"
+                ))
+            }
+            _selectedVoucherId.value = null
+            _toast.value = "انتهت مهلة الجلسة — يرجى تسجيل الدخول مجدداً"
+            return
+        }
+        val ref = if (s.lastActiveAt > 0L) s.lastActiveAt else s.loginAt
+        if (now - ref > 60_000L) {
+            repo.mutate { st -> st.copy(session = st.session?.copy(lastActiveAt = now)) }
+        }
+    }
+
+    fun login(loginIdRaw: String, password: String): String? {
+        val loginId = loginIdRaw.trim()
+        if (loginId.isEmpty() || password.isEmpty()) return "أدخل معرف الدخول وكلمة المرور"
+        val now = nowMillis()
+        val devSession = SecurityManager.developerSession(loginId, password)?.copy(lastActiveAt = now)
+        if (devSession != null) {
+            repo.mutate { s -> expire(s).copy(session = devSession, audit = s.audit + audit("دخول المطوّر", "الجلسة", "DEV", "دخول آمن", null)) }
+            return null
+        }
+        val user = state.value.users.firstOrNull { it.loginId == loginId || it.phone == loginId }
+            ?: return "الحساب غير موجود أو غير معتمد"
+        if (!user.active) return "الحساب موقوف — راجع الإدارة"
+        if (user.passwordHash != hashPassword(password)) return "كلمة المرور غير صحيحة"
+        val memberships = state.value.memberships.filter {
+            it.userId == user.id && it.status == MembershipStatus.ACTIVE
+        }
+        if (memberships.isEmpty()) {
+            repo.mutate { s -> expire(s).copy(session = Session(user.id, Role.OPERATOR, null, now, now)) }
+            return null
+        }
+        if (memberships.size > 1) {
+            repo.mutate { s -> expire(s).copy(session = Session(user.id, memberships.first().role, null, now, now)) }
+            return null
+        }
+        val m = memberships.first()
+        repo.mutate { s ->
+            expire(s).copy(
+                session = Session(user.id, m.role, m.wellId, now, now),
+                audit = s.audit + AuditEntry(uid("A"), user.id, user.name, "تسجيل دخول", "الجلسة", user.id, m.wellId, now, m.role.label(), m.role.name, "نجاح")
+            )
+        }
+        return null
+    }
+
+    private fun expire(s: AppState): AppState {
+        val now = nowMillis()
+        return s.copy(invitations = s.invitations.map {
+            if (it.status == InviteStatus.PENDING && it.expiresAt < now) it.copy(status = InviteStatus.EXPIRED) else it
+        })
+    }
+
+    fun logout() {
+        repo.mutate { s ->
+            s.copy(session = null, audit = s.audit + audit("تسجيل خروج", "الجلسة", session?.userId ?: "-", well = null))
+        }
+        _selectedVoucherId.value = null
+    }
+
+    fun membershipsForSession() = state.value.memberships.filter {
+        it.userId == session?.userId && it.status == MembershipStatus.ACTIVE
+    }
+
+    fun selectWell(id: String): String? {
+        val m = membershipsForSession().firstOrNull { it.wellId == id } ?: return "لا تملك عضوية فعالة في هذا البئر"
+        val now = nowMillis()
+        repo.mutate { s -> s.copy(session = s.session?.copy(activeWellId = id, role = m.role, lastActiveAt = now)) }
+        return null
+    }
+
+    /* ----------------------------- المؤسسات والآبار ---------------------------- */
+    fun createOrganization(name: String, code: String): String? {
+        guard(Res.WELL_SETTINGS, Cap.CREATE)?.let { return it }
+        if (!can(Perm.MANAGE_PLATFORM)) return "الصلاحية للمطوّر فقط"
+        if (name.isBlank()) return "أدخل اسم المؤسسة"
+        val org = Organization(uid("ORG"), name.trim(), code.ifBlank { uid("CODE") }, nowMillis())
+        repo.mutate { s -> s.copy(organizations = s.organizations + org, audit = s.audit + audit("إنشاء مؤسسة", "مؤسسة", org.id, org.name, null)) }
+        return null
+    }
+
+    fun createWell(name: String, code: String, orgId: String, location: String, managerName: String, managerPhone: String, energy: EnergyType, saleMethod: SaleMethod, currency: Currency, priceText: String, unit: String): String? {
+        guard(Res.WELL_SETTINGS, Cap.CREATE)?.let { return it }
+        if (!can(Perm.MANAGE_WELLS)) return "لا تملك صلاحية إنشاء بئر"
+        if (name.isBlank() || orgId.isBlank()) return "أدخل اسم البئر واختر المؤسسة"
+        val price = parseMoney(priceText)
+        if (price <= 0) return "أدخل سعرًا صحيحًا"
+        val pendingAuth = state.value.memberships.firstOrNull { it.userId == session?.userId && it.wellId.startsWith("PENDING") }
+        val effectiveOrgId = pendingAuth?.orgId ?: orgId
+        val well = Well(
+            id = uid("W"), orgId = effectiveOrgId, name = name.trim(), code = code.ifBlank { uid("WC") },
+            location = location, managerName = managerName.ifBlank { currentWell?.managerName ?: "مدير البئر" },
+            managerPhone = managerPhone, energy = energy, saleMethod = saleMethod, currency = currency,
+            pricePerUnit = price, unitName = unit.ifBlank { "خزان" }, createdAt = nowMillis()
+        )
+        repo.mutate { s ->
+            val pendingMemberships = s.memberships.map {
+                if (it.userId == session?.userId && it.wellId.startsWith("PENDING")) it.copy(wellId = well.id, orgId = well.orgId) else it
+            }
+            val activated = pendingMemberships.any { it.userId == session?.userId && it.wellId == well.id }
+            s.copy(
+                wells = s.wells + well, memberships = pendingMemberships,
+                session = if (activated) s.session?.copy(activeWellId = well.id) else s.session,
+                audit = s.audit + audit("إنشاء بئر بتفويض واعتماده", "بئر", well.id, well.name, well.id),
+                notifications = s.notifications + notify("بئر جديد", well.name, listOf(Role.DEVELOPER, Role.MANAGER), well.id)
+            )
+        }
+        return null
+    }
+
+    fun updateWell(well: Well): String? {
+        guard(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS, well.id)?.let { return it }
+        if (!can(Perm.MANAGE_WELLS)) return "لا تملك صلاحية تعديل إعدادات البئر"
+        if (state.value.wells.none { it.id == well.id }) return "البئر غير موجود"
+        repo.mutate { s -> s.copy(wells = s.wells.map { if (it.id == well.id) well else it }, audit = s.audit + audit("تعديل إعدادات البئر", "بئر", well.id,
+            "السابق: ${s.wells.firstOrNull { it.id == well.id }?.let { "${it.name} / ${formatMoney(it.pricePerUnit)}" } ?: "-"} → الجديد: ${well.name} / ${formatMoney(well.pricePerUnit)}", well.id)) }
+        return null
+    }
+
+    /* -------------------------------- الدعوات -------------------------------- */
+    fun canCreateManagerInvite(): Boolean =
+        checkCreateManagerInvite(state.value, state.value.actor()) is PolicyResult.Allowed
+
+    fun canCreateStaffInvite(targetWellId: String? = wellId): Boolean =
+        checkCreateStaffInvite(state.value, state.value.actor(), targetWellId, Role.ACCOUNTANT) is PolicyResult.Allowed
+
+    fun canCancelInvite(inv: Invitation): Boolean =
+        checkCancelInvite(state.value, state.value.actor(), inv) is PolicyResult.Allowed
+
+    fun canReissueInvite(inv: Invitation): Boolean =
+        checkReissueInvite(state.value, state.value.actor(), inv) is PolicyResult.Allowed
+
+    fun inviteFormDenialReason(): String? {
+        val actor = state.value.actor()
+        val result = if (actor.role == Role.DEVELOPER) {
+            checkCreateManagerInvite(state.value, actor)
+        } else {
+            checkCreateStaffInvite(state.value, actor, wellId, Role.ACCOUNTANT)
+        }
+        return (result as? PolicyResult.Denied)?.reason
+    }
+
+    fun createManagerInvite(
+        orgId: String,
+        wellId: String?,
+        phone: String,
+        allowCreateWell: Boolean,
+        managerName: String = "",
+        allowedPermissions: List<Perm> = emptyList()
+    ): String? {
+        val actor = state.value.actor()
+        val now = nowMillis()
+        return repo.executeInvite { st ->
+            InviteExecution.createManagerInvite(
+                state = st,
+                actor = actor,
+                orgId = orgId,
+                wellId = wellId,
+                phone = phone,
+                allowCreateWell = allowCreateWell,
+                managerName = managerName,
+                allowedPermissions = allowedPermissions,
+                inviteId = uid("INV"),
+                code = secureCode("INV-MGR"),
+                now = now,
+                auditId = uid("A")
+            )
+        }
+    }
+
+    fun createStaffInvite(
+        phone: String,
+        targetRole: Role,
+        targetName: String = "",
+        requestedWellId: String? = wellId
+    ): String? {
+        val actor = state.value.actor()
+        val now = nowMillis()
+        return repo.executeInvite { st ->
+            InviteExecution.createStaffInvite(
+                state = st,
+                actor = actor,
+                requestedWellId = requestedWellId,
+                phone = phone,
+                targetRole = targetRole,
+                targetName = targetName,
+                inviteId = uid("INV"),
+                code = secureCode("INV-STF"),
+                now = now,
+                auditId = uid("A")
+            )
+        }
+    }
+
+    fun cancelInvite(id: String): String? {
+        val actor = state.value.actor()
+        val now = nowMillis()
+        return repo.executeInvite { st ->
+            InviteExecution.cancelInvite(
+                state = st,
+                actor = actor,
+                inviteId = id,
+                now = now,
+                auditId = uid("A")
+            )
+        }
+    }
+
+    /** إعادة إصدار دعوة برمز آمن جديد مع إلغاء الدعوة السابقة تلقائياً. */
+    fun reissueInvite(id: String): String? {
+        val actor = state.value.actor()
+        val now = nowMillis()
+        return repo.executeInvite { st ->
+            val existing = st.invitations.firstOrNull { it.id == id }
+            val prefix = if (existing?.role == Role.MANAGER) "INV-MGR" else "INV-STF"
+            InviteExecution.reissueInvite(
+                state = st,
+                actor = actor,
+                inviteId = id,
+                replacementId = uid("INV"),
+                replacementCode = secureCode(prefix),
+                now = now,
+                auditId = uid("A")
+            )
+        }
+    }
+
+    /** التحقق الصحيح من رمز الدعوة عند التسجيل: ذري، مرة واحدة، ومقيد بالهاتف والمؤسسة والبئر والدور. */
+    fun acceptInvite(codeRaw: String, phoneRaw: String, name: String, password: String): String? {
+        val now = nowMillis()
+        val code = codeRaw.trim().uppercase()
+        val existingId = state.value.invitations.firstOrNull { it.code.equals(code, ignoreCase = true) }?.id
+        return repo.executeInvite(key = existingId?.let { "invite-accept:$it" }) { st ->
+            InviteExecution.acceptInvite(
+                state = st,
+                codeRaw = codeRaw,
+                phoneRaw = phoneRaw,
+                name = name,
+                password = password,
+                userId = uid("U"),
+                membershipId = uid("M"),
+                notificationId = uid("N"),
+                now = now,
+                auditId = uid("A")
+            )
+        }
+    }
+
+    fun rejectInvite(codeRaw: String, phoneRaw: String): String? {
+        val code = codeRaw.trim().uppercase(); val phone = phoneRaw.trim()
+        val inv = state.value.invitations.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: return "رمز الدعوة غير صحيح"
+        if (inv.phone != phone) return "رقم الهاتف لا يطابق الدعوة"
+        if (inv.status != InviteStatus.PENDING) return "الدعوة غير معلقة"
+        repo.mutate { s -> s.copy(invitations = s.invitations.map { if (it.id == inv.id) it.copy(status = InviteStatus.REJECTED, attempts = it.attempts + "رفض: $phone") else it }, audit = s.audit + AuditEntry(uid("A"), "-", phone, "رفض دعوة", "دعوة", inv.id, inv.wellId, nowMillis(), inv.code)) }
+        return null
+    }
+
+    /** استعادة الوصول: يجب أن يطابق رمز دعوة مقبول سابقًا لنفس الهاتف. */
+    fun recoverAccess(phoneRaw: String, codeRaw: String, newPassword: String): String? {
+        val phone = phoneRaw.trim(); val code = codeRaw.trim().uppercase()
+        val user = state.value.users.firstOrNull { it.phone == phone || it.loginId == phone } ?: return "لا يوجد حساب بهذا الرقم"
+        val inv = state.value.invitations.firstOrNull { it.code.equals(code, ignoreCase = true) }
+            ?: return "رمز الدعوة السابق غير صحيح"
+        if (inv.phone != phone) return "الرمز غير مرتبط بهذا الرقم"
+        if (inv.status != InviteStatus.ACCEPTED) return "الرمز غير مقبول أو ملغى"
+        if (newPassword.length < 6) return "كلمة المرور 6 أحرف على الأقل"
+        repo.mutate { s -> s.copy(users = s.users.map { if (it.id == user.id) it.copy(passwordHash = hashPassword(newPassword)) else it }, audit = s.audit + AuditEntry(uid("A"), user.id, user.name, "استعادة الوصول", "حساب", user.id, inv.wellId, nowMillis(), "تحقق برمز دعوة مقبول")) }
+        return null
+    }
+
+    /* ------------------------------- المستفيدون ------------------------------- */
+    fun beneficiaries() = state.value.beneficiaries.filter { it.wellId == wellId && !it.archived }
+    fun addBeneficiary(name: String, phone: String, address: String, notes: String): String? {
+        guard(Res.BENEFICIARY, Cap.CREATE)?.let { return it }
+        if (!can(Perm.MANAGE_BENEFICIARIES)) return "لا تملك صلاحية إضافة مستفيد"
+        if (name.isBlank()) return "أدخل اسم المستفيد"
+        val wid = wellId ?: return "اختر البئر"
+        val b = Beneficiary(uid("B"), wid, name.trim(), phone, address, notes, createdAt = nowMillis())
+        repo.mutate { s -> s.copy(beneficiaries = s.beneficiaries + b, audit = s.audit + audit("إضافة مستفيد", "مستفيد", b.id, b.name, wid)) }
+        return null
+    }
+    fun archiveBeneficiary(id: String): String? {
+        guard(Res.BENEFICIARY, Cap.ARCHIVE)?.let { return it }
+        if (!can(Perm.MANAGE_BENEFICIARIES)) return "غير مصرح"
+        repo.mutate { s -> s.copy(beneficiaries = s.beneficiaries.map { if (it.id == id && it.wellId == wellId) it.copy(archived = true) else it }, audit = s.audit + audit("أرشفة مستفيد", "مستفيد", id, well = wellId)) }
+        return null
+    }
+
+    /* -------------------------------- السندات -------------------------------- */
+    fun vouchers() = state.value.vouchers.filter { it.wellId == wellId }
+    fun visibleVouchers() = vouchersVisibleTo(state.value, role, session?.userId, wellId)
+    fun financialVouchers(type: VoucherType? = null) = visibleVouchers().filter {
+        it.type.category() == VoucherCategory.FINANCIAL_ADMIN && (type == null || it.type == type)
+    }
+    fun waterVouchers() = visibleVouchers().filter { it.type.category() == VoucherCategory.WATER_SALE }
+    fun voucher(id: String) = visibleVouchers().firstOrNull { it.id == id }
+    fun paymentsForVoucher(id: String) = state.value.payments.filter { it.voucherId == id && it.wellId == wellId }
+    fun voucherAudit(id: String) = voucher(id)?.auditTrail.orEmpty()
+    fun operators() = members().filter { it.role == Role.OPERATOR && it.status == MembershipStatus.ACTIVE }.mapNotNull { m ->
+        state.value.users.firstOrNull { it.id == m.userId }?.let { m.userId to it.name }
+    }
+    fun collectors() = members().filter { it.role == Role.TREASURER && it.status == MembershipStatus.ACTIVE }.mapNotNull { m ->
+        state.value.users.firstOrNull { it.id == m.userId }?.let { m.userId to it.name }
+    }
+    fun distributors() = members().filter { it.role == Role.DISTRIBUTOR && it.status == MembershipStatus.ACTIVE }.mapNotNull { m ->
+        state.value.users.firstOrNull { it.id == m.userId }?.let { m.userId to it.name }
+    }
+    fun canCreateWaterVoucher() = allowed(Res.WATER_VOUCHER, Cap.CREATE) && allowed(Res.WATER_VOUCHER, Cap.APPROVE)
+    fun canCreateFinancialVoucher() = role?.let { canCreateVoucher(it, VoucherType.DISBURSEMENT) } == true
+    fun canApproveVoucher(v: Voucher) = checkApproval(state.value, v, session?.userId ?: "", role) is PolicyResult.Allowed
+    fun approvalLabel(v: Voucher): String {
+        val r = approverRoleFor(v.type, v.creatorRole) ?: return "اعتماد"
+        return if (v.type.category() == VoucherCategory.WATER_SALE) "اعتماد وتفعيل (أمين الصندوق)"
+        else "اعتماد وتنفيذ (${r.label()})"
+    }
+    fun requiredApproverLabel(v: Voucher) = approverRoleFor(v.type, v.creatorRole)?.label() ?: "-"
+
+    /** حساب مبلغ سند المياه تلقائياً وفق إعدادات البئر وطريقة البيع. */
+    fun calculateWaterVoucherTotal(well: Well?, qty: Int, durationUnits: Int = 1): Long {
+        if (well == null || qty <= 0) return 0L
+        val dur = durationUnits.coerceAtLeast(1)
+        return when (well.saleMethod) {
+            SaleMethod.QUANTITY -> well.pricePerUnit * qty
+            SaleMethod.TIME -> well.pricePerUnit * dur
+            SaleMethod.MIXED -> well.pricePerUnit * qty * dur
+        }
+    }
+
+    /**
+     * دورة أمين الصندوق المتكاملة من الصفحة نفسها:
+     * إنشاء السند + التحقق من اكتمال البيانات + الاعتماد الفوري + التحويل لقائمة الضخ — دون تسجيل أي قبض نقدي تلقائي.
+     */
+    fun createAndApproveWaterVoucher(
+        type: VoucherType = VoucherType.WATER,
+        beneficiaryId: String?,
+        beneficiaryName: String,
+        method: PaymentMethod,
+        qtyText: String,
+        durationText: String = "1",
+        discountText: String = "0",
+        notes: String = ""
+    ): Result<Voucher> {
+        val wid = wellId ?: return Result.failure(IllegalStateException("اختر البئر"))
+        val check = checkCreateVoucher(state.value, session?.userId ?: "", role, wid, type)
+        if (check is PolicyResult.Denied) return Result.failure(IllegalStateException(check.reason))
+        if (type.category() != VoucherCategory.WATER_SALE) {
+            return Result.failure(IllegalStateException("هذه الدورة لسندات المياه فقط"))
+        }
+        guard(Res.WATER_VOUCHER, Cap.CREATE, wid)?.let { return Result.failure(IllegalStateException(it)) }
+        guard(Res.WATER_VOUCHER, Cap.APPROVE, wid)?.let { return Result.failure(IllegalStateException(it)) }
+
+        val well = state.value.wells.firstOrNull { it.id == wid }
+            ?: return Result.failure(IllegalStateException("بيانات البئر غير متوفرة"))
+        if (beneficiaryName.isBlank()) return Result.failure(IllegalStateException("أدخل اسم المستفيد أو اختره من القائمة"))
+        val qty = qtyText.toIntOrNull() ?: return Result.failure(IllegalStateException("أدخل كمية صحيحة"))
+        if (qty <= 0 || qty > 9999) return Result.failure(IllegalStateException("الكمية يجب أن تكون بين 1 و 9999"))
+        val duration = durationText.toIntOrNull()?.coerceIn(1, 9999) ?: 1
+        val rawTotal = calculateWaterVoucherTotal(well, qty, duration)
+        if (rawTotal <= 0L) return Result.failure(IllegalStateException("سعر الوحدة في إعدادات البئر غير صحيح"))
+        val discount = parseMoney(discountText)
+        if (discount < 0L || discount >= rawTotal) {
+            return Result.failure(IllegalStateException("الخصم يجب أن يكون أقل من إجمالي السند"))
+        }
+
+        val id = uid("V")
+        val now = nowMillis()
+        val actorId = session?.userId ?: "-"
+        val executionId = "EX-$id"
+        var createdVoucher: Voucher? = null
+
+        val ok = repo.transact(VoucherExecution.keyFor(id)) { s ->
+            val (no, counters) = nextNo(well.code, type.name, s.counters)
+            val detail = buildString {
+                append("الطريقة: ${well.saleMethod.label()}")
+                if (well.saleMethod != SaleMethod.QUANTITY) append(" · المدة: $duration")
+                if (notes.isNotBlank()) append(" · ${notes.trim()}")
+            }
+            val v = Voucher(
+                id = id, number = no, wellId = wid, orgId = well.orgId, type = type,
+                beneficiaryId = beneficiaryId, beneficiaryName = beneficiaryName.trim(),
+                amount = rawTotal, paidAmount = 0L, discount = discount,
+                currency = well.currency, paymentMethod = method,
+                requestedQty = qty, unit = well.unitName, priceSnapshot = well.pricePerUnit,
+                energy = well.energy, saleMethod = well.saleMethod,
+                status = VoucherStatus.APPROVED,
+                approvedBy = actorName, approvedAt = now,
+                createdBy = actorId, createdByName = actorName, createdAt = now,
+                wellName = well.name, wellCode = well.code, managerName = well.managerName,
+                notes = detail, creatorRole = role, requiredApproverRole = Role.TREASURER,
+                approverId = actorId, approverName = actorName, approverRole = role,
+                executionId = executionId, executedAt = now, effectAmount = 0L,
+                auditTrail = listOf(
+                    VoucherAudit(VoucherAction.CREATED, actorId, actorName, role, now, VoucherStatus.PENDING, 0L,
+                        "إنشاء سند مياه · ${moneyWithCurrency(rawTotal, well.currency)} · $qty ${well.unitName}"),
+                    VoucherAudit(VoucherAction.APPROVED, actorId, actorName, role, now, VoucherStatus.APPROVED, 0L,
+                        "حفظ واعتماد فوري من أمين الصندوق (بلا قبض تلقائي)"),
+                    VoucherAudit(VoucherAction.EXECUTED, actorId, actorName, role, now, VoucherStatus.APPROVED, 0L,
+                        "جاهز للضخ لدى موظف التشغيل")
+                )
+            )
+            createdVoucher = v
+            val initialPayment = paymentsOnVoucherCreation(v) // فارغة دائماً: فصل تام عن القبض
+            s.copy(
+                vouchers = s.vouchers + v,
+                payments = s.payments + initialPayment,
+                counters = counters,
+                notifications = s.notifications + notify(
+                    "سند مياه معتمد جاهز للضخ",
+                    "$no · ${v.beneficiaryName} · $qty ${well.unitName}",
+                    listOf(Role.OPERATOR, Role.MANAGER),
+                    id
+                ),
+                audit = s.audit + audit(
+                    "إنشاء واعتماد سند مياه",
+                    type.label(),
+                    id,
+                    "$no · ${moneyWithCurrency(rawTotal, well.currency)} · معتمد بلا تحصيل نقدي",
+                    wid
+                )
+            )
+        }
+        val finalVoucher = createdVoucher
+        return if (ok && finalVoucher != null) {
+            _selectedVoucherId.value = finalVoucher.id
+            Result.success(finalVoucher)
+        } else {
+            Result.failure(IllegalStateException("تعذّر حفظ واعتماد السند"))
+        }
+    }
+
+    /** الإنشاء: سند المياه لأمين الصندوق فقط، والسندات المالية للمدير أو المحاسب. */
+    fun createVoucher(
+        type: VoucherType, beneficiaryId: String?, beneficiaryName: String, amountText: String,
+        method: PaymentMethod, paidText: String, qtyText: String, notes: String,
+        supplierId: String? = null, supplierName: String = "", itemName: String = "",
+        itemUnit: String = "", itemQty: Int = 0, receivedQty: Int = 0,
+        settlementDirection: Int = 1, invoiceNumber: String = "",
+        attachments: List<String> = emptyList()
+    ): String? {
+        val wid = wellId ?: return "اختر البئر"
+        val check = checkCreateVoucher(state.value, session?.userId ?: "", role, wid, type)
+        if (check is PolicyResult.Denied) return check.reason
+        guard(if (type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER,
+            Cap.CREATE, wid)?.let { return it }
+        val well = currentWell ?: return "بيانات البئر غير متوفرة"
+        val amount = parseMoney(amountText)
+        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
+        if (type == VoucherType.WATER && beneficiaryName.isBlank()) return "أدخل اسم المستفيد أو اختره من القائمة"
+        val qty = qtyText.toIntOrNull()?.coerceIn(1, 9999) ?: return "أدخل كمية صحيحة"
+        val isWater = type.category() == VoucherCategory.WATER_SALE
+        val id = uid("V")
+        val now = nowMillis()
+        val reqRole = approverRoleFor(type, role)
+        repo.mutate { s ->
+            val (no, counters) = nextNo(well.code, type.name, s.counters)
+            val v = Voucher(
+                id = id, number = no, wellId = wid, orgId = well.orgId, type = type,
+                beneficiaryId = beneficiaryId, beneficiaryName = beneficiaryName.trim(),
+                amount = amount, paidAmount = 0L, currency = well.currency, paymentMethod = method,
+                requestedQty = qty, unit = if (isWater) well.unitName else itemUnit,
+                priceSnapshot = well.pricePerUnit, energy = well.energy, saleMethod = well.saleMethod,
+                status = VoucherStatus.PENDING, createdBy = session?.userId ?: "-",
+                createdByName = actorName, createdAt = now, wellName = well.name,
+                wellCode = well.code, managerName = well.managerName, notes = notes,
+                maxSessions = qty.coerceIn(1, 9999), creatorRole = role,
+                requiredApproverRole = reqRole,
+                auditTrail = listOf(VoucherAudit(VoucherAction.CREATED, session?.userId ?: "-",
+                    actorName, role, now, VoucherStatus.PENDING, 0L,
+                    "النوع ${type.label()} · المبلغ ${moneyWithCurrency(amount, well.currency)}")),
+                supplierId = supplierId, supplierName = supplierName, itemName = itemName,
+                itemQty = itemQty, itemUnit = itemUnit, receivedQty = receivedQty,
+                settlementDirection = settlementDirection, invoiceNumber = invoiceNumber,
+                attachments = attachments
+            )
+            val initialPayment = paymentsOnVoucherCreation(v)
+            s.copy(
+                vouchers = s.vouchers + v, payments = s.payments + initialPayment, counters = counters,
+                notifications = s.notifications + notify("سند بانتظار اعتماد الطرف المخول", no,
+                    listOfNotNull(reqRole), id),
+                audit = s.audit + audit("إنشاء سند", type.label(), id,
+                    "$no · ${moneyWithCurrency(amount, well.currency)} · بلا قبض نقدي · المعتمد المطلوب ${reqRole?.label() ?: "-"}", wid)
+            )
+        }
+        return null
+    }
+
+    /** السندات المالية والإدارية: إنشاء موحّد مع تحديد المعتمد الإلزامي. */
+    fun createFinancialVoucher(
+        type: VoucherType, amountText: String, subject: String, method: PaymentMethod,
+        supplierId: String? = null, supplierName: String = "", itemName: String = "",
+        itemUnit: String = "", itemQty: Int = 0, receivedQty: Int = 0,
+        beneficiaryId: String? = null, settlementDirection: Int = 1,
+        invoiceNumber: String = "", notes: String = "", attachments: List<String> = emptyList()
+    ): String? {
+        if (type.category() != VoucherCategory.FINANCIAL_ADMIN) return "استخدم إنشاء سند المياه"
+        return createVoucher(type, beneficiaryId, subject, amountText, method, "", "1", notes,
+            supplierId, supplierName, itemName, itemUnit, itemQty, receivedQty,
+            settlementDirection, invoiceNumber, attachments = attachments)
+    }
+
+    /** الاعتماد = التنفيذ الذري. */
+    fun approveVoucher(id: String): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "السند غير موجود في البئر الحالي"
+        guard(if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER, Cap.APPROVE, v.wellId)?.let { return it }
+        val outcome = VoucherExecution.apply(state.value, id, session?.userId ?: "", actorName, role, nowMillis())
+        if (outcome is ExecutionOutcome.Denied) return outcome.reason
+        val next = (outcome as ExecutionOutcome.Success).state
+        val ok = repo.transact(VoucherExecution.keyFor(id)) { next }
+        if (!ok) return "منع التكرار: تم تنفيذ هذا السند مسبقاً"
+        return null
+    }
+
+    fun cancelVoucher(id: String, reason: String = ""): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
+        guard(if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER, Cap.ARCHIVE, v.wellId)?.let { return it }
+        val allowedActor = if (v.type.category() == VoucherCategory.WATER_SALE)
+            canManageWaterVoucher(role) else canManageFinancialVoucher(role, v.createdBy, session?.userId)
+        if (!allowedActor) return "إلغاء السند لمنشئه المخول فقط"
+        if (v.type.category() == VoucherCategory.FINANCIAL_ADMIN && v.executionId != null)
+            return "لا يمكن إلغاء سند منفذ — استخدم تسوية موثقة"
+        if (v.type.category() == VoucherCategory.WATER_SALE && v.pumpedQty > 0)
+            return "لا يمكن إلغاء سند بدأ ضخه فعلياً"
+        if (v.status == VoucherStatus.CANCELLED) return "السند ملغى بالفعل"
+        val now = nowMillis()
+        repo.mutate { s ->
+            s.copy(
+                vouchers = s.vouchers.map {
+                    if (it.id == id) recordVoucherChange(it, VoucherAction.CANCELLED,
+                        session?.userId ?: "-", actorName, role, now, VoucherStatus.CANCELLED,
+                        reason.ifBlank { "إلغاء السند" }) else it
+                },
+                audit = s.audit + audit("إلغاء سند", "سند", id, "${v.number} · $reason", v.wellId)
+            )
+        }
+        return null
+    }
+
+    fun modifyVoucher(id: String, newAmountText: String, newNotes: String): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
+        guard(if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER, Cap.EDIT, v.wellId)?.let { return it }
+        val allowedActor = if (v.type.category() == VoucherCategory.WATER_SALE)
+            canManageWaterVoucher(role) else canManageFinancialVoucher(role, v.createdBy, session?.userId)
+        if (!allowedActor) return "تعديل السند لمنشئه المخول فقط"
+        if (v.status != VoucherStatus.PENDING) return "التعديل متاح للسند المعلق فقط — يُمنع تعديل السند المعتمد"
+        val amount = parseMoney(newAmountText)
+        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
+        val now = nowMillis()
+        repo.mutate { s ->
+            s.copy(vouchers = s.vouchers.map {
+                if (it.id == id) recordVoucherChange(it, VoucherAction.MODIFIED,
+                    session?.userId ?: "-", actorName, role, now, it.status,
+                    "من ${formatMoney(v.amount)} إلى ${formatMoney(amount)}")
+                    .copy(amount = amount, notes = newNotes) else it
+            }, audit = s.audit + audit("تعديل سند", "سند", id, v.number, v.wellId))
+        }
+        return null
+    }
+
+    fun assignOperator(id: String, operatorId: String): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
+        guard(Res.TASK, Cap.ASSIGN, v.wellId)?.let { return it }
+        if (!can(Perm.ASSIGN_OPERATOR)) return "إسناد المشغّل للمدير فقط"
+        if (v.type.category() != VoucherCategory.WATER_SALE) return "الإسناد لسندات المياه فقط"
+        if (v.status != VoucherStatus.APPROVED) return "يُسند السند بعد اعتماده"
+        val name = state.value.users.firstOrNull { it.id == operatorId }?.name ?: return "المشغّل غير موجود"
+        val now = nowMillis()
+        repo.mutate { s -> s.copy(vouchers = s.vouchers.map {
+            if (it.id == id) recordVoucherChange(it, VoucherAction.ASSIGNED,
+                session?.userId ?: "-", actorName, role, now, it.status, name)
+                .copy(assignedOperatorId = operatorId, assignedOperatorName = name) else it
+        }, audit = s.audit + audit("إسناد مشغّل", "سند", id, "${v.number} · $name", v.wellId)) }
+        return null
+    }
+
+    /** تسوية المتبقي أو الدين عبر سند قبض مستقل — لا يتجاوز المتبقي ولا يسجّل تحصيلاً وهمياً. */
+    fun payRemainingVoucher(id: String, amountText: String): String? {
+        val v = voucher(id) ?: return "السند غير موجود"
+        guard(Res.FUND, Cap.COLLECT, v.wellId)?.let { return it }
+        if (!(can(Perm.PAY_REMAINING) || can(Perm.COLLECT))) return "تسوية المتبقي لأمين الصندوق المخول فقط"
+        if (v.status != VoucherStatus.APPROVED && v.status != VoucherStatus.EXECUTED) return "التحصيل اللاحق متاح للسند المعتمد فقط"
+        if (v.remaining <= 0) return "لا يوجد متبقي على هذا السند"
+        val receiptNo = "${v.number}-R${state.value.payments.count { it.voucherId == id } + 1}"
+        val outcome = ReceiptExecution.apply(
+            state.value, v.wellId, state.value.actor(), id, v.beneficiaryId,
+            parseMoney(amountText), receiptNo, nowMillis()
+        )
+        if (outcome is ReceiptOutcome.Denied) return outcome.reason
+        val next = (outcome as ReceiptOutcome.Success).state
+        val ok = repo.transactGuarded(ReceiptExecution.receiptKey(receiptNo), state.value.actor(),
+            Res.FUND, Cap.COLLECT, v.wellId) { next }
+        return if (ok) null else "تم تسجيل هذا الإيصال مسبقاً"
+    }
+
+    /** تسجيل دفعة عامة: تحديد المستفيد أو السند أو المورد أو عملية الشراء. */
+    fun recordPayment(voucherId: String?, beneficiaryId: String?, supplierId: String?, purchaseId: String?, expenseId: String?, amountText: String, note: String): String? {
+        guard(Res.FUND, Cap.EXECUTE)?.let { return it }
+        val amount = parseMoney(amountText)
+        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
+        val wid = wellId ?: return "اختر البئر"
+        val s = state.value
+        val v = voucherId?.let { id -> s.vouchers.firstOrNull { it.id == id && it.wellId == wid } }
+        val purchase = purchaseId?.let { id -> s.purchases.firstOrNull { it.id == id && it.wellId == wid } }
+        val expense = expenseId?.let { id -> s.expenses.firstOrNull { it.id == id && it.wellId == wid } }
+        if (v != null) {
+            if (v.status == VoucherStatus.APPROVED) {
+                if (!can(Perm.PAY_REMAINING)) return "الدفع بعد الاعتماد يقتصر على المدير"
+                if (v.paymentMethod == PaymentMethod.CASH) return "السند النقدي لا يقبل دفعًا إضافيًا"
+            } else if (!can(Perm.RECORD_PAYMENT)) return "لا تملك صلاحية تسجيل دفعة"
+            if (v.status == VoucherStatus.CANCELLED || v.status == VoucherStatus.CLOSED) return "السند مغلق أو ملغى"
+            if (amount > v.remaining) return "المبلغ أكبر من المتبقي"
+        } else if (purchase != null) {
+            if (!can(Perm.PAY_REMAINING)) return "الدفع اللاحق للمشتريات يقتصر على المدير"
+            if (purchase.status != DocStatus.APPROVED && purchase.status != DocStatus.EXECUTED) return "الشراء غير معتمد اعتمادًا مزدوجًا"
+            if (amount > purchase.remaining) return "المبلغ أكبر من المتبقي"
+        } else if (expense != null) {
+            if (!(can(Perm.DISBURSE) || can(Perm.PAY_REMAINING))) return "لا تملك صلاحية الصرف"
+            if (expense.status != DocStatus.APPROVED && expense.status != DocStatus.EXECUTED) return "المصروف غير معتمد"
+            if (amount > expense.remaining) return "المبلغ أكبر من المتبقي"
+        } else if (!can(Perm.RECORD_PAYMENT)) return "لا تملك صلاحية تسجيل دفعة"
+        repo.mutate { st ->
+            val p = Payment(uid("P"), uid("PAY"), wid, voucherId = voucherId, beneficiaryId = beneficiaryId,
+                supplierId = supplierId, purchaseId = purchaseId, expenseId = expenseId,
+                amount = amount, currency = currentWell?.currency ?: Currency.YER,
+                method = PaymentMethod.CASH, kind = when {
+                    purchase != null -> PaymentKind.PURCHASE
+                    expense != null -> PaymentKind.EXPENSE
+                    supplierId != null -> PaymentKind.SUPPLIER
+                    v != null -> PaymentKind.REMAINING
+                    else -> PaymentKind.COLLECTION
+                },
+                beforeApproval = v?.status == VoucherStatus.PENDING, createdBy = session?.userId ?: "-",
+                createdByName = actorName, createdAt = nowMillis(), note = note)
+            var vouchers = st.vouchers
+            if (v != null) vouchers = vouchers.map { if (it.id == v.id) it.copy(paidAmount = it.paidAmount + amount) else it }
+            var purchases = st.purchases
+            if (purchase != null) purchases = purchases.map { if (it.id == purchase.id) it.copy(paid = it.paid + amount) else it }
+            var expenses = st.expenses
+            if (expense != null) expenses = expenses.map { if (it.id == expense.id) it.copy(paid = it.paid + amount) else it }
+            st.copy(vouchers = vouchers, purchases = purchases, expenses = expenses, payments = st.payments + p,
+                audit = st.audit + audit("تسجيل دفعة", "دفعة", p.id, note, wid))
+        }
+        return null
+    }
+
+    /* --------------------------------- الضخ ---------------------------------- */
+    fun pumpingSessions(voucherId: String) = state.value.pumpingSessions.filter { it.voucherId == voucherId && it.wellId == wellId }.sortedBy { it.seq }
+    fun pumpableVouchers() = visibleVouchers().filter {
+        it.type.category() == VoucherCategory.WATER_SALE && it.status == VoucherStatus.APPROVED &&
+            !it.pumpingLocked && it.pumpRemaining > 0 &&
+            (role != Role.OPERATOR || it.assignedOperatorId == null || it.assignedOperatorId == session?.userId)
+    }
+
+    fun addPumpingSession(
+        voucherId: String, qtyText: String, meterBefore: String, meterAfter: String, note: String,
+        durationText: String = "", fuelText: String = "", kwhText: String = "",
+        solarText: String = "", generatorHoursText: String = "", energySource: String = "",
+        stopReason: String = ""
+    ): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        val pumpingCheck = checkPumpingPermission(state.value, state.value.actor(), v)
+        if (pumpingCheck is PolicyResult.Denied) {
+            guard(Res.PUMPING, Cap.EXECUTE, v.wellId)
+            return pumpingCheck.reason
+        }
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        val actor = state.value.actor()
+        val tech = PumpingTechnical(meterBefore, meterAfter, energySource,
+            durationText.toLongOrNull() ?: 0L, parseMoney(fuelText), parseMoney(kwhText),
+            solarText, generatorHoursText.toLongOrNull() ?: 0L, stopReason, note)
+        val outcome = PumpingExecution.record(state.value, actor, v, qty, tech, nowMillis())
+        if (outcome is PumpingOutcome.Denied) return outcome.reason
+        val next = (outcome as PumpingOutcome.Success).state
+        val ok = repo.transactGuarded(PumpingExecution.completeKey(outcome.sessionId), actor,
+            Res.PUMPING, Cap.EXECUTE, v.wellId) { next }
+        return if (ok) null else "رُفض تسجيل الجلسة أو سُجّلت مسبقاً"
+    }
+
+    /** بدء عملية ضخ مستقلة (تُنهى لاحقاً بـ completePumping). */
+    fun startPumping(voucherId: String, meterBefore: String, energySource: String): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        val check = checkPumpingPermission(state.value, state.value.actor(), v)
+        if (check is PolicyResult.Denied) return check.reason
+        val actor = state.value.actor()
+        val outcome = PumpingExecution.start(state.value, actor, v,
+            PumpingTechnical(meterBefore = meterBefore, energySource = energySource), nowMillis())
+        if (outcome is PumpingOutcome.Denied) return outcome.reason
+        _runningSessionId.value = (outcome as PumpingOutcome.Success).sessionId
+        repo.mutate { outcome.state }
+        return null
+    }
+
+    /** إنهاء الجلسة: الكمية المنفذة فقط + المتبقي + القراءات + سبب التوقف + بيانات الطاقة. */
+    fun completePumping(sessionId: String, qtyText: String, meterAfter: String,
+                        durationText: String, fuelText: String, kwhText: String,
+                        solarText: String, generatorHoursText: String,
+                        stopReason: String, note: String): String? {
+        guard(Res.PUMPING, Cap.EXECUTE)?.let { return it }
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        val actor = state.value.actor()
+        val tech = PumpingTechnical(meterAfter = meterAfter, durationMinutes = durationText.toLongOrNull() ?: 0L,
+            fuelLiters = parseMoney(fuelText), energyKwh = parseMoney(kwhText), solarReading = solarText,
+            generatorHours = generatorHoursText.toLongOrNull() ?: 0L, stopReason = stopReason, note = note)
+        val outcome = PumpingExecution.complete(state.value, actor, sessionId, qty, tech, nowMillis())
+        if (outcome is PumpingOutcome.Denied) return outcome.reason
+        val next = (outcome as PumpingOutcome.Success).state
+        val ok = repo.transactGuarded(PumpingExecution.completeKey(sessionId), actor,
+            Res.PUMPING, Cap.EXECUTE, wellId) { next }
+        if (ok) _runningSessionId.value = null
+        return if (ok) null else "رُفض الإنهاء أو أُنهيت الجلسة مسبقاً"
+    }
+
+    val runningSessionId: StateFlow<String?> = _runningSessionId
+    fun runningSessions() = state.value.pumpingSessions.filter {
+        it.wellId == wellId && it.status == "RUNNING" && it.operatorId == session?.userId
+    }
+    fun equipmentStatuses() = state.value.equipmentStatuses.filter { it.wellId == wellId }
+    fun operationReports() = state.value.operationReports.filter { it.wellId == wellId }
+
+    fun setEquipmentStatus(name: String, status: String, note: String): String? {
+        guard(Res.EQUIPMENT, Cap.CREATE)?.let { return it }
+        if (name.isBlank() || status.isBlank()) return "أدخل اسم المعدة وحالتها"
+        val wid = wellId ?: return "اختر البئر"; val actor = state.value.actor(); val id = uid("EQ")
+        repo.mutate { st -> st.copy(
+            equipmentStatuses = st.equipmentStatuses + EquipmentStatus(id, wid, name.trim(),
+                status.trim(), note, actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("تسجيل حالة المعدات", status.trim(), id, name.trim(), wid)) }
+        return null
+    }
+
+    fun reportFault(description: String): String? {
+        guard(Res.MAINTENANCE, Cap.CREATE)?.let { return it }
+        return recordFault("عطل", description)
+    }
+
+    fun requestMaintenance(description: String): String? {
+        guard(Res.MAINTENANCE, Cap.CREATE)?.let { return it }
+        return recordFault("طلب صيانة", description)
+    }
+
+    /** تسجيل الكمية المتبقية كأثر موثق دون اعتبارها منفذة. */
+    fun recordRemaining(voucherId: String, note: String): String? {
+        guard(Res.PUMPING, Cap.CREATE)?.let { return it }
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        val actor = state.value.actor(); val now = nowMillis()
+        repo.mutate { st -> st.copy(
+            vouchers = st.vouchers.map { if (it.id == voucherId) it.copy(
+                auditTrail = it.auditTrail + VoucherAudit(VoucherAction.REMAINING, actor.id,
+                    actor.name, actor.role, now, it.status, 0L,
+                    "المتبقي ${it.pumpRemaining} ${it.unit} · ${note.ifBlank { "تسجيل متبقي" }}")) else it },
+            audit = st.audit + audit("تسجيل الكمية المتبقية", v.type.label(), voucherId,
+                "المتبقي ${v.pumpRemaining} ${v.unit} — لم تُعتبر منفذة", v.wellId)) }
+        return null
+    }
+
+    /** إرسال تقرير تشغيل محسوب من جلسات الضخ الفعلية. */
+    fun submitOperationReport(period: String): String? {
+        guard(Res.REPORT, Cap.SUBMIT)?.let { return it }
+        val wid = wellId ?: return "اختر البئر"
+        val data = OperationReports.build(state.value, wid)
+        val actor = state.value.actor(); val id = uid("OPR")
+        repo.mutate { st -> st.copy(
+            operationReports = st.operationReports + OperationReport(id, wid, period, data.lines,
+                data.sessions, data.totalQty, data.totalMinutes, actor.id, actor.name, nowMillis()),
+            pumpingSessions = st.pumpingSessions.map { if (it.wellId == wid && it.status != "RUNNING") it.copy(reportSent = true) else it },
+            audit = st.audit + audit("إرسال تقرير التشغيل", "تقرير", id,
+                "$period · ${data.sessions} جلسة · ${data.totalQty} وحدة", wid)) }
+        return null
+    }
+
+    fun readyForDeliveryVouchers() = visibleVouchers().filter {
+        it.type.category() == VoucherCategory.WATER_SALE &&
+            it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+            it.pumpedQty > it.deliveredQty
+    }
+
+    fun deliveries(voucherId: String) = state.value.deliveries.filter { it.voucherId == voucherId && it.wellId == wellId }
+    fun addDelivery(voucherId: String, qtyText: String, responsible: String, note: String): String? {
+        val v = voucher(voucherId) ?: return "السند غير موجود"
+        guard(Res.DELIVERY, Cap.CREATE, v.wellId)?.let { return it }
+        if (!(can(Perm.RECORD_DELIVERY) || can(Perm.DELIVER))) return "تسجيل التسليم للموزّع المخول فقط"
+        if (v.status != VoucherStatus.APPROVED && v.status != VoucherStatus.EXECUTED && v.status != VoucherStatus.CLOSED) {
+            return "التسليم للسند المعتمد فقط"
+        }
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        if (qty <= 0) return "الكمية يجب أن تكون أكبر من صفر"
+        if (qty > v.pumpedQty - v.deliveredQty) return "لا يمكن تسليم أكثر من الكمية المضخوخة المتبقية (${v.pumpedQty - v.deliveredQty})"
+        repo.mutate { s ->
+            val (no, counters) = nextNo(currentWell?.code ?: "W", "DLV", s.counters)
+            val d = Delivery(uid("D"), no, voucherId, v.wellId, qty, responsible.ifBlank { actorName }, nowMillis(), note)
+            val newDelivered = v.deliveredQty + qty
+            val canClose = newDelivered >= v.requestedQty && v.remaining == 0L && v.pumpingLocked
+            s.copy(
+                deliveries = s.deliveries + d, counters = counters,
+                vouchers = s.vouchers.map {
+                    if (it.id == voucherId) it.copy(
+                        deliveredQty = newDelivered,
+                        status = if (canClose) VoucherStatus.CLOSED else it.status,
+                        auditTrail = it.auditTrail + VoucherAudit(
+                            VoucherAction.EXECUTED, session?.userId ?: "-", actorName, role,
+                            nowMillis(), if (canClose) VoucherStatus.CLOSED else it.status, 0L,
+                            "تسليم دفعة $qty ${v.unit} · المتبقي للتسليم ${(v.pumpedQty - newDelivered).coerceAtLeast(0)}"
+                        )
+                    ) else it
+                },
+                audit = s.audit + audit("تسليم دفعة", "سند", voucherId, "$no · $qty ${v.unit}", v.wellId)
+            )
+        }
+        return null
+    }
+
+    /* -------------------------- المالية: المصروفات -------------------------- */
+    fun expenses() = state.value.expenses.filter { it.wellId == wellId }
+    fun createExpense(category: String, amountText: String, reason: String, method: PaymentMethod): String? =
+        createFinancialVoucher(VoucherType.DISBURSEMENT, amountText, category, method,
+            notes = "$category: $reason")
+
+    private fun approval() = Approval(session?.userId ?: "-", actorName, nowMillis())
+    private fun buildDisbursementVoucher(st: AppState, wid: String, amount: Long, name: String, method: PaymentMethod, refId: String): Pair<Voucher, Map<String, Long>> {
+        val well = st.wells.firstOrNull { it.id == wid }
+        val (no, counters) = nextNo(well?.code ?: "W", "DIS", st.counters)
+        val v = Voucher(uid("V"), no, wid, well?.orgId ?: "", VoucherType.DISBURSEMENT, null, name,
+            amount, 0L, 0L, well?.currency ?: Currency.YER, method, 1, well?.unitName ?: "",
+            well?.pricePerUnit ?: 0L, well?.energy ?: EnergyType.DIESEL, well?.saleMethod ?: SaleMethod.QUANTITY,
+            VoucherStatus.APPROVED, actorName, nowMillis(), session?.userId ?: "-", actorName, nowMillis(),
+            well?.name ?: "", well?.code ?: "", well?.managerName ?: "", "مرتبط بـ $refId",
+            maxSessions = 1)
+        return v to counters
+    }
+    fun approveExpenseManager(id: String): String? {
+        val e = expenses().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.EXPENSE, Cap.APPROVE, e.wellId)?.let { return it }
+        if (!can(Perm.APPROVE_MANAGER)) return "الموافقة الأولى للمدير فقط"
+        if (e.createdBy == session?.userId) return "يُمنع اعتماد المصروف الذي أنشأه المستخدم نفسه"
+        if (e.status != DocStatus.WAITING_MANAGER) return "الطلب ليس بانتظار موافقة المدير"
+        repo.mutate { s -> s.copy(expenses = s.expenses.map { if (it.id == id) it.copy(managerApproval = approval(), status = DocStatus.WAITING_ACCOUNTANT) else it }, audit = s.audit + audit("موافقة المدير على مصروف", "مصروف", id, e.number, e.wellId)) }
+        return null
+    }
+    fun approveExpenseAccountant(id: String): String? {
+        val e = expenses().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.EXPENSE, Cap.APPROVE, e.wellId)?.let { return it }
+        if (!can(Perm.APPROVE_ACCOUNTANT)) return "الموافقة الثانية للمحاسب فقط"
+        if (e.createdBy == session?.userId) return "يُمنع اعتماد المصروف الذي أنشأه المستخدم نفسه"
+        if (e.status != DocStatus.WAITING_ACCOUNTANT) return "الطلب ليس بانتظار موافقة المحاسب"
+        if (e.managerApproval?.userId == session?.userId) return "يُمنع جمع الموافقتين في شخص واحد"
+        repo.mutate { s ->
+            val (v, counters) = buildDisbursementVoucher(s, e.wellId, e.amount, "مصروف: ${e.category}", e.paymentMethod, e.number)
+            s.copy(expenses = s.expenses.map { if (it.id == id) it.copy(accountantApproval = approval(), status = DocStatus.APPROVED, voucherId = v.id) else it },
+                vouchers = s.vouchers + v, counters = counters,
+                notifications = s.notifications + notify("اكتمال الاعتماد المزدوج", e.number, listOf(Role.TREASURER, Role.MANAGER), id),
+                audit = s.audit + audit("موافقة المحاسب على مصروف", "مصروف", id, e.number, e.wellId))
+        }
+        return null
+    }
+    fun rejectExpense(id: String): String? {
+        val e = expenses().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.EXPENSE, Cap.REJECT, e.wellId)?.let { return it }
+        if (!(can(Perm.APPROVE_MANAGER) || can(Perm.APPROVE_ACCOUNTANT))) return "غير مصرح"
+        repo.mutate { s -> s.copy(expenses = s.expenses.map { if (it.id == id && it.wellId == wellId) it.copy(status = DocStatus.REJECTED) else it }, audit = s.audit + audit("رفض مصروف", "مصروف", id, well = e.wellId)) }
+        return null
+    }
+    fun disburseExpense(id: String, amountText: String): String? {
+        val e = expenses().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.FUND, Cap.DISBURSE, e.wellId)?.let { return it }
+        if (!can(Perm.DISBURSE)) return "صرف المصروف المعتمد لأمين الصندوق فقط"
+        if (e.status != DocStatus.APPROVED && e.status != DocStatus.EXECUTED) return "لا صرف قبل اكتمال موافقتي المدير والمحاسب"
+        if (e.managerApproval == null || e.accountantApproval == null) return "موافقتا المدير والمحاسب مطلوبتان قبل الصرف"
+        if (e.voucherId != null && state.value.executedTransactionIds.contains(VoucherExecution.disburseKey(e.voucherId)))
+            return "تم صرف هذا السند مسبقاً — يُمنع التكرار"
+        val amount = parseMoney(amountText)
+        if (amount <= 0 || amount > e.remaining) return "المبلغ غير صحيح أو أكبر من المتبقي"
+        repo.mutate { s ->
+            val p = Payment(uid("P"), uid("PAY"), e.wellId, expenseId = id, voucherId = e.voucherId,
+                amount = amount, currency = e.currency, method = PaymentMethod.CASH, kind = PaymentKind.EXPENSE,
+                beforeApproval = false, createdBy = session?.userId ?: "-", createdByName = actorName,
+                createdAt = nowMillis(), note = "صرف مصروف ${e.number}")
+            val done = e.paid + amount >= e.amount
+            val nextIds = if (done && e.voucherId != null) s.executedTransactionIds + VoucherExecution.disburseKey(e.voucherId) else s.executedTransactionIds
+            s.copy(
+                expenses = s.expenses.map { if (it.id == id) it.copy(paid = it.paid + amount, status = if (done) DocStatus.EXECUTED else it.status) else it },
+                payments = s.payments + p,
+                executedTransactionIds = nextIds,
+                audit = s.audit + audit("صرف مصروف", "مصروف", id, moneyWithCurrency(amount, e.currency), e.wellId)
+            )
+        }
+        return null
+    }
+
+    /* -------------------------- المالية: المشتريات ------------------------- */
+    fun purchases() = state.value.purchases.filter { it.wellId == wellId }
+    fun suppliers() = state.value.suppliers.filter { it.wellId == wellId && !it.archived }
+    fun addSupplier(name: String, phone: String, notes: String): String? {
+        val wid = wellId ?: return "اختر البئر"
+        guard(Res.PURCHASE, Cap.CREATE, wid)?.let { return it }
+        if (!can(Perm.MANAGE_FINANCE)) return "غير مصرح"
+        if (name.isBlank()) return "أدخل اسم المورد"
+        val sup = Supplier(uid("S"), wid, name.trim(), phone, notes, createdAt = nowMillis())
+        repo.mutate { s -> s.copy(suppliers = s.suppliers + sup, audit = s.audit + audit("إضافة مورد", "مورد", sup.id, sup.name, wid)) }
+        return null
+    }
+    fun createPurchase(supplierId: String?, supplierName: String, item: String, qtyText: String, unit: String, priceText: String, method: PaymentMethod, note: String): String? {
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        val unitPrice = parseMoney(priceText)
+        if (qty <= 0 || unitPrice <= 0) return "أدخل كمية وسعرًا صحيحين"
+        if (item.isBlank()) return "أدخل اسم الصنف"
+        return createFinancialVoucher(VoucherType.PURCHASE, formatMoney(unitPrice * qty),
+            supplierName.ifBlank { "مورد" }, method, supplierId, supplierName, item, unit, qty,
+            qty, invoiceNumber = note, notes = item)
+    }
+
+    fun approvePurchaseManager(id: String): String? {
+        val p = purchases().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.PURCHASE, Cap.APPROVE, p.wellId)?.let { return it }
+        if (!can(Perm.APPROVE_MANAGER)) return "الموافقة الأولى للمدير فقط"
+        if (p.createdBy == session?.userId) return "يُمنع اعتماد الشراء الذي أنشأه المستخدم نفسه"
+        if (p.status != DocStatus.WAITING_MANAGER) return "الطلب ليس بانتظار موافقة المدير"
+        repo.mutate { s -> s.copy(purchases = s.purchases.map { if (it.id == id) it.copy(managerApproval = approval(), status = DocStatus.WAITING_ACCOUNTANT) else it }, audit = s.audit + audit("موافقة المدير على شراء", "شراء", id, p.number, p.wellId)) }
+        return null
+    }
+    fun approvePurchaseAccountant(id: String): String? {
+        val p = purchases().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.PURCHASE, Cap.APPROVE, p.wellId)?.let { return it }
+        if (!can(Perm.APPROVE_ACCOUNTANT)) return "الموافقة الثانية للمحاسب فقط"
+        if (p.createdBy == session?.userId) return "يُمنع اعتماد الشراء الذي أنشأه المستخدم نفسه"
+        if (p.status != DocStatus.WAITING_ACCOUNTANT) return "الطلب ليس بانتظار موافقة المحاسب"
+        if (p.managerApproval?.userId == session?.userId) return "يُمنع جمع الموافقتين في شخص واحد"
+        repo.mutate { s ->
+            val (v, counters) = buildDisbursementVoucher(s, p.wellId, p.amount, "شراء: ${p.supplierName}", p.paymentMethod, p.number)
+            s.copy(purchases = s.purchases.map { if (it.id == id) it.copy(accountantApproval = approval(), status = DocStatus.APPROVED, voucherId = v.id) else it },
+                vouchers = s.vouchers + v, counters = counters,
+                notifications = s.notifications + notify("اكتمال اعتماد الشراء", p.number, listOf(Role.TREASURER, Role.MANAGER), id),
+                audit = s.audit + audit("موافقة المحاسب على شراء", "شراء", id, p.number, p.wellId))
+        }
+        return null
+    }
+    fun rejectPurchase(id: String): String? {
+        val p = purchases().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.PURCHASE, Cap.REJECT, p.wellId)?.let { return it }
+        if (!(can(Perm.APPROVE_MANAGER) || can(Perm.APPROVE_ACCOUNTANT))) return "غير مصرح"
+        repo.mutate { s -> s.copy(purchases = s.purchases.map { if (it.id == id && it.wellId == wellId) it.copy(status = DocStatus.REJECTED) else it }, audit = s.audit + audit("رفض شراء", "شراء", id, well = p.wellId)) }
+        return null
+    }
+    fun receivePurchase(id: String, qtyText: String): String? {
+        val p = purchases().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.INVENTORY, Cap.RECEIVE, p.wellId)?.let { return it }
+        if (!(can(Perm.RECEIVE_GOODS) || can(Perm.MANAGE_INVENTORY))) return "الاستلام لأمين المخزن / المدير"
+        if (p.status != DocStatus.APPROVED && p.status != DocStatus.EXECUTED) return "لا استلام قبل اكتمال الموافقتين"
+        if (p.managerApproval == null || p.accountantApproval == null) return "موافقتا المدير والمحاسب مطلوبتان قبل الاستلام"
+        if (p.voucherId != null && state.value.executedTransactionIds.contains(VoucherExecution.receiveKey(p.voucherId)))
+            return "تم الاستلام مسبقاً — يُمنع التكرار"
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        if (qty <= 0 || p.receivedQty + qty > p.qty) return "الكمية تتجاوز المطلوب"
+        repo.mutate { s ->
+            val itemName = p.item
+            val existing = s.inventoryItems.firstOrNull { it.wellId == p.wellId && it.name == itemName }
+            val newId = uid("I")
+            val items = if (existing != null) s.inventoryItems.map { if (it.id == existing.id) it.copy(qty = it.qty + qty) else it }
+                else s.inventoryItems + InventoryItem(newId, p.wellId, itemName, p.unit, qty, 0, "المخزن الرئيسي")
+            val (no, counters) = nextNo(currentWell?.code ?: "W", "RCV", s.counters)
+            val fullReceived = p.receivedQty + qty >= p.qty
+            val nextIds = if (fullReceived && p.voucherId != null) s.executedTransactionIds + VoucherExecution.receiveKey(p.voucherId) else s.executedTransactionIds
+            s.copy(
+                purchases = s.purchases.map { if (it.id == id) it.copy(receivedQty = it.receivedQty + qty, status = if (fullReceived) DocStatus.EXECUTED else it.status) else it },
+                inventoryItems = items,
+                stockMovements = s.stockMovements + StockMovement(uid("SM"), p.wellId, existing?.id ?: newId, itemName, qty, "استلام شراء", id, nowMillis(), "سند استلام $no"),
+                counters = counters,
+                executedTransactionIds = nextIds,
+                audit = s.audit + audit("استلام فعلي", "شراء", id, "$qty ${p.unit} · $no", p.wellId)
+            )
+        }
+        return null
+    }
+    fun payPurchaseRemaining(id: String, amountText: String): String? {
+        val p = purchases().firstOrNull { it.id == id } ?: return "الطلب غير موجود"
+        guard(Res.FUND, Cap.DISBURSE, p.wellId)?.let { return it }
+        if (!(can(Perm.DISBURSE) || can(Perm.PAY_REMAINING))) return "الدفع اللاحق للمشتريات لأمين الصندوق المخول"
+        if (p.status != DocStatus.APPROVED && p.status != DocStatus.EXECUTED) return "لا دفع قبل اكتمال الاعتماد المزدوج"
+        if (p.paymentMethod == PaymentMethod.CASH && p.paid > 0) return "عملية نقدية مسددة — يُمنع التكرار"
+        val amount = parseMoney(amountText)
+        if (amount <= 0 || amount > p.remaining) return "المبلغ غير صحيح أو أكبر من المتبقي"
+        repo.mutate { s ->
+            val pay = Payment(uid("P"), uid("PAY"), p.wellId, voucherId = p.voucherId, supplierId = p.supplierId,
+                purchaseId = id, amount = amount, currency = p.currency, method = PaymentMethod.CASH,
+                kind = PaymentKind.PURCHASE, beforeApproval = false, createdBy = session?.userId ?: "-",
+                createdByName = actorName, createdAt = nowMillis(), note = "دفع لاحق للمورد ${p.supplierName} · ${p.number}")
+            s.copy(purchases = s.purchases.map { if (it.id == id) it.copy(paid = it.paid + amount) else it },
+                payments = s.payments + pay,
+                audit = s.audit + audit("دفع لاحق لمورد", "شراء", id, "${moneyWithCurrency(amount, p.currency)} · ${p.number}", p.wellId))
+        }
+        return null
+    }
+
+    /* ------------------------------ المخزون والورديات ------------------------ */
+    fun inventoryItems() = state.value.inventoryItems.filter { it.wellId == wellId }
+    fun addInventoryItem(name: String, unit: String, qtyText: String, minText: String, location: String): String? {
+        guard(Res.INVENTORY, Cap.CREATE)?.let { return it }
+        if (!can(Perm.MANAGE_INVENTORY)) return "غير مصرح"
+        if (name.isBlank()) return "أدخل اسم الصنف"
+        val wid = wellId ?: return "اختر البئر"
+        val qty = qtyText.toIntOrNull() ?: 0
+        val item = InventoryItem(uid("I"), wid, name.trim(), unit, qty, minText.toIntOrNull() ?: 0, location)
+        repo.mutate { s -> s.copy(inventoryItems = s.inventoryItems + item,
+            stockMovements = s.stockMovements + StockMovement(uid("SM"), wid, item.id, item.name, qty, "جرد افتتاحي", item.id, nowMillis()),
+            audit = s.audit + audit("إضافة صنف مخزون", "مخزون", item.id, item.name, wid)) }
+        return null
+    }
+    fun adjustInventory(itemId: String, deltaText: String, note: String): String? {
+        guard(Res.INVENTORY, Cap.EDIT)?.let { return it }
+        if (!can(Perm.MANAGE_INVENTORY)) return "غير مصرح"
+        val item = inventoryItems().firstOrNull { it.id == itemId } ?: return "الصنف غير موجود"
+        val delta = deltaText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        if (delta == 0) return "أدخل فرقًا غير صفري"
+        if (item.qty + delta < 0) return "لا يمكن صرف أكثر من الرصيد المتاح"
+        repo.mutate { s -> s.copy(inventoryItems = s.inventoryItems.map { if (it.id == itemId) it.copy(qty = it.qty + delta) else it },
+            stockMovements = s.stockMovements + StockMovement(uid("SM"), item.wellId, item.id, item.name, delta, "تسوية جرد", itemId, nowMillis(), note),
+            audit = s.audit + audit("تسوية مخزون", "مخزون", itemId, "$delta ${item.unit}", item.wellId)) }
+        return null
+    }
+    fun shifts() = state.value.shifts.filter { it.wellId == wellId }
+    fun openShift(openingText: String): String? {
+        guard(Res.FUND, Cap.CREATE)?.let { return it }
+        val wid = wellId ?: return "اختر البئر"
+        val check = checkShiftOpen(state.value, state.value.actor(), wid)
+        if (check is PolicyResult.Denied) return check.reason
+        val sh = Shift(uid("SH"), wid, actorName, nowMillis(), parseMoney(openingText))
+        repo.mutate { s -> s.copy(shifts = s.shifts + sh, audit = s.audit + audit("فتح وردية", "وردية", sh.id, well = wid)) }
+        return null
+    }
+    fun closeShift(id: String, actualText: String, note: String): String? {
+        guard(Res.FUND, Cap.EDIT)?.let { return it }
+        val sh = shifts().firstOrNull { it.id == id } ?: return "الوردية غير موجودة"
+        val check = checkShiftClose(state.value, state.value.actor(), sh)
+        if (check is PolicyResult.Denied) return check.reason
+        val actual = parseMoney(actualText)
+        val income = state.value.payments.filter { it.wellId == wellId && it.createdAt >= sh.openedAt }.sumOf { it.amount }
+        val outcome = state.value.payments.filter { it.wellId == wellId && it.createdAt >= sh.openedAt && (it.kind == PaymentKind.EXPENSE || it.kind == PaymentKind.PURCHASE) }.sumOf { it.amount }
+        val expected = sh.openingBalance + income - outcome
+        repo.mutate { s -> s.copy(shifts = s.shifts.map { if (it.id == id) it.copy(status = ShiftStatus.CLOSED, closedAt = nowMillis(), actualBalance = actual, expectedBalance = expected, difference = actual - expected, note = note) else it },
+            audit = s.audit + audit("إغلاق وردية", "وردية", id, "الفرق ${formatMoney(actual - expected)}", wellId)) }
+        return null
+    }
+
+    /* --------------------------- الموظفون والإشعارات ------------------------ */
+    fun members() = state.value.memberships.filter { it.wellId == wellId }
+    fun setMemberActive(id: String, active: Boolean): String? {
+        val m = members().firstOrNull { it.id == id } ?: return "العضوية غير موجودة"
+        guard(Res.EMPLOYEE, Cap.MANAGE_USERS, m.wellId)?.let { return it }
+        if (!can(Perm.MANAGE_EMPLOYEES)) return "إدارة الموظفين للمدير فقط"
+        repo.mutate { s ->
+            val nextSession = if (!active && s.session?.userId == m.userId && s.session.activeWellId == m.wellId) null else s.session
+            s.copy(
+                memberships = s.memberships.map { if (it.id == id) it.copy(status = if (active) MembershipStatus.ACTIVE else MembershipStatus.SUSPENDED) else it },
+                session = nextSession,
+                audit = s.audit + audit(if (active) "تفعيل عضوية" else "إيقاف عضوية", "عضوية", id, well = m.wellId)
+            )
+        }
+        return null
+    }
+    fun changeMemberRole(id: String, newRole: Role): String? {
+        val m = members().firstOrNull { it.id == id } ?: return "العضوية غير موجودة"
+        guard(Res.EMPLOYEE, Cap.MANAGE_USERS, m.wellId)?.let { return it }
+        if (!can(Perm.MANAGE_EMPLOYEES)) return "إدارة الصلاحيات للمدير فقط"
+        if (newRole == Role.DEVELOPER) return "يُمنع ترقية أي حساب إلى مطوّر"
+        repo.mutate { s ->
+            val nextSession = if (s.session?.userId == m.userId && s.session.activeWellId == m.wellId) {
+                s.session.copy(role = newRole)
+            } else s.session
+            s.copy(
+                memberships = s.memberships.map { if (it.id == id) it.copy(role = newRole) else it },
+                session = nextSession,
+                audit = s.audit + audit("تغيير دور", "عضوية", id, "${m.role.label()} ← ${newRole.label()}", m.wellId)
+            )
+        }
+        return null
+    }
+    fun notifications() = state.value.notifications.filter {
+        (it.wellId == null || it.wellId == wellId) && (role?.name in it.targetRoles || role == Role.DEVELOPER)
+    }.sortedByDescending { it.createdAt }
+    fun markNotificationRead(id: String) {
+        guard(Res.REPORT, Cap.VIEW)?.let { return }
+        repo.mutate { s -> s.copy(notifications = s.notifications.map { if (it.id == id && session?.userId !in it.readBy) it.copy(readBy = it.readBy + (session?.userId ?: "-")) else it }) }
+    }
+    fun auditEntries() = state.value.audit.filter { role == Role.DEVELOPER || it.wellId == null || it.wellId == wellId }.sortedByDescending { it.at }
+
+    /* ------------------------------ الإعدادات الشاملة -------------------------------- */
+    fun setDarkMode(dark: Boolean) {
+        guard(Res.REPORT, Cap.VIEW)?.let { return }
+        updateThemeMode(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
+    }
+
+    fun updateThemeMode(mode: ThemeMode) {
+        guard(Res.REPORT, Cap.VIEW)?.let { return }
+        repo.mutate { s ->
+            s.copy(
+                settings = s.settings.copy(themeMode = mode, darkMode = mode == ThemeMode.DARK),
+                audit = s.audit + audit("تغيير المظهر", "إعدادات", mode.name, mode.label(), null)
+            )
+        }
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        guard(Res.REPORT, Cap.VIEW)?.let { return }
+        repo.mutate { s ->
+            s.copy(
+                settings = s.settings.copy(biometricEnabled = enabled),
+                audit = s.audit + audit("قفل البصمة", "إعدادات", if (enabled) "ON" else "OFF", if (enabled) "تفعيل" else "تعطيل", null)
+            )
+        }
+    }
+
+    fun setSessionTimeoutMinutes(minutes: Int) {
+        if (role != Role.DEVELOPER && !can(Perm.MANAGE_SYSTEM_SETTINGS) && !can(Perm.MANAGE_SETTINGS)) return
+        val safe = minutes.coerceIn(5, 240)
+        repo.mutate { s ->
+            s.copy(
+                settings = s.settings.copy(sessionTimeoutMinutes = safe),
+                audit = s.audit + audit("تحديث مهلة الجلسة", "إعدادات", "$safe", "$safe دقيقة", null)
+            )
+        }
+    }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        if (role != Role.DEVELOPER) return
+        repo.mutate { s ->
+            s.copy(
+                settings = s.settings.copy(autoBackupEnabled = enabled),
+                audit = s.audit + audit("النسخ الاحتياطي التلقائي", "إعدادات", if (enabled) "ON" else "OFF", "", null)
+            )
+        }
+    }
+
+    fun updatePrintSettings(paperSize: PaperSize, thermalEnabled: Boolean, printerName: String, printerAddress: String) {
+        guard(Res.REPORT, Cap.VIEW)?.let { return }
+        repo.mutate { s ->
+            s.copy(
+                settings = s.settings.copy(
+                    preferredPaperSize = paperSize,
+                    thermalPrintEnabled = thermalEnabled,
+                    pairedPrinterName = printerName,
+                    pairedPrinterAddress = printerAddress
+                ),
+                audit = s.audit + audit("تحديث إعدادات الطباعة", "طباعة", paperSize.name, printerName.ifBlank { "طابعة النظام" }, wellId)
+            )
+        }
+    }
+
+    fun auditVoucherDocumentAction(voucherId: String, actionLabel: String) {
+        val v = voucher(voucherId) ?: return
+        repo.mutate { s ->
+            s.copy(audit = s.audit + audit(actionLabel, "سند مياه", voucherId, v.number, v.wellId))
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String): String? {
+        val sess = session ?: return "لا توجد جلسة نشطة"
+        if (sess.role == Role.DEVELOPER) return "كلمة مرور المطوّر الأساسي مُدارة أمنياً عبر إعدادات المنصة"
+        val user = state.value.users.firstOrNull { it.id == sess.userId } ?: return "الحساب غير موجود"
+        if (user.passwordHash != hashPassword(currentPassword)) return "كلمة المرور الحالية غير صحيحة"
+        if (newPassword.length < 6) return "كلمة المرور الجديدة 6 أحرف على الأقل"
+        repo.mutate { s ->
+            s.copy(
+                users = s.users.map { if (it.id == user.id) it.copy(passwordHash = hashPassword(newPassword)) else it },
+                audit = s.audit + audit("تغيير كلمة المرور", "حساب", user.id, "تم التحديث بنجاح", sess.activeWellId)
+            )
+        }
+        return null
+    }
+
+    fun updatePhoneNumber(newPhoneRaw: String, currentPassword: String): String? {
+        val sess = session ?: return "لا توجد جلسة نشطة"
+        if (sess.role == Role.DEVELOPER) return "رقم المطوّر الأساسي مُدار عبر إعدادات المنصة"
+        val newPhone = newPhoneRaw.trim()
+        if (newPhone.length < 7) return "أدخل رقم هاتف صحيحاً"
+        val user = state.value.users.firstOrNull { it.id == sess.userId } ?: return "الحساب غير موجود"
+        if (user.passwordHash != hashPassword(currentPassword)) return "كلمة المرور غير صحيحة لتأكيد التعديل"
+        if (state.value.users.any { it.id != user.id && (it.phone == newPhone || it.loginId == newPhone) }) {
+            return "رقم الهاتف مستخدم في حساب آخر"
+        }
+        repo.mutate { s ->
+            s.copy(
+                users = s.users.map { if (it.id == user.id) it.copy(phone = newPhone, loginId = newPhone) else it },
+                audit = s.audit + audit("تحديث رقم الهاتف", "حساب", user.id, "${user.phone} ← $newPhone", sess.activeWellId)
+            )
+        }
+        return null
+    }
+
+    fun toggleFeature(route: String, enabled: Boolean) {
+        if (role != Role.DEVELOPER) return
+        if (!enabled && route in setOf(Routes.DEVELOPER, Routes.SETTINGS, Routes.AUDIT, Routes.INVITES)) return
+        repo.mutate { s -> s.copy(features = s.features + (route to enabled), audit = s.audit + audit(if (enabled) "تفعيل واجهة" else "تعطيل واجهة", "ميزة", route, well = null)) }
+    }
+
+    fun toggleRoleFeature(targetRole: Role, route: String, enabled: Boolean): String? {
+        if (role != Role.DEVELOPER && !can(Perm.MANAGE_APP_PAGES)) return "التحكم بصفحات الأدوار للمطوّر فقط"
+        if (targetRole == Role.DEVELOPER && !enabled && route in developerProtectedRoutes) {
+            return "لا يمكن تعطيل شاشات المطوّر الأساسية"
+        }
+        repo.mutate { s ->
+            val currentMap = s.roleFeatures[targetRole.name] ?: roleRoutes[targetRole].orEmpty().associateWith { true }
+            val nextMap = currentMap + (route to enabled)
+            s.copy(
+                roleFeatures = s.roleFeatures + (targetRole.name to nextMap),
+                audit = s.audit + audit(
+                    if (enabled) "تفعيل صفحة لدور" else "تعطيل صفحة لدور",
+                    "صلاحيات الصفحات",
+                    route,
+                    "${targetRole.label()} · ${screenDef(route)?.title ?: route}",
+                    null
+                )
+            )
+        }
+        return null
+    }
+
+    fun createManualBackup(): String? {
+        if (role != Role.DEVELOPER && !can(Perm.MANAGE_SYSTEM_SETTINGS)) return "النسخ الاحتياطي للمطوّر فقط"
+        val now = nowMillis()
+        val snap = BackupSnapshot(uid("BK"), now, actorName, repo.snapshot())
+        repo.mutate { s ->
+            s.copy(
+                backups = (s.backups + snap).takeLast(15),
+                settings = s.settings.copy(lastBackupAt = now),
+                audit = s.audit + audit("إنشاء نسخة احتياطية", "نظام", snap.id, "حفظ محلي فوري", null)
+            )
+        }
+        return null
+    }
+
+    fun addListItem(kind: String, value: String): String? {
+        guard(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)?.let { return it }
+        if (!can(Perm.MANAGE_SETTINGS)) return "غير مصرح"
+        if (value.isBlank()) return "أدخل قيمة"
+        repo.mutate { s ->
+            val st = s.settings
+            val updated = when (kind) {
+                "time" -> st.copy(timeUnits = st.timeUnits + value.trim())
+                "quantity" -> st.copy(quantityUnits = st.quantityUnits + value.trim())
+                "expense" -> st.copy(expenseTypes = st.expenseTypes + value.trim())
+                "purchase" -> st.copy(purchaseTypes = st.purchaseTypes + value.trim())
+                "maintenance" -> st.copy(maintenanceTypes = st.maintenanceTypes + value.trim())
+                else -> st.copy(paymentMethods = st.paymentMethods + value.trim())
+            }
+            s.copy(settings = updated, audit = s.audit + audit("إضافة عنصر قائمة", "إعدادات", kind, value.trim(), well = null))
+        }
+        return null
+    }
+    fun removeListItem(kind: String, value: String) {
+        guard(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)?.let { return }
+        if (!can(Perm.MANAGE_SETTINGS)) return
+        repo.mutate { s ->
+            val st = s.settings
+            val updated = when (kind) {
+                "time" -> st.copy(timeUnits = st.timeUnits - value)
+                "quantity" -> st.copy(quantityUnits = st.quantityUnits - value)
+                "expense" -> st.copy(expenseTypes = st.expenseTypes - value)
+                "purchase" -> st.copy(purchaseTypes = st.purchaseTypes - value)
+                "maintenance" -> st.copy(maintenanceTypes = st.maintenanceTypes - value)
+                else -> st.copy(paymentMethods = st.paymentMethods - value)
+            }
+            s.copy(settings = updated, audit = s.audit + audit("إيقاف عنصر قائمة", "إعدادات", kind, value, well = null))
+        }
+    }
+
+    /** حذف بيانات الأعمال فقط مع حفظ إعدادات النظام وسجل نسخة احتياطية وإبقاء جلسة المطوّر. */
+    fun deleteBusinessData(confirmation: String): String? {
+        if (role != Role.DEVELOPER && !can(Perm.RESET_APP)) return "حذف بيانات الأعمال للمطوّر فقط"
+        if (confirmation.trim() != "حذف بيانات الأعمال" && confirmation.trim() != "إعادة ضبط") {
+            return "اكتب «حذف بيانات الأعمال» للتأكيد"
+        }
+        val now = nowMillis()
+        val backup = BackupSnapshot(uid("BK"), now, actorName, repo.snapshot())
+        repo.purge { s ->
+            AppState(
+                session = s.session,
+                features = s.features,
+                roleFeatures = s.roleFeatures,
+                settings = s.settings.copy(lastBackupAt = now),
+                backups = (s.backups + backup).takeLast(15),
+                audit = listOf(
+                    AuditEntry(uid("A"), "DEV", "المطوّر الأساسي", "حذف بيانات الأعمال", "النظام", backup.id, null, now, "تم حذف بيانات الأعمال مع الإبقاء على إعدادات النظام وإنشاء نسخة رجوع")
+                )
+            )
+        }
+        _selectedVoucherId.value = null
+        return null
+    }
+
+    /** إعادة ضبط كاملة مرتبطة بجميع البيانات مع نسخة رجوع وسجل تدقيق. */
+    fun resetAll(confirmation: String): String? {
+        if (role != Role.DEVELOPER) return "إعادة الضبط الكاملة للمطوّر فقط"
+        if (confirmation.trim() != "إعادة ضبط") return "اكتب «إعادة ضبط» للتأكيد"
+        val backup = BackupSnapshot(uid("BK"), nowMillis(), actorName, repo.snapshot())
+        repo.purge {
+            AppState(
+                session = null, features = defaultFeatures(), roleFeatures = defaultRoleFeatures(),
+                settings = AppSettings(), backups = listOf(backup),
+                audit = listOf(AuditEntry(uid("A"), "DEV", "المطوّر الأساسي", "إعادة ضبط كاملة", "النظام", backup.id, null, nowMillis(), "تم حذف جميع البيانات وإنشاء نسخة رجوع"))
+            )
+        }
+        return null
+    }
+    fun restoreBackup(id: String): String? {
+        if (role != Role.DEVELOPER) return "الاستعادة للمطوّر فقط"
+        val b = state.value.backups.firstOrNull { it.id == id } ?: return "النسخة غير موجودة"
+        return if (repo.restore(b.json)) null else "تعذرت الاستعادة — النسخة تالفة"
+    }
+
+    /** فحص التعارضات: مقصور على بئر الجلسة، ولا يعدّل أي سجل. */
+    fun runDiagnostics() {
+        val wid = wellId ?: run { _diagnostics.value = listOf("لا يوجد بئر نشط للفحص"); return }
+        val s = state.value
+        val issues = mutableListOf<String>()
+        val validWells = s.wells.map { it.id }.toSet()
+        val vouchers = s.vouchers.filter { it.wellId == wid }
+        val payments = s.payments.filter { it.wellId == wid }
+        if (vouchers.any { it.wellId !in validWells }) issues.add("سندات مرتبطة بآبار غير موجودة")
+        if (payments.any { it.wellId !in validWells }) issues.add("مدفوعات مرتبطة بآبار غير موجودة")
+        if (s.invitations.any { (it.wellId == null || it.wellId == wid) && it.status == InviteStatus.PENDING && it.expiresAt < nowMillis() }) issues.add("دعوات معلقة منتهية الصلاحية")
+        if (vouchers.any { it.paidAmount > it.amount }) issues.add("مدفوعات تتجاوز قيمة السند")
+        if (vouchers.any { it.pumpedQty > it.requestedQty }) issues.add("كمية ضخ تتجاوز كمية السند")
+        if (vouchers.any { it.pumpRemaining == 0 && !it.pumpingLocked }) issues.add("سندات نفدت كميتها وغير مؤمّنة")
+        if (s.purchases.any { it.wellId == wid && it.managerApproval?.userId == it.accountantApproval?.userId && it.accountantApproval != null }) issues.add("اعتماد مزدوج من نفس الشخص")
+        val dupNums = vouchers.groupBy { it.number }.filter { it.value.size > 1 }
+        if (dupNums.isNotEmpty()) issues.add("أرقام سندات مكررة: ${dupNums.size}")
+        if (s.memberships.any { it.wellId == wid && it.role == Role.DEVELOPER }) issues.add("عضوية مطوّر داخل بئر (مخالفة الفصل)")
+        _diagnostics.value = if (issues.isEmpty()) listOf("✅ لا توجد تعارضات — الصلاحيات والبيانات والعمليات متسقة") else issues
+    }
+
+    /**
+     * إصلاح التعارضات: محكوم بصلاحية MANAGE_SETTINGS، ومقصور على بئر الجلسة فقط،
+     * ولا يمس أي سجل مالي منفّذ. يُسجّل في سجل التدقيق.
+     */
+    fun fixDiagnostics(): String? {
+        val wid = wellId
+        val check = DiagnosticsFix.guardFor(state.value, state.value.actor(), wid)
+        if (check is PolicyResult.Denied) {
+            guard(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)
+            return check.reason
+        }
+        val now = nowMillis()
+        repo.mutate { s -> DiagnosticsFix.apply(s, wid!!, now,
+            audit("فحص وإصلاح النظام", "النظام", "-", "تصحيح تلقائي ضمن البئر $wid فقط", wid)) }
+        runDiagnostics()
+        return null
+    }
+
+    /* ------------------- صلاحيات المدير العام (المرحلة الثانية) -------------- */
+    /** طلبات الاعتماد التي تخص المدير: الطلبات المالية والإدارية التي أنشأها المحاسب. */
+    fun pendingManagerApprovals() = visibleVouchers().filter {
+        it.status == VoucherStatus.PENDING && approverRoleFor(it.type, it.creatorRole) == Role.MANAGER
+    }.sortedByDescending { it.createdAt }
+    fun waterVoucherApprovals() = emptyList<Voucher>()
+    fun canRejectVoucher(v: Voucher) = checkReject(state.value, v, state.value.actor()) is PolicyResult.Allowed
+    fun canCoApprove(v: Voucher) = checkCoApproval(state.value, state.value.actor(), v) is PolicyResult.Allowed
+
+    /** رفض مع سبب إلزامي، مسجّل في سجل التدقيق وسجل السند. */
+    fun rejectVoucher(id: String, reason: String): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        val check = checkReject(state.value, v, state.value.actor())
+        if (check is PolicyResult.Denied) {
+            guard(if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER, Cap.REJECT, v.wellId)
+            return check.reason
+        }
+        if (reason.isBlank()) return "سبب الرفض إلزامي"
+        val now = nowMillis()
+        val actor = state.value.actor()
+        repo.mutate { st -> st.copy(
+            vouchers = st.vouchers.map { if (it.id == id) recordVoucherChange(it,
+                VoucherAction.CANCELLED, actor.id, actor.name, actor.role, now,
+                VoucherStatus.REJECTED, "رفض: $reason").copy(rejectReason = reason) else it },
+            audit = st.audit + audit("رفض طلب", v.type.label(), id, "السبب: $reason", v.wellId)
+        ) }
+        return null
+    }
+
+    /** التوقيع الثاني المستقل قبل تنفيذ الصرف/التوريد. */
+    fun coApproveVoucher(id: String): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
+        guard(Res.FINANCIAL_VOUCHER, Cap.APPROVE, v.wellId)?.let { return it }
+        val outcome = VoucherExecution.coApprove(state.value, id, state.value.actor(), nowMillis())
+        if (outcome is ExecutionOutcome.Denied) return outcome.reason
+        val next = (outcome as ExecutionOutcome.Success).state
+        val ok = repo.transactGuarded("coapprove:$id", state.value.actor(),
+            Res.FINANCIAL_VOUCHER, Cap.APPROVE, v.wellId) { next }
+        return if (ok) null else "رُفض تسجيل التوقيع الثاني أو سُجّل مسبقاً"
+    }
+
+    /* ------------------- عمليات المرحلة الثانية الحساسة ---------------------- */
+    fun canExecuteDisbursement(v: Voucher) =
+        checkDisbursementExecution(state.value, state.value.actor(), v) is PolicyResult.Allowed
+    fun canReceiveGoods(v: Voucher) =
+        checkGoodsReceipt(state.value, state.value.actor(), v) is PolicyResult.Allowed
+
+    /** أمين الصندوق ينفّذ صرف سند معتمد ونقدي فقط، مرة واحدة، دون تغيير المبلغ أو المستفيد. */
+    fun executeDisbursement(id: String): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
+        guard(Res.FUND, Cap.DISBURSE, v.wellId)?.let { return it }
+        val outcome = VoucherExecution.executeDisbursement(state.value, id, state.value.actor(), nowMillis())
+        if (outcome is ExecutionOutcome.Denied) return outcome.reason
+        val next = (outcome as ExecutionOutcome.Success).state
+        val ok = repo.transactGuarded(VoucherExecution.disburseKey(id), state.value.actor(),
+            Res.FINANCIAL_VOUCHER, Cap.DISBURSE, v.wellId) { next }
+        return if (ok) null else "رُفض الالتزام في المستودع أو نُفّذ مسبقاً"
+    }
+
+    /** إثبات الاستلام الفعلي: المخزون لا يتغير إلا هنا وبإثبات موثق. */
+    fun receiveGoods(id: String, qtyText: String, proof: String): String? {
+        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
+        guard(Res.INVENTORY, Cap.RECEIVE, v.wellId)?.let { return it }
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        val outcome = VoucherExecution.receiveGoods(state.value, id, qty, proof, state.value.actor(), nowMillis())
+        if (outcome is ExecutionOutcome.Denied) return outcome.reason
+        val next = (outcome as ExecutionOutcome.Success).state
+        val ok = repo.transactGuarded(VoucherExecution.receiveKey(id), state.value.actor(),
+            Res.INVENTORY, Cap.RECEIVE, v.wellId) { next }
+        return if (ok) null else "رُفض الالتزام في المستودع أو استُلم مسبقاً"
+    }
+
+    /** تسجيل إيداع مع إثبات — المحصّل فقط. */
+    fun recordDeposit(amountText: String, proof: String): String? {
+        guard(Res.DEPOSIT, Cap.DEPOSIT)?.let { return it }
+        val amount = parseMoney(amountText)
+        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
+        if (proof.isBlank()) return "إرفاق إثبات الإيداع إلزامي"
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor()
+        val now = nowMillis()
+        val id = uid("DEP")
+        val ok = repo.transactGuarded("deposit:$id", actor, Res.DEPOSIT, Cap.CREATE, wid) { st ->
+            st.copy(
+                deposits = st.deposits + DepositRecord(id, wid, amount,
+                    currentWell?.currency ?: Currency.YER, proof, actor.id, actor.name, now),
+                payments = st.payments + Payment(uid("P"), uid("PAY"), wid, amount = amount,
+                    currency = currentWell?.currency ?: Currency.YER, method = PaymentMethod.CASH,
+                    kind = PaymentKind.DEPOSIT, beforeApproval = false, createdBy = actor.id,
+                    createdByName = actor.name, createdAt = now, note = "إيداع · إثبات: $proof"),
+                audit = st.audit + audit("تسجيل إيداع", "إيداع", id, "الإثبات: $proof", wid)
+            )
+        }
+        return if (ok) null else "رُفض تسجيل الإيداع"
+    }
+
+    /**
+     * «إصدار إيصال قبض» — مسار موحّد يمرّ عبر recordReceipt / ReceiptExecution فقط.
+     * يمنع التكرار برقم الإيصال، ويربط الدفعة بالسند والمستفيد، ويحدّث المديونية.
+     */
+    fun recordCollection(beneficiaryId: String?, amountText: String, receiptNo: String,
+                         voucherId: String? = null): String? =
+        recordReceipt(voucherId, beneficiaryId, amountText, receiptNo)
+
+    /** ملاحظة / مخالفة / توصية رقابية — الإنشاء الوحيد المسموح للرقابة. */
+    fun addAuditNote(kind: String, title: String, body: String, refId: String = "",
+                      attachment: String = "", recommendation: String = ""): String? {
+        guard(Res.AUDIT_NOTE, Cap.AUDIT)?.let { return it }
+        if (title.isBlank()) return "أدخل عنوان الملاحظة"
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor()
+        val id = uid("NOTE")
+        repo.mutate { st -> st.copy(
+            auditNotes = st.auditNotes + AuditNote(id, wid, kind, title.trim(), body,
+                actor.id, actor.name, nowMillis(), refId, attachment.trim(), recommendation.trim()),
+            audit = st.audit + audit("ملاحظة رقابية", kind, id,
+                "${title.trim()}${if (attachment.isNotBlank()) " · دليل: $attachment" else ""}", wid)) }
+        return null
+    }
+
+    fun auditReports() = state.value.auditReports.filter { it.wellId == wellId }
+    fun searchAuditNotes(query: String) = auditNotes().filter {
+        query.isBlank() || it.title.contains(query) || it.body.contains(query) || it.kind.contains(query)
+    }.sortedByDescending { it.createdAt }
+    fun reviewVouchers() = state.value.vouchers.filter { it.wellId == wellId }
+    fun reviewPayments() = state.value.payments.filter { it.wellId == wellId }
+    fun reviewPumping() = state.value.pumpingSessions.filter { it.wellId == wellId }
+    fun reviewInventory() = state.value.stockMovements.filter { it.wellId == wellId }
+    fun reviewUsers() = state.value.users.filter { u -> state.value.memberships.any { it.userId == u.id && it.wellId == wellId } }
+
+    /** إرفاق دليل بملاحظة رقابية قائمة — لا يعدّل السجل الأصلي المراجَع. */
+    fun attachEvidence(noteId: String, doc: String): String? {
+        guard(Res.AUDIT_NOTE, Cap.EDIT)?.let { return it }
+        if (doc.isBlank()) return "أدخل وصف الدليل أو المستند"
+        val n = state.value.auditNotes.firstOrNull { it.id == noteId && it.wellId == wellId }
+            ?: return "الملاحظة غير موجودة"
+        repo.mutate { st -> st.copy(
+            auditNotes = st.auditNotes.map { if (it.id == noteId) it.copy(attachment = doc.trim()) else it },
+            audit = st.audit + audit("إرفاق دليل رقابي", n.kind, noteId, doc.trim(), n.wellId)) }
+        return null
+    }
+
+    /** إعداد تقرير رقابي من البيانات الفعلية فقط. */
+    fun prepareAuditReport(title: String, period: String): String? {
+        guard(Res.REPORT, Cap.CREATE)?.let { return it }
+        if (title.isBlank()) return "أدخل عنوان التقرير"
+        val wid = wellId ?: return "اختر البئر"
+        val d = AuditReports.build(state.value, wid, period)
+        val actor = state.value.actor(); val id = uid("AR")
+        repo.mutate { st -> st.copy(
+            auditReports = st.auditReports + AuditReport(id, wid, title.trim(), period, d.lines,
+                d.notes, d.violations, actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("إعداد تقرير رقابي", "تقرير", id,
+                "$title · ${d.lines.size} سطراً · ${d.violations} مخالفة", wid)) }
+        return null
+    }
+
+    fun exportAuditReport(id: String): String? {
+        guard(Res.REPORT, Cap.EXPORT)?.let { return it }
+        val r = state.value.auditReports.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "التقرير غير موجود"
+        repo.mutate { st -> st.copy(audit = st.audit + audit("تصدير تقرير رقابي", "تقرير", id, r.title, r.wellId)) }
+        return "تصدير ${r.title} · ${r.lines.size} سطراً"
+    }
+
+    fun printAuditReport(id: String): String? {
+        guard(Res.REPORT, Cap.PRINT)?.let { return it }
+        val r = state.value.auditReports.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "التقرير غير موجود"
+        repo.mutate { st -> st.copy(audit = st.audit + audit("طباعة تقرير رقابي", "تقرير", id, r.title, r.wellId)) }
+        return "طباعة ${r.title} · ${r.lines.size} سطراً"
+    }
+
+    /** بلاغ عطل / احتياج صيانة / تقرير فني — المشغّل فقط. */
+    fun recordFault(kind: String, description: String): String? {
+        guard(Res.MAINTENANCE, Cap.CREATE)?.let { return it }
+        if (description.isBlank()) return "أدخل وصف البلاغ"
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor()
+        val id = uid("FLT")
+        repo.mutate { st -> st.copy(
+            maintenanceRecords = st.maintenanceRecords + MaintenanceRecord(id, wid, kind,
+                description.trim(), actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("بلاغ صيانة", kind, id, description.trim(), wid)) }
+        return null
+    }
+
+    /** إعداد وتصدير وطباعة تقرير — المحاسب والرقابة والمدير. */
+    fun exportReport(type: String): String? {
+        guard(Res.REPORT, Cap.EXPORT)?.let { return it }
+        val sum = summary()
+        val snapshot = "تقرير $type · السندات ${sum.vouchers} · التحصيل ${formatMoney(sum.income)} · المصروفات ${formatMoney(sum.expenses)}"
+        repo.mutate { st -> st.copy(audit = st.audit + audit("تصدير/طباعة تقرير", "تقرير", type, snapshot, wellId)) }
+        return snapshot
+    }
+
+    /** طباعة تقرير — صلاحية PRINT مستقلة عن EXPORT. */
+    fun printReport(type: String): String? {
+        guard(Res.REPORT, Cap.PRINT)?.let { return it }
+        val snapshot = "طباعة $type · ${formatMoney(summary().income)}"
+        repo.mutate { st -> st.copy(audit = st.audit + audit("طباعة تقرير", "تقرير", type, snapshot, wellId)) }
+        return snapshot
+    }
+
+    /** متابعة الشكاوى والملاحظات — المدير. */
+    fun manageNotification(id: String, note: String): String? {
+        guard(Res.REPORT, Cap.EDIT)?.let { return it }
+        markNotificationRead(id)
+        repo.mutate { st -> st.copy(audit = st.audit + audit("متابعة شكوى/ملاحظة", "إشعار", id, note, wellId)) }
+        return null
+    }
+
+    fun auditNotes() = state.value.auditNotes.filter { it.wellId == wellId }
+    fun maintenanceRecords() = state.value.maintenanceRecords.filter { it.wellId == wellId }
+    fun deposits() = state.value.deposits.filter { it.wellId == wellId }
+
+    /* ------------------- المرحلة الثالثة: المحاسب / المسؤول المالي ------------ */
+    fun accountingEntries() = state.value.accountingEntries.filter { it.wellId == wellId }
+    fun invoices() = state.value.invoices.filter { it.wellId == wellId }
+    fun statements() = state.value.statements.filter { it.wellId == wellId }
+    fun fundMovements() = state.value.payments.filter { it.wellId == wellId }.sortedByDescending { it.createdAt }
+    fun stockMovements() = state.value.stockMovements.filter { it.wellId == wellId }.sortedByDescending { it.createdAt }
+    fun reportData(type: StatementType, period: String) = FinancialReports.build(state.value, wellId, type, period)
+
+    /** قيد دفتري: تسجيل إيراد/مصروف محاسبي بلا أثر نقدي على الصندوق. */
+    fun addAccountingEntry(kind: String, amountText: String, account: String,
+                            description: String, attachment: String = ""): String? {
+        guard(Res.ACCOUNT_ENTRY, Cap.CREATE)?.let { return it }
+        val amount = parseMoney(amountText)
+        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
+        if (account.isBlank()) return "أدخل الحساب"
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor()
+        val id = uid("AE")
+        repo.mutate { st -> st.copy(
+            accountingEntries = st.accountingEntries + AccountingEntry(id, wid, kind, amount,
+                currentWell?.currency ?: Currency.YER, account.trim(), description.trim(),
+                actor.id, actor.name, nowMillis(), listOfNotNull(attachment.trim().takeIf { it.isNotBlank() })),
+            audit = st.audit + audit("إضافة قيد محاسبي", kind, id, "$account · ${formatMoney(amount)}", wid)) }
+        return null
+    }
+
+    /** إصدار فاتورة: مستند فقط، القبض الفعلي للمحصّل. */
+    fun issueInvoice(party: String, amountText: String, description: String,
+                      attachment: String = ""): String? {
+        guard(Res.INVOICE, Cap.CREATE)?.let { return it }
+        val amount = parseMoney(amountText)
+        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
+        if (party.isBlank()) return "أدخل اسم الطرف"
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor()
+        val id = uid("INV")
+        val (no, counters) = nextNo(currentWell?.code ?: "W", "FAC", state.value.counters)
+        repo.mutate { st -> st.copy(
+            invoices = st.invoices + Invoice(id, wid, no, party.trim(), amount,
+                currentWell?.currency ?: Currency.YER, description.trim(), actor.id, actor.name,
+                nowMillis(), listOfNotNull(attachment.trim().takeIf { it.isNotBlank() })),
+            counters = counters,
+            audit = st.audit + audit("إصدار فاتورة", "فاتورة", id, "$no · ${formatMoney(amount)}", wid)) }
+        return null
+    }
+
+    /** إرفاق مستند مالي بسند قائم، مع أثر موثق. */
+    fun attachDocument(voucherId: String, doc: String): String? {
+        guard(Res.FINANCIAL_VOUCHER, Cap.EDIT)?.let { return it }
+        if (doc.isBlank()) return "أدخل رقم/وصف المستند"
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        repo.mutate { st -> st.copy(
+            vouchers = st.vouchers.map { if (it.id == voucherId) it.copy(attachments = it.attachments + doc.trim()) else it },
+            audit = st.audit + audit("إرفاق مستند مالي", v.type.label(), voucherId, doc.trim(), v.wellId)) }
+        return null
+    }
+
+    /** مراجعة سند (قراءة موثقة في سجل السند). */
+    fun reviewVoucher(voucherId: String, note: String): String? {
+        guard(Res.FINANCIAL_VOUCHER, Cap.VIEW)?.let { return it }
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        val actor = state.value.actor()
+        val now = nowMillis()
+        repo.mutate { st -> st.copy(
+            vouchers = st.vouchers.map { if (it.id == voucherId) it.copy(
+                auditTrail = it.auditTrail + VoucherAudit(VoucherAction.REVIEWED, actor.id,
+                    actor.name, actor.role, now, it.status, 0L, note.ifBlank { "مراجعة محاسبية" })) else it },
+            audit = st.audit + audit("مراجعة سند", v.type.label(), voucherId, note, v.wellId)) }
+        return null
+    }
+
+    /** مطابقة رصيد الصندوق: كشف موثق بالمتوقع والفعلي والفرق. */
+    fun reconcileFund(actualText: String, note: String): String? {
+        guard(Res.FUND, Cap.RECONCILE)?.let { return it }
+        val actual = parseMoney(actualText)
+        val expected = boxBalance()
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor()
+        val id = uid("REC")
+        val lines = listOf("الرصيد المتوقع: ${formatMoney(expected)}",
+            "الرصيد الفعلي: ${formatMoney(actual)}",
+            "الفرق: ${formatMoney(actual - expected)}",
+            "ملاحظة: ${note.ifBlank { "-" }}")
+        repo.mutate { st -> st.copy(
+            statements = st.statements + FinancialStatement(id, wid, StatementType.FUND_BALANCE,
+                todayOnly(nowMillis()), lines, 0L, 0L, actual - expected, actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("مطابقة رصيد الصندوق", "كشف", id,
+                "متوقع ${formatMoney(expected)} / فعلي ${formatMoney(actual)} / فرق ${formatMoney(actual - expected)}", wid)) }
+        return null
+    }
+
+    /** إرسال طلب اعتماد إلى الطرف الآخر (المدير للمحاسب، والمحاسب للمدير). */
+    fun submitForApproval(voucherId: String): String? {
+        guard(Res.FINANCIAL_VOUCHER, Cap.SUBMIT)?.let { return it }
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        if (v.createdBy != session?.userId) return "إرسال الاعتماد لمنشئ الطلب فقط"
+        if (v.status != VoucherStatus.PENDING) return "الطلب أُرسل أو عُولج بالفعل"
+        val target = approverRoleFor(v.type, v.creatorRole) ?: return "لا يوجد معتمد محدد"
+        repo.mutate { st -> st.copy(
+            notifications = st.notifications + notify("طلب اعتماد مالي", v.number, listOf(target), voucherId),
+            audit = st.audit + audit("إرسال طلب اعتماد", v.type.label(), voucherId,
+                "إلى ${target.label()}", v.wellId)) }
+        return null
+    }
+
+    /** أمر توريد / صرف: يُعدّه المحاسب ويُرسل للاعتماد، ولا يُنفّذ نقداً بمجرد الإنشاء. */
+    fun createSupplyOrder(amountText: String, supplier: String, item: String,
+                           qtyText: String, unit: String, attachment: String = ""): String? {
+        guard(Res.PURCHASE, Cap.SUBMIT)?.let { return it }
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        if (qty <= 0 || item.isBlank()) return "أدخل الصنف والكمية"
+        return createFinancialVoucher(VoucherType.PURCHASE, amountText, supplier, PaymentMethod.DEFERRED,
+            supplierName = supplier, itemName = item, itemUnit = unit, itemQty = qty,
+            notes = item, attachments = listOfNotNull(attachment.trim().takeIf { it.isNotBlank() }))
+    }
+
+    fun createDisbursementOrder(amountText: String, purpose: String, attachment: String = ""): String? {
+        guard(Res.EXPENSE, Cap.SUBMIT)?.let { return it }
+        if (purpose.isBlank()) return "أدخل الغرض"
+        return createFinancialVoucher(VoucherType.DISBURSEMENT, amountText, purpose,
+            PaymentMethod.CASH, notes = purpose,
+            attachments = listOfNotNull(attachment.trim().takeIf { it.isNotBlank() }))
+    }
+
+    /** إعداد كشف مالي بلقطة محسوبة من السجلات الفعلية، وحفظه في سجل الكشوف. */
+    fun prepareStatement(type: StatementType, period: String): String? {
+        guard(Res.STATEMENT, Cap.CREATE)?.let { return it }
+        val data = FinancialReports.build(state.value, wellId, type, period)
+        if (!data.available) return data.note
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor()
+        val id = uid("ST")
+        repo.mutate { st -> st.copy(
+            statements = st.statements + FinancialStatement(id, wid, type, period, data.lines,
+                data.totalIncome, data.totalExpense, data.surplus, actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("إعداد كشف مالي", type.label(), id,
+                "الفترة $period · ${data.lines.size} سطراً", wid)) }
+        return null
+    }
+
+    /* ------------------- المرحلة الرابعة: المحصّل / أمين الصندوق -------------- */
+    fun supplyOrders() = state.value.supplyOrders.filter { it.wellId == wellId }
+    fun pettyCashFunds() = state.value.pettyCashFunds.filter { it.wellId == wellId }
+    fun pettyCashRequests() = state.value.pettyCashRequests.filter { it.wellId == wellId }
+    fun pettyCashMovements(fundId: String) = state.value.pettyCashMovements.filter { it.fundId == fundId && it.wellId == wellId }
+    fun meterReadings() = state.value.meterReadings.filter { it.wellId == wellId }
+    fun dailyCollection() = FinancialReports.build(state.value, wellId, StatementType.DAILY_REVENUE, todayOnly(nowMillis()))
+    fun receipts() = state.value.payments.filter { it.wellId == wellId && it.kind == PaymentKind.COLLECTION }
+        .sortedByDescending { it.createdAt }
+
+    /**
+     * سند قبض عند استلام المال فعلياً فقط. يرتبط بالمستفيد والسند/الدين،
+     * يدعم القبض الجزئي، يحدّث المتبقي والصندوق، ويمنع تكرار نفس الإيصال.
+     */
+    fun recordReceipt(voucherId: String?, beneficiaryId: String?, amountText: String, receiptNo: String): String? {
+        guard(Res.FUND, Cap.COLLECT)?.let { return it }
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor()
+        val outcome = ReceiptExecution.apply(state.value, wid, actor, voucherId, beneficiaryId,
+            parseMoney(amountText), receiptNo, nowMillis())
+        if (outcome is ReceiptOutcome.Denied) return outcome.reason
+        val next = (outcome as ReceiptOutcome.Success).state
+        val ok = repo.transactGuarded(ReceiptExecution.receiptKey(receiptNo), actor,
+            Res.FUND, Cap.COLLECT, wid) { next }
+        return if (ok) null else "رُفض تسجيل القبض أو سُجّل مسبقاً"
+    }
+
+    /** المحاسب يُعد أمر التوريد؛ المحصّل فقط ينفّذ الإيداع الفعلي. */
+    fun createBankSupplyOrder(amountText: String, purpose: String): String? {
+        guard(Res.PURCHASE, Cap.CREATE)?.let { return it }
+        val amount = parseMoney(amountText)
+        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
+        if (purpose.isBlank()) return "أدخل الغرض"
+        val wid = wellId ?: return "اختر البئر"
+        val actor = state.value.actor(); val id = uid("SO")
+        repo.mutate { st ->
+            val (no, counters) = nextNo(currentWell?.code ?: "W", "SUP", st.counters)
+            st.copy(
+                supplyOrders = st.supplyOrders + SupplyOrder(id, wid, no, amount,
+                    currentWell?.currency ?: Currency.YER, purpose.trim(), actor.id, actor.name, nowMillis()),
+                counters = counters,
+                notifications = st.notifications + notify("أمر توريد بانتظار الاعتماد", no, listOf(Role.MANAGER, Role.TREASURER), id),
+                audit = st.audit + audit("إنشاء أمر توريد", "أمر توريد", id, "$no · ${formatMoney(amount)}", wid)
+            )
+        }
+        return null
+    }
+
+    /** اعتماد أمر التوريد من المدير قبل السماح للمحصّل بتنفيذ الإيداع. */
+    fun approveSupplyOrder(id: String): String? {
+        guard(Res.SUPPLY_ORDER, Cap.APPROVE)?.let { return it }
+        val order = state.value.supplyOrders.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "أمر التوريد غير موجود"
+        val actor = state.value.actor()
+        val check = checkSupplyOrderApproval(state.value, actor, order)
+        if (check is PolicyResult.Denied) return check.reason
+        repo.mutate { st -> st.copy(
+            supplyOrders = st.supplyOrders.map {
+                if (it.id == id) it.copy(approvedBy = actor.id, approvedByName = actor.name,
+                    approvedAt = nowMillis(), status = "APPROVED") else it
+            },
+            audit = st.audit + audit("اعتماد أمر توريد", "أمر توريد", id,
+                "${order.number} · ${actor.name}", order.wellId)) }
+        return null
+    }
+
+    /** تسجيل الإيداع بعد حدوثه فعلياً: إشعار بنك + مرفق + تأكيد المبلغ، مرة واحدة. */
+    fun executeBankDeposit(orderId: String, bankNoticeNo: String, attachment: String,
+                           confirmedAmountText: String): String? {
+        guard(Res.DEPOSIT, Cap.DEPOSIT)?.let { return it }
+        val wid = wellId ?: return "اختر البئر"
+        val order = state.value.supplyOrders.firstOrNull { it.id == orderId && it.wellId == wid }
+            ?: return "أمر التوريد غير موجود"
+        val actor = state.value.actor()
+        val check = checkBankDeposit(state.value, actor, order, bankNoticeNo, attachment,
+            parseMoney(confirmedAmountText))
+        if (check is PolicyResult.Denied) return check.reason
+        val amount = order.amount
+        val key = "bank-deposit:$orderId"
+        val now = nowMillis(); val depId = uid("DEP")
+        val ok = repo.transactGuarded(key, actor, Res.DEPOSIT, Cap.DEPOSIT, wid) { st ->
+            st.copy(
+                deposits = st.deposits + DepositRecord(depId, wid, amount, order.currency,
+                    "إشعار $bankNoticeNo", actor.id, actor.name, now, supplyOrderId = orderId,
+                    bankNoticeNo = bankNoticeNo, attachment = attachment),
+                payments = st.payments + Payment(uid("P"), uid("PAY"), wid, amount = amount,
+                    currency = order.currency, method = PaymentMethod.CASH, kind = PaymentKind.DEPOSIT,
+                    beforeApproval = false, createdBy = actor.id, createdByName = actor.name,
+                    createdAt = now, note = "إيداع بنكي · إشعار $bankNoticeNo · ${order.number}"),
+                supplyOrders = st.supplyOrders.map { if (it.id == orderId) it.copy(status = "EXECUTED", depositId = depId) else it },
+                audit = st.audit + audit("تسجيل إيداع فعلي", "إيداع", depId,
+                    "${order.number} · إشعار $bankNoticeNo · ${formatMoney(amount)}", wid)
+            )
+        }
+        return if (ok) null else "رُفض تسجيل الإيداع"
+    }
+
+    fun reconcileDeposit(depositId: String): String? {
+        guard(Res.DEPOSIT, Cap.RECONCILE)?.let { return it }
+        val d = state.value.deposits.firstOrNull { it.id == depositId && it.wellId == wellId }
+            ?: return "الإيداع غير موجود"
+        if (d.reconciled) return "تمت المطابقة مسبقاً"
+        val actor = state.value.actor()
+        repo.mutate { st -> st.copy(
+            deposits = st.deposits.map { if (it.id == depositId) it.copy(reconciled = true,
+                reconciledBy = actor.name, reconciledAt = nowMillis()) else it },
+            audit = st.audit + audit("مطابقة إيداع بنكي", "إيداع", depositId, d.bankNoticeNo, d.wellId)) }
+        return null
+    }
+
+    /** عهدة نقدية: توقيعان مستقلان قبل التفعيل، ولا تجاوز للسقف. */
+    fun createPettyCashFund(ceilingText: String, openingText: String): String? {
+        guard(Res.PETTY_CASH, Cap.CREATE)?.let { return it }
+        val ceiling = parseMoney(ceilingText); val opening = parseMoney(openingText)
+        if (ceiling <= 0) return "أدخل سقف العهدة"
+        if (opening < 0 || opening > ceiling) return "الرصيد الافتتاحي يجب أن يكون ضمن سقف العهدة"
+        val wid = wellId ?: return "اختر البئر"; val actor = state.value.actor(); val id = uid("PC")
+        repo.mutate { st -> st.copy(
+            pettyCashFunds = st.pettyCashFunds + PettyCashFund(id, wid, ceiling, opening, opening,
+                "PENDING", null, null, actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("إنشاء عهدة نقدية", "عهدة", id, "السقف ${formatMoney(ceiling)}", wid)) }
+        return null
+    }
+
+    fun approvePettyCashFund(id: String): String? {
+        guard(Res.PETTY_CASH, Cap.APPROVE)?.let { return it }
+        val f = state.value.pettyCashFunds.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "العهدة غير موجودة"
+        if (f.status == "ACTIVE") return "العهدة مفعّلة بالفعل"
+        val actor = state.value.actor()
+        if (f.managerApproval?.userId == actor.id || f.accountantApproval?.userId == actor.id)
+            return "يُمنع جمع التوقيعين في حساب واحد"
+        val ap = Approval(actor.id, actor.name, nowMillis())
+        val updated = when (actor.role) {
+            Role.MANAGER -> f.copy(managerApproval = ap)
+            Role.ACCOUNTANT -> f.copy(accountantApproval = ap)
+            else -> return "التوقيع للمدير أو المحاسب فقط"
+        }
+        val active = updated.managerApproval != null && updated.accountantApproval != null
+        repo.mutate { st -> st.copy(
+            pettyCashFunds = st.pettyCashFunds.map { if (it.id == id) updated.copy(status = if (active) "ACTIVE" else "PENDING") else it },
+            audit = st.audit + audit("توقيع عهدة نقدية", "عهدة", id,
+                "${actor.role?.label()} · ${if (active) "اكتمل التوقيعان" else "بانتظار التوقيع الثاني"}", f.wellId)) }
+        return null
+    }
+
+    /**
+     * طلب صرف من العهدة (إنشاء فقط). لا يُصرف المبلغ هنا،
+     * ولا يُعدّل رصيد العهدة قبل توقيع المسؤول المالي والمدير.
+     */
+    fun requestPettyCashExpense(fundId: String, amountText: String, description: String,
+                               attachment: String): String? {
+        guard(Res.PETTY_CASH, Cap.CREATE)?.let { return it }
+        val f = state.value.pettyCashFunds.firstOrNull { it.id == fundId && it.wellId == wellId }
+            ?: return "العهدة غير موجودة"
+        val amount = parseMoney(amountText)
+        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
+        if (amount > f.ceiling || amount > f.remaining) return "المبلغ خارج حدود العهدة"
+        if (description.isBlank() || attachment.isBlank()) return "البيان والمرفق إلزاميان"
+        val wid = wellId ?: return "اختر البئر"; val actor = state.value.actor(); val id = uid("PCR")
+        repo.mutate { st -> st.copy(
+            pettyCashRequests = st.pettyCashRequests + PettyCashRequest(id, wid, fundId, amount,
+                description.trim(), attachment.trim(), actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("طلب صرف عهدة", "عهدة", id,
+                "${formatMoney(amount)} · $description", wid)) }
+        return null
+    }
+
+    /** توقيع مستقل على طلب صرف العهدة — المدير والمحاسب، بلا اعتماد ذاتي. */
+    fun approvePettyCashRequest(id: String): String? {
+        guard(Res.PETTY_CASH, Cap.APPROVE)?.let { return it }
+        val req = state.value.pettyCashRequests.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "الطلب غير موجود"
+        val actor = state.value.actor()
+        val check = checkPettyCashRequestApproval(state.value, actor, req)
+        if (check is PolicyResult.Denied) return check.reason
+        val ap = Approval(actor.id, actor.name, nowMillis())
+        val updated = when (actor.role) {
+            Role.MANAGER -> req.copy(managerApproval = ap)
+            Role.ACCOUNTANT -> req.copy(accountantApproval = ap)
+            else -> return "التوقيع للمدير أو المسؤول المالي فقط"
+        }
+        val approved = updated.managerApproval != null && updated.accountantApproval != null
+        repo.mutate { st -> st.copy(
+            pettyCashRequests = st.pettyCashRequests.map {
+                if (it.id == id) updated.copy(status = if (approved) "APPROVED" else "PENDING") else it
+            },
+            audit = st.audit + audit("توقيع طلب عهدة", "عهدة", id,
+                "${actor.role?.label()} · ${if (approved) "اكتمل التوقيعان" else "بانتظار التوقيع الثاني"}", req.wellId)) }
+        return null
+    }
+
+    /** تنفيذ صرف العهدة بعد التوقيعين فقط، مرة واحدة، مع حركة موثقة. */
+    fun executePettyCashRequest(id: String): String? {
+        guard(Res.PETTY_CASH, Cap.EXECUTE)?.let { return it }
+        val req = state.value.pettyCashRequests.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "الطلب غير موجود"
+        val fund = state.value.pettyCashFunds.firstOrNull { it.id == req.fundId && it.wellId == wellId }
+            ?: return "العهدة غير موجودة"
+        val actor = state.value.actor()
+        val check = checkPettyCashRequestExecution(state.value, actor, fund, req)
+        if (check is PolicyResult.Denied) return check.reason
+        val ok = repo.transactGuarded("petty-exec:$id", actor, Res.PETTY_CASH, Cap.EXECUTE, req.wellId) { st ->
+            st.copy(
+                pettyCashFunds = st.pettyCashFunds.map { if (it.id == fund.id) it.copy(remaining = it.remaining - req.amount) else it },
+                pettyCashRequests = st.pettyCashRequests.map {
+                    if (it.id == id) it.copy(status = "EXECUTED", executedAt = nowMillis()) else it
+                },
+                pettyCashMovements = st.pettyCashMovements + PettyCashMovement(uid("PCM"), req.wellId, fund.id,
+                    "EXPENSE", req.amount, req.description, req.attachment, actor.id, actor.name, nowMillis()),
+                audit = st.audit + audit("تنفيذ صرف عهدة", "عهدة", id,
+                    "${formatMoney(req.amount)} · بعد توقيعي المدير والمحاسب", req.wellId)
+            )
+        }
+        return if (ok) null else "رُفض التنفيذ أو نُفّذ مسبقاً"
+    }
+
+    /** مسار قديم محكوم: لا يسمح بصرف مباشر دون طلب معتمد بتوقيعين. */
+    fun recordPettyCashExpense(fundId: String, amountText: String, description: String,
+                               attachment: String, requestId: String = ""): String? {
+        if (requestId.isBlank())
+            return "يلزم طلب صرف عهدة معتمد بتوقيعي المسؤول المالي والمدير"
+        return executePettyCashRequest(requestId)
+    }
+
+    fun settlePettyCash(fundId: String, amountText: String, note: String): String? {
+        guard(Res.PETTY_CASH, Cap.EDIT)?.let { return it }
+        val f = state.value.pettyCashFunds.firstOrNull { it.id == fundId && it.wellId == wellId }
+            ?: return "العهدة غير موجودة"
+        val actor = state.value.actor()
+        val check = checkPettyCashSettlement(state.value, actor, f, parseMoney(amountText))
+        if (check is PolicyResult.Denied) return check.reason
+        val amount = parseMoney(amountText)
+        val id = uid("PCM")
+        repo.mutate { st -> st.copy(
+            pettyCashFunds = st.pettyCashFunds.map { if (it.id == fundId) it.copy(remaining = it.remaining + amount) else it },
+            pettyCashMovements = st.pettyCashMovements + PettyCashMovement(id, f.wellId, fundId,
+                "SETTLEMENT", amount, note.ifBlank { "تسوية العهدة" }, "تسوية موثقة", actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("تسوية عهدة نقدية", "عهدة", id, formatMoney(amount), f.wellId)) }
+        return null
+    }
+
+    /** تكليف المحصّل بقراءة العدادات عند عدم توفر قارئ عدادات. */
+    fun assignCollector(voucherId: String, collectorId: String): String? {
+        guard(Res.METER_READING, Cap.ASSIGN)?.let { return it }
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        if (v.status != VoucherStatus.APPROVED) return "التكليف لسند معتمد فقط"
+        val name = state.value.users.firstOrNull { it.id == collectorId }?.name ?: return "المحصّل غير موجود"
+        repo.mutate { st -> st.copy(
+            vouchers = st.vouchers.map { if (it.id == voucherId) it.copy(assignedCollectorId = collectorId,
+                assignedCollectorName = name) else it },
+            audit = st.audit + audit("تكليف بقراءة العدادات", "سند", voucherId, name, v.wellId)) }
+        return null
+    }
+
+    fun recordMeterReading(voucherId: String, before: String, after: String): String? {
+        guard(Res.METER_READING, Cap.CREATE)?.let { return it }
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        val check = checkMeterReading(state.value, state.value.actor(), v)
+        if (check is PolicyResult.Denied) return check.reason
+        if (before.isBlank() || after.isBlank()) return "أدخل القراءتين"
+        val actor = state.value.actor(); val id = uid("MR")
+        repo.mutate { st -> st.copy(
+            meterReadings = st.meterReadings + MeterReading(id, v.wellId, voucherId, before, after,
+                actor.id, actor.name, nowMillis()),
+            audit = st.audit + audit("تسجيل قراءة عداد", "عداد", id, "$before → $after", v.wellId)) }
+        return null
+    }
+
+    /* ------------------------------- تقارير محسوبة --------------------------- */
+    data class Summary(val vouchers: Int, val pending: Int, val approved: Int, val income: Long,
+                       val dues: Long, val expenses: Long, val pumped: Int, val delivered: Int,
+                       val payments: Int, val purchaseDue: Long)
+    fun summary(): Summary {
+        val s = state.value
+        val vs = s.vouchers.filter { it.wellId == wellId }
+        val ps = s.payments.filter { it.wellId == wellId }
+        val ex = s.expenses.filter { it.wellId == wellId }
+        val pu = s.purchases.filter { it.wellId == wellId }
+        return Summary(
+            vouchers = vs.size,
+            pending = vs.count { it.status == VoucherStatus.PENDING },
+            approved = vs.count { it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) },
+            income = ps.filter { it.kind == PaymentKind.INITIAL || it.kind == PaymentKind.REMAINING || it.kind == PaymentKind.COLLECTION }.sumOf { it.amount },
+            dues = vs.sumOf { it.remaining },
+            expenses = ex.sumOf { it.paid } + pu.sumOf { it.paid },
+            pumped = vs.sumOf { it.pumpedQty },
+            delivered = vs.sumOf { it.deliveredQty },
+            payments = ps.size,
+            purchaseDue = pu.sumOf { it.remaining }
+        )
+    }
+    fun boxBalance(): Long = boxBalanceOf(state.value, wellId)
+
+}

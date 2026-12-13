@@ -1,0 +1,64 @@
+package com.agon.app.data
+
+import java.util.UUID
+
+/*
+ * المرحلة الرابعة — سند القبض عند استلام المال فعلياً فقط.
+ * تحويل خالص يُستخدم من AppViewModel.recordReceipt داخل معاملة ذرية،
+ * وقابل للاختبار دون سياق أندرويد.
+ */
+
+sealed class ReceiptOutcome {
+    data class Success(val state: AppState, val remaining: Long) : ReceiptOutcome()
+    data class Denied(val reason: String) : ReceiptOutcome()
+}
+
+private fun rid() = "R-" + UUID.randomUUID().toString().take(10).uppercase()
+
+object ReceiptExecution {
+
+    fun receiptKey(receiptNo: String) = "receipt:$receiptNo"
+
+    fun apply(
+        state: AppState, wellId: String, actor: Actor,
+        voucherId: String?, beneficiaryId: String?, amount: Long,
+        receiptNo: String, now: Long
+    ): ReceiptOutcome {
+        if (amount <= 0) return ReceiptOutcome.Denied("أدخل المبلغ المستلم فعلياً")
+        if (receiptNo.isBlank()) return ReceiptOutcome.Denied("رقم سند القبض إلزامي")
+        val v = voucherId?.let { id -> state.vouchers.firstOrNull { it.id == id && it.wellId == wellId } }
+        if (voucherId != null && v == null) return ReceiptOutcome.Denied("السند المرتبط غير موجود")
+        if (v != null) {
+            if (v.status !in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED))
+                return ReceiptOutcome.Denied("التحصيل بموجب سند معتمد فقط")
+            if (amount > v.remaining) return ReceiptOutcome.Denied("المبلغ أكبر من المتبقي على السند")
+        }
+        val key = receiptKey(receiptNo)
+        if (state.executedTransactionIds.contains(key) ||
+            state.payments.any { it.receiptNo == receiptNo && it.wellId == wellId })
+            return ReceiptOutcome.Denied("رقم سند القبض مسجّل مسبقاً — يُمنع التكرار")
+
+        val currency = state.wells.firstOrNull { it.id == wellId }?.currency ?: Currency.YER
+        val pay = Payment(rid(), receiptNo, wellId, voucherId = voucherId,
+            beneficiaryId = beneficiaryId ?: v?.beneficiaryId, amount = amount, currency = currency,
+            method = PaymentMethod.CASH, kind = PaymentKind.COLLECTION, beforeApproval = false,
+            createdBy = actor.id, createdByName = actor.name, createdAt = now,
+            note = "سند قبض رقم $receiptNo · استلام فعلي", receiptNo = receiptNo)
+        val remaining = v?.let { it.remaining - amount } ?: 0L
+        val vouchers = if (v != null) state.vouchers.map {
+            if (it.id == v.id) it.copy(paidAmount = it.paidAmount + amount,
+                auditTrail = it.auditTrail + VoucherAudit(VoucherAction.COLLECTED, actor.id, actor.name,
+                    actor.role, now, it.status, amount,
+                    "قبض ${if (amount < it.remaining) "جزئي" else "كامل"} · إيصال $receiptNo")) else it
+        } else state.vouchers
+        val next = state.copy(
+            payments = state.payments + pay, vouchers = vouchers,
+            executedTransactionIds = state.executedTransactionIds + key,
+            audit = state.audit + AuditEntry(rid(), actor.id, actor.name, "تسجيل قبض فعلي",
+                "سند قبض", receiptNo, wellId, now,
+                "المقبوض ${formatMoney(amount)} · المتبقي ${formatMoney(remaining)}",
+                actor.role?.name, "نجاح")
+        )
+        return ReceiptOutcome.Success(next, remaining)
+    }
+}

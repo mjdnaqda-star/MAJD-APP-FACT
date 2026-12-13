@@ -1,0 +1,792 @@
+package com.agon.app.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.agon.app.data.*
+import com.agon.app.ui.components.*
+import com.agon.app.ui.theme.Success
+import com.agon.app.ui.theme.Warning
+import com.agon.app.viewmodel.AppViewModel
+import kotlinx.coroutines.launch
+
+/* ================================ السندات ================================= */
+@Composable
+fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
+    val s by vm.state.collectAsState()
+    var type by remember { mutableStateOf(VoucherType.WATER) }
+    var beneficiaryId by remember { mutableStateOf<String?>(null) }
+    var beneficiaryName by remember { mutableStateOf("") }
+    var duration by remember { mutableStateOf("1") }
+    var discount by remember { mutableStateOf("0") }
+    var method by remember { mutableStateOf(PaymentMethod.CASH) }
+    var qty by remember { mutableStateOf("1") }
+    var notes by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("الكل") }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var assignFor by remember { mutableStateOf<String?>(null) }
+    var operatorId by remember { mutableStateOf<String?>(null) }
+    var modifyFor by remember { mutableStateOf<String?>(null) }
+    var modAmount by remember { mutableStateOf("") }
+    var modNotes by remember { mutableStateOf("") }
+    var rejectFor by remember { mutableStateOf<String?>(null) }
+    var rejectReason by remember { mutableStateOf("") }
+    var receiptFor by remember { mutableStateOf<String?>(null) }
+    var receiptAmount by remember { mutableStateOf("") }
+    var receiptNo by remember { mutableStateOf("") }
+    var collectorFor by remember { mutableStateOf<String?>(null) }
+    var collectorId by remember { mutableStateOf<String?>(null) }
+    val well = vm.currentWell
+    val bens = vm.beneficiaries()
+    val list = vm.visibleVouchers()
+        .filter { filter == "الكل" || it.status.label() == filter || it.type.label() == filter }
+        .sortedByDescending { it.createdAt }
+    FormScreen("سندات المياه والسندات", "إنشاء سند المياه واعتماده من أمين الصندوق مباشرة — والتحصيل مستقل عن الاعتماد") {
+        if (vm.canCreateWaterVoucher()) AppCard {
+            SectionTitle("إنشاء سند مياه واعتماده", Icons.Default.Add)
+            Text("نوع السند", style = MaterialTheme.typography.labelLarge)
+            ChipSelector(waterVoucherTypes.map { it.label() }, type.label(), { label -> type = waterVoucherTypes.first { it.label() == label } })
+            val benOptions: List<Pair<String?, String>> = listOf(null to "إدخال اسم يدوي") + bens.map { it.id to it.name }
+            DropdownPicker("اختيار مستفيد مسجل (اختياري)", benOptions, beneficiaryId, { id ->
+                beneficiaryId = id
+                if (id != null) beneficiaryName = bens.firstOrNull { it.id == id }?.name ?: ""
+            })
+            AppTextField(beneficiaryName, { beneficiaryName = it; beneficiaryId = null }, "اسم المستفيد", icon = Icons.Default.Person)
+            InfoRow("طريقة البيع المعتمدة", well?.saleMethod?.label() ?: "-")
+            InfoRow("وحدة الكمية / السعر", "${well?.unitName ?: "-"} · ${formatMoney(well?.pricePerUnit ?: 0L)} ${well?.currency?.code() ?: ""}")
+            InfoRow("نوع التشغيل", well?.energy?.label() ?: "-")
+            AppTextField(qty, { qty = it }, "الكمية المطلوبة", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
+            if (well?.saleMethod != SaleMethod.QUANTITY) {
+                AppTextField(duration, { duration = it }, "المدة / الوحدات الزمنية", icon = Icons.Default.Timer, keyboardType = KeyboardType.Number)
+            }
+            AppTextField(discount, { discount = it }, "الخصم (اختياري)", icon = Icons.Default.MoneyOff, keyboardType = KeyboardType.Decimal)
+            val qtyInt = qty.toIntOrNull() ?: 0
+            val durInt = duration.toIntOrNull() ?: 1
+            val autoTotal = vm.calculateWaterVoucherTotal(well, qtyInt, durInt)
+            val discVal = parseMoney(discount)
+            val netTotal = (autoTotal - discVal).coerceAtLeast(0L)
+            Text("شرط الدفع (لا يُسجّل قبض عند الاعتماد)", style = MaterialTheme.typography.labelLarge)
+            ChipSelector(PaymentMethod.entries.map { it.label() }, method.label(), { label -> method = PaymentMethod.entries.first { it.label() == label } })
+            AppTextField(notes, { notes = it }, "ملاحظات", maxLines = 3, singleLine = false)
+            AppCard {
+                SectionTitle("ملخص الحساب والاعتماد التلقائي", Icons.Default.Lock)
+                InfoRow("البئر", "${well?.name ?: "-"} (${well?.code ?: "-"})")
+                InfoRow("الحساب التلقائي", "${qtyInt.coerceAtLeast(0)} × ${formatMoney(well?.pricePerUnit ?: 0L)} = ${moneyWithCurrency(autoTotal, well?.currency ?: Currency.YER)}")
+                InfoRow("الصافي المستحق", moneyWithCurrency(netTotal, well?.currency ?: Currency.YER))
+                InfoRow("الاعتماد", "فوري من أمين الصندوق عند الحفظ (بلا تحصيل نقدي تلقائي)")
+            }
+            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            PrimaryButton("حفظ واعتماد السند", {
+                val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes)
+                res.onSuccess { v ->
+                    msg = null; beneficiaryName = ""; beneficiaryId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""
+                    vm.showToast("تم حفظ واعتماد السند ${v.number} وأصبح جاهزاً للضخ")
+                }.onFailure { err ->
+                    msg = err.message ?: "تعذّر حفظ واعتماد السند"
+                }
+            }, icon = Icons.Default.Check)
+        } else if (vm.role == Role.MANAGER) {
+            AppCard {
+                SectionTitle("متابعة سندات المياه", Icons.Default.FactCheck)
+                Text("إنشاء سندات المياه واعتمادها من اختصاص أمين الصندوق من هذه الصفحة. يمكنك الاطلاع على السندات ومتابعة التنفيذ وإسناد المشغّلين أو رفض السند مع توثيق السبب.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            AppCard {
+                SectionTitle("نطاق عرضك", Icons.Default.Lock)
+                Text("تُعرض لك السندات المسموح بها لدورك فقط.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        AppCard {
+            SectionTitle("تصفية السندات", Icons.Default.FilterList)
+            ChipSelector(listOf("الكل", "انتظار الاعتماد", "معتمد", "منفذ", "مغلق", "مرفوض"), filter, { filter = it })
+        }
+        SectionTitle("السندات (${list.size})", Icons.Default.Receipt)
+        if (list.isEmpty()) EmptyState("لا توجد سندات في نطاق صلاحيتك.", Icons.Default.Receipt)
+        list.forEach { v ->
+            AppCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(v.number, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    StatusChip(v.status.label(), when (v.status) {
+                        VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED -> Success
+                        VoucherStatus.PENDING -> Warning
+                        else -> MaterialTheme.colorScheme.error
+                    })
+                }
+                InfoRow("النوع / التصنيف", "${v.type.label()} · ${if (v.type.category() == VoucherCategory.WATER_SALE) "بيع مياه" else "مالي / إداري"}")
+                InfoRow("المنشئ / دوره", "${v.createdByName} · ${v.creatorRole?.label() ?: "-"}")
+                InfoRow("المعتمد المطلوب", vm.requiredApproverLabel(v))
+                InfoRow("المستفيد / الطرف", v.beneficiaryName.ifBlank { v.supplierName })
+                InfoRow("المبلغ / المقبوض / المتبقي", "${formatMoney(v.amount)} / ${formatMoney(v.paidAmount)} / ${formatMoney(v.remaining)}")
+                InfoRow("الضخ المنفذ / المتبقي", "${v.pumpedQty} / ${v.pumpRemaining} ${v.unit}")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL) }, modifier = Modifier.weight(1f)) { Text("التفاصيل") }
+                    if (vm.canApproveVoucher(v)) Button(onClick = { vm.showToast(vm.approveVoucher(v.id) ?: "تم الاعتماد والتنفيذ") }, modifier = Modifier.weight(1f)) { Text(vm.approvalLabel(v)) }
+                }
+                if (vm.buttonAllowed("تسجيل قبض") && v.type.category() == VoucherCategory.WATER_SALE &&
+                    v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) && v.remaining > 0)
+                    SecondaryButton("تسجيل قبض", { receiptFor = v.id; receiptAmount = formatMoney(v.remaining); receiptNo = "" }, icon = Icons.Default.Paid)
+                if (vm.buttonAllowed("تكليف المحصّل بقراءة العدادات") && v.type.category() == VoucherCategory.WATER_SALE && v.status == VoucherStatus.APPROVED)
+                    SecondaryButton("تكليف بقراءة العدادات", { collectorFor = v.id; collectorId = null }, icon = Icons.Default.Engineering)
+                if (vm.canRejectVoucher(v) && v.type.category() == VoucherCategory.WATER_SALE)
+                    SecondaryButton("رفض سند المياه مع السبب", { rejectFor = v.id; rejectReason = "" }, icon = Icons.Default.Cancel)
+                if (vm.allowed(Res.TASK, Cap.ASSIGN) && v.type.category() == VoucherCategory.WATER_SALE && v.status == VoucherStatus.APPROVED)
+                    SecondaryButton("إسناد مشغّل للتنفيذ", { assignFor = v.id; operatorId = null }, icon = Icons.Default.Engineering)
+                if (vm.allowed(Res.WATER_VOUCHER, Cap.EDIT) && v.type.category() == VoucherCategory.WATER_SALE && v.status == VoucherStatus.PENDING) {
+                    SecondaryButton("تعديل / إلغاء السند", { modifyFor = v.id; modAmount = formatMoney(v.amount); modNotes = v.notes }, icon = Icons.Default.Edit)
+                }
+            }
+        }
+    }
+    if (receiptFor != null) AlertDialog(onDismissRequest = { receiptFor = null }, title = { Text("تسجيل قبض فعلي") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("يُسجّل المبلغ المستلم فعلياً فقط، ويرتبط بالسند والمستفيد، ويُحدّث المتبقي والصندوق.")
+            AppTextField(receiptAmount, { receiptAmount = it }, "المبلغ المستلم", keyboardType = KeyboardType.Decimal)
+            AppTextField(receiptNo, { receiptNo = it }, "رقم سند القبض / الإيصال")
+        }
+    }, confirmButton = {
+        Button(onClick = { val e = vm.recordReceipt(receiptFor, null, receiptAmount, receiptNo)
+            if (e != null) msg = e else { receiptFor = null; vm.showToast("سُجّل القبض وحدّث المتبقي والصندوق") } }) { Text("تأكيد القبض") }
+    }, dismissButton = { TextButton(onClick = { receiptFor = null }) { Text("إلغاء") } })
+    if (collectorFor != null) AlertDialog(onDismissRequest = { collectorFor = null },
+        title = { Text("تكليف بقراءة العدادات") }, text = {
+            DropdownPicker("المحصّل", vm.collectors(), collectorId, { collectorId = it })
+        }, confirmButton = {
+            Button(onClick = { vm.showToast(vm.assignCollector(collectorFor!!, collectorId ?: "") ?: "تم التكليف"); collectorFor = null }) { Text("تكليف") }
+        }, dismissButton = { TextButton(onClick = { collectorFor = null }) { Text("إلغاء") } })
+    if (rejectFor != null) AlertDialog(onDismissRequest = { rejectFor = null }, title = { Text("رفض السند") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("سبب الرفض إلزامي ويُسجّل في سجل التدقيق.")
+            AppTextField(rejectReason, { rejectReason = it }, "سبب الرفض", maxLines = 3, singleLine = false)
+        }
+    }, confirmButton = {
+        Button(onClick = { vm.showToast(vm.rejectVoucher(rejectFor!!, rejectReason) ?: "تم الرفض وتسجيل السبب"); rejectFor = null }) { Text("تأكيد الرفض") }
+    }, dismissButton = { TextButton(onClick = { rejectFor = null }) { Text("إلغاء") } })
+    if (assignFor != null) AlertDialog(onDismissRequest = { assignFor = null }, title = { Text("إسناد مشغّل") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DropdownPicker("المشغّل", vm.operators(), operatorId, { operatorId = it })
+            Text("لن يرى المشغّل السند إلا بعد الإسناد.", style = MaterialTheme.typography.bodySmall)
+        }
+    }, confirmButton = {
+        Button(onClick = { vm.showToast(vm.assignOperator(assignFor!!, operatorId ?: "") ?: "تم الإسناد"); assignFor = null }) { Text("إسناد") }
+    }, dismissButton = { TextButton(onClick = { assignFor = null }) { Text("إلغاء") } })
+    if (modifyFor != null) AlertDialog(onDismissRequest = { modifyFor = null }, title = { Text("تعديل أو إلغاء السند") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppTextField(modAmount, { modAmount = it }, "المبلغ الجديد", keyboardType = KeyboardType.Decimal)
+            AppTextField(modNotes, { modNotes = it }, "ملاحظات")
+        }
+    }, confirmButton = {
+        Button(onClick = { vm.showToast(vm.modifyVoucher(modifyFor!!, modAmount, modNotes) ?: "تم التعديل"); modifyFor = null }) { Text("حفظ التعديل") }
+    }, dismissButton = {
+        TextButton(onClick = { vm.showToast(vm.cancelVoucher(modifyFor!!, "إلغاء من المدير") ?: "تم الإلغاء"); modifyFor = null }) { Text("إلغاء السند") }
+    })
+}
+
+/* ============================ تفاصيل السند ================================ */
+@Composable
+fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
+    val s by vm.state.collectAsState()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val id = vm.selectedVoucherId.collectAsState().value
+    val v = id?.let { vm.voucher(it) }
+    var payAmount by remember { mutableStateOf("") }
+    var showPay by remember { mutableStateOf(false) }
+    var showReject by remember { mutableStateOf(false) }
+    var rejectText by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf<String?>(null) }
+
+    var showPrintPreview by remember { mutableStateOf(false) }
+    var selectedPaper by remember(s.settings.preferredPaperSize) { mutableStateOf(s.settings.preferredPaperSize) }
+    var thermalMode by remember(s.settings.thermalPrintEnabled) { mutableStateOf(s.settings.thermalPrintEnabled) }
+    var showBtDialog by remember { mutableStateOf(false) }
+    var btPrinters by remember { mutableStateOf<List<BtPrinterDevice>>(emptyList()) }
+    var btStatus by remember { mutableStateOf<String?>(null) }
+    var btPrinting by remember { mutableStateOf(false) }
+
+    val btPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            VoucherDocumentManager.listPairedPrinters(context)
+                .onSuccess { btPrinters = it; btStatus = null; showBtDialog = true }
+                .onFailure { btStatus = it.message; showBtDialog = true }
+        } else {
+            vm.showToast("صلاحية Bluetooth مطلوبة للبحث عن الطابعات المقترنة")
+        }
+    }
+
+    FormScreen("تفاصيل السند", v?.number ?: "اختر سندًا من قائمة السندات") {
+        if (v == null) { EmptyState("لم يتم تحديد سند.", Icons.Default.Receipt); PrimaryButton("العودة للسندات", onBack); return@FormScreen }
+        AppCard {
+            SectionTitle("بيانات السند الأساسية", Icons.Default.Receipt)
+            InfoRow("رقم السند", v.number)
+            InfoRow("النوع", v.type.label())
+            InfoRow("المؤسسة / البئر", "${s.organizations.firstOrNull { it.id == v.orgId }?.name ?: "-"} · ${v.wellName} (${v.wellCode})")
+            InfoRow("المدير الثابت", v.managerName)
+            InfoRow("المستفيد", v.beneficiaryName)
+            InfoRow("التاريخ والوقت", formatTime(v.createdAt))
+            InfoRow("المنشئ", v.createdByName)
+            StatusChip(v.status.label(), if (v.status == VoucherStatus.APPROVED || v.status == VoucherStatus.EXECUTED || v.status == VoucherStatus.CLOSED) Success else Warning)
+        }
+        AppCard {
+            SectionTitle("التسعير والكمية", Icons.Default.Paid)
+            InfoRow("نوع الطاقة", v.energy.label())
+            InfoRow("طريقة البيع", v.saleMethod.label())
+            InfoRow("الكمية المطلوبة", "${v.requestedQty} ${v.unit}")
+            InfoRow("السعر المحفوظ وقت السند", "${formatMoney(v.priceSnapshot)} ${v.currency.code()}")
+            InfoRow("الإجمالي", moneyWithCurrency(v.amount, v.currency))
+            InfoRow("الخصم", moneyWithCurrency(v.discount, v.currency))
+            InfoRow("المدفوع فعلياً", moneyWithCurrency(v.paidAmount, v.currency))
+            InfoRow("المتبقي", moneyWithCurrency(v.remaining, v.currency))
+            InfoRow("شرط الدفع", v.paymentMethod.label())
+            InfoRow("العملة", v.currency.code())
+            if (v.notes.isNotBlank()) InfoRow("ملاحظات", v.notes)
+        }
+
+        if (v.type.category() == VoucherCategory.WATER_SALE &&
+            v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+            (vm.allowed(Res.WATER_VOUCHER, Cap.EXPORT, v.wellId) || vm.allowed(Res.WATER_VOUCHER, Cap.PRINT, v.wellId))
+        ) {
+            val docData = remember(v, s.settings, selectedPaper, thermalMode) {
+                VoucherDocumentData.from(s, v, selectedPaper, thermalMode)
+            }
+            val qrBitmap = remember(docData.verificationPayload) {
+                QrMatrix.encode(docData.verificationPayload).toBitmap(220, 2).asImageBitmap()
+            }
+            AppCard {
+                SectionTitle("مشاركة وطباعة السند المعتمد", Icons.Default.Print)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Image(qrBitmap, contentDescription = "رمز التحقق QR", modifier = Modifier.size(92.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("رمز التحقق للسند", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(v.number, style = MaterialTheme.typography.bodySmall)
+                        Text("يشمل المستند اسم المؤسسة، البئر، المستفيد، التسعير، المعتمد، ورمز QR بتخطيط عربي RTL.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("مشاركة PDF", {
+                        runCatching {
+                            val file = VoucherDocumentManager.createVoucherPdf(context, docData)
+                            VoucherDocumentManager.shareFile(context, file, "application/pdf", "مشاركة سند مياه PDF")
+                            vm.auditVoucherDocumentAction(v.id, "مشاركة السند PDF")
+                        }.onFailure { vm.showToast(it.message ?: "تعذرت مشاركة PDF") }
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.Share)
+                    SecondaryButton("حفظ PDF", {
+                        runCatching {
+                            val file = VoucherDocumentManager.createVoucherPdf(context, docData)
+                            VoucherDocumentManager.savePdfToDevice(context, file, "voucher_${v.number}.pdf")
+                                .onSuccess { path ->
+                                    vm.auditVoucherDocumentAction(v.id, "حفظ السند PDF")
+                                    vm.showToast("تم حفظ PDF في: $path")
+                                }
+                                .onFailure { vm.showToast(it.message ?: "تعذر الحفظ") }
+                        }.onFailure { vm.showToast(it.message ?: "تعذر إنشاء PDF") }
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.Download)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("مشاركة كصورة", {
+                        runCatching {
+                            val img = VoucherDocumentManager.createVoucherImageFile(context, docData)
+                            VoucherDocumentManager.shareFile(context, img, "image/png", "مشاركة صورة السند")
+                            vm.auditVoucherDocumentAction(v.id, "مشاركة السند كصورة")
+                        }.onFailure { vm.showToast(it.message ?: "تعذرت مشاركة الصورة") }
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.Image)
+                    SecondaryButton("نسخ رقم السند", {
+                        clipboard.setText(AnnotatedString(v.number))
+                        vm.showToast("تم نسخ رقم السند: ${v.number}")
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.ContentCopy)
+                }
+                PrimaryButton("معاينة قبل الطباعة والطباعة", { showPrintPreview = true }, icon = Icons.Default.Print)
+            }
+        }
+
+        AppCard {
+            SectionTitle("الاعتماد", Icons.Default.FactCheck)
+            InfoRow("الحالة", v.status.label())
+            InfoRow("اعتمد بواسطة", v.approvedBy.ifBlank { "-" })
+            InfoRow("وقت الاعتماد", if (v.approvedAt > 0) formatTime(v.approvedAt) else "-")
+            InfoRow("المعتمد المطلوب", vm.requiredApproverLabel(v))
+            InfoRow("المعتمد الفعلي", v.approverName.ifBlank { "-" })
+            InfoRow("التوقيع الثاني", v.coApproverName.ifBlank { "-" })
+            InfoRow("المرفقات", if (v.attachments.isEmpty()) "لا توجد مرفقات" else v.attachments.joinToString("، "))
+            InfoRow("حالة التنفيذ", "${v.status.label()} · ${v.executionId ?: "لم يُنفّذ"}")
+            if (v.rejectReason.isNotBlank()) InfoRow("سبب الرفض", v.rejectReason)
+            if (vm.canApproveVoucher(v)) PrimaryButton(vm.approvalLabel(v), { vm.showToast(vm.approveVoucher(v.id) ?: "تم الاعتماد والتنفيذ") }, icon = Icons.Default.Check)
+            if (vm.canRejectVoucher(v)) SecondaryButton("رفض الطلب مع السبب", { rejectText = ""; showReject = true }, icon = Icons.Default.Cancel)
+            if (v.status == VoucherStatus.PENDING && vm.allowed(Res.WATER_VOUCHER, Cap.ARCHIVE)) SecondaryButton("إلغاء السند", { vm.showToast(vm.cancelVoucher(v.id, "إلغاء من المدير") ?: "تم الإلغاء") }, icon = Icons.Default.Cancel)
+        }
+        AppCard {
+            SectionTitle("التحصيل والدفعات المرتبطة بالسند", Icons.Default.Paid)
+            val ps = vm.paymentsForVoucher(v.id)
+            if (ps.isEmpty()) Text("لا توجد دفعات مقبوضة بعد — اعتماد السند مستقل عن القبض الفعلي.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ps.forEach { p ->
+                InfoRow("${p.kind.label()} · ${formatTime(p.createdAt)}", moneyWithCurrency(p.amount, p.currency))
+                InfoRow("رقم الإيصال / المستلم", "${p.receiptNo.ifBlank { p.number }} · ${p.createdByName}")
+            }
+            if (vm.allowed(Res.FUND, Cap.COLLECT) &&
+                (v.status == VoucherStatus.APPROVED || v.status == VoucherStatus.EXECUTED) &&
+                v.remaining > 0
+            ) {
+                PrimaryButton("تسجيل سند قبض للمتبقي", { payAmount = formatMoney(v.remaining); showPay = true }, icon = Icons.Default.Paid)
+            } else if (v.remaining == 0L) {
+                StatusChip("السند مسدد بالكامل", Success)
+            }
+            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        AppCard {
+            SectionTitle("الضخ المرتبط بكمية السند", Icons.Default.WaterDrop)
+            InfoRow("المطلوب / المنفذ / المتبقي", "${v.requestedQty} / ${v.pumpedQty} / ${v.pumpRemaining} ${v.unit}")
+            InfoRow("الجلسات المسجلة", vm.pumpingSessions(v.id).size.toString())
+            if (v.pumpingLocked) StatusChip("كمية الضخ نفدت — العملية معتمدة ولا يمكن التحكم بها", Success)
+            vm.pumpingSessions(v.id).forEach { ps -> InfoRow("جلسة ${ps.seq} · ${ps.qty} ${v.unit}", formatTime(ps.createdAt)) }
+        }
+        AppCard {
+            SectionTitle("التوزيع والتسليم", Icons.Default.LocalShipping)
+            InfoRow("المسلّم / المتبقي للتسليم", "${v.deliveredQty} / ${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}")
+            vm.deliveries(v.id).forEach { d -> InfoRow(d.number, "${d.qty} ${v.unit} · ${d.responsible}") }
+        }
+        AppCard {
+            SectionTitle("سجل تدقيق السند", Icons.Default.History)
+            InfoRow("النوع", v.type.label())
+            InfoRow("المنشئ / الدور", "${v.createdByName} · ${v.creatorRole?.label() ?: "-"}")
+            InfoRow("وقت الإنشاء", formatTime(v.createdAt))
+            InfoRow("المعتمد / الدور", "${v.approverName.ifBlank { "-" }} · ${v.approverRole?.label() ?: "-"}")
+            InfoRow("وقت الاعتماد", if (v.approvedAt > 0) formatTime(v.approvedAt) else "-")
+            InfoRow("حالة السند", v.status.label())
+            InfoRow("قيمة الأثر المالي", moneyWithCurrency(v.effectAmount, v.currency))
+            InfoRow("معرّف التنفيذ", v.executionId ?: "-")
+            v.auditTrail.forEach { a ->
+                InfoRow("${a.action.label()} · ${formatTime(a.at)}", "${a.actorName} · ${formatMoney(a.effectAmount)}")
+                if (a.detail.isNotBlank()) Text(a.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        PrimaryButton("العودة إلى السندات", onBack, icon = Icons.Default.ArrowForward)
+    }
+
+    if (showPrintPreview && v != null) {
+        val previewDoc = remember(v, selectedPaper, thermalMode) {
+            VoucherDocumentData.from(s, v, selectedPaper, thermalMode)
+        }
+        val previewBmp = remember(previewDoc) {
+            VoucherDocumentManager.renderPreviewBitmap(previewDoc, 680).asImageBitmap()
+        }
+        AlertDialog(
+            onDismissRequest = { showPrintPreview = false },
+            title = { Text("معاينة السند قبل الطباعة") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DropdownPicker("حجم الورق", PaperSize.entries.map { it to it.label() }, selectedPaper, {
+                        selectedPaper = it
+                        thermalMode = it != PaperSize.A4
+                    })
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("وضع الطباعة الحرارية", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = thermalMode, onCheckedChange = { thermalMode = it })
+                    }
+                    Surface(tonalElevation = 2.dp, shape = MaterialTheme.shapes.medium) {
+                        Image(previewBmp, contentDescription = "معاينة السند", modifier = Modifier.fillMaxWidth().padding(4.dp), contentScale = ContentScale.FillWidth)
+                    }
+                    PrimaryButton("طباعة عبر خدمة أندرويد", {
+                        VoucherDocumentManager.printViaAndroid(context, previewDoc)
+                            .onSuccess {
+                                vm.auditVoucherDocumentAction(v.id, "طباعة السند (Android Print)")
+                                showPrintPreview = false
+                            }
+                            .onFailure { vm.showToast(it.message ?: "تعذرت الطباعة") }
+                    }, icon = Icons.Default.Print)
+                    SecondaryButton("طباعة عبر طابعة Bluetooth", {
+                        val savedAddr = s.settings.pairedPrinterAddress
+                        if (savedAddr.isNotBlank() && VoucherDocumentManager.hasBluetoothPermission(context)) {
+                            btPrinting = true
+                            scope.launch {
+                                val res = VoucherDocumentManager.printViaBluetooth(context, savedAddr, previewDoc)
+                                btPrinting = false
+                                res.onSuccess { msgOk ->
+                                    vm.auditVoucherDocumentAction(v.id, "طباعة Bluetooth: $savedAddr")
+                                    vm.showToast(msgOk)
+                                    showPrintPreview = false
+                                }.onFailure { err ->
+                                    btStatus = err.message
+                                    VoucherDocumentManager.listPairedPrinters(context)
+                                        .onSuccess { btPrinters = it }
+                                    showBtDialog = true
+                                }
+                            }
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            btPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            VoucherDocumentManager.listPairedPrinters(context)
+                                .onSuccess { btPrinters = it; btStatus = null; showBtDialog = true }
+                                .onFailure { btStatus = it.message; showBtDialog = true }
+                        }
+                    }, enabled = !btPrinting, icon = Icons.Default.Bluetooth)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPrintPreview = false }) { Text("إغلاق") } }
+        )
+    }
+
+    if (showBtDialog && v != null) {
+        val btDoc = remember(v, selectedPaper) {
+            VoucherDocumentData.from(s, v, if (selectedPaper == PaperSize.A4) PaperSize.THERMAL_80MM else selectedPaper, true)
+        }
+        AlertDialog(
+            onDismissRequest = { showBtDialog = false },
+            title = { Text("اختيار طابعة Bluetooth متوافقة") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (btStatus != null) Text(btStatus ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (btPrinters.isEmpty()) {
+                        Text("لا توجد طابعات مقترنة متوفرة. أقرن الطابعة من إعدادات البلوتوث وتحقق من دعمها لبروتوكول ESC/POS (SPP).", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        btPrinters.forEach { dev ->
+                            AppCard {
+                                InfoRow(dev.name, dev.address)
+                                StatusChip(dev.compatibilityReason, if (dev.compatible) Success else MaterialTheme.colorScheme.error)
+                                if (dev.compatible) {
+                                    Button(enabled = !btPrinting, onClick = {
+                                        btPrinting = true
+                                        scope.launch {
+                                            val res = VoucherDocumentManager.printViaBluetooth(context, dev.address, btDoc)
+                                            btPrinting = false
+                                            res.onSuccess { ok ->
+                                                vm.updatePrintSettings(selectedPaper, true, dev.name, dev.address)
+                                                vm.auditVoucherDocumentAction(v.id, "طباعة Bluetooth (${dev.name})")
+                                                vm.showToast(ok)
+                                                showBtDialog = false
+                                                showPrintPreview = false
+                                            }.onFailure { err ->
+                                                btStatus = err.message ?: "فشلت الطباعة على هذه الطابعة"
+                                            }
+                                        }
+                                    }) { Text(if (btPrinting) "جاري الإرسال..." else "طباعة على هذه الطابعة") }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBtDialog = false }) { Text("إغلاق") } }
+        )
+    }
+
+    if (showReject && v != null) AlertDialog(onDismissRequest = { showReject = false },
+        title = { Text("رفض الطلب") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("سبب الرفض إلزامي ويُسجّل في سجل التدقيق وسجل السند.")
+                AppTextField(rejectText, { rejectText = it }, "سبب الرفض", maxLines = 3, singleLine = false)
+            }
+        }, confirmButton = {
+            Button(onClick = { val e = vm.rejectVoucher(v.id, rejectText); if (e != null) msg = e else { showReject = false; vm.showToast("تم الرفض وتسجيل السبب") } }) { Text("تأكيد الرفض") }
+        }, dismissButton = { TextButton(onClick = { showReject = false }) { Text("إلغاء") } })
+    if (showPay && v != null) AlertDialog(
+        onDismissRequest = { showPay = false }, title = { Text("تسجيل سند قبض فعلي") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("المتبقي: ${moneyWithCurrency(v.remaining, v.currency)} — القبض مرتبط بهذا السند تحديدًا ولا يتجاوز المتبقي.")
+                AppTextField(payAmount, { payAmount = it }, "المبلغ المستلم", keyboardType = KeyboardType.Decimal)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val e = vm.payRemainingVoucher(v.id, payAmount)
+                if (e != null) msg = e else { msg = null; showPay = false; vm.showToast("تم تسجيل سند القبض وتحديث المتبقي") }
+            }) { Text("تأكيد القبض") }
+        },
+        dismissButton = { TextButton(onClick = { showPay = false }) { Text("إلغاء") } }
+    )
+}
+
+/* ============================ الضخ والتشغيل =============================== */
+@Composable
+fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
+    val s by vm.state.collectAsState()
+    val well = vm.currentWell
+    val energy = well?.energy ?: EnergyType.DIESEL
+    var voucherId by remember { mutableStateOf<String?>(null) }
+    var qty by remember { mutableStateOf("") }
+    var meterBefore by remember { mutableStateOf("") }
+    var meterAfter by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var stopReason by remember { mutableStateOf("") }
+    var duration by remember { mutableStateOf("") }
+    var fuel by remember { mutableStateOf("") }
+    var kwh by remember { mutableStateOf("") }
+    var solar by remember { mutableStateOf("") }
+    var generatorHours by remember { mutableStateOf("") }
+    var energySource by remember { mutableStateOf(energy.label()) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var faultText by remember { mutableStateOf("") }
+    var showFault by remember { mutableStateOf(false) }
+    var showMaintenance by remember { mutableStateOf(false) }
+    var eqName by remember { mutableStateOf("") }
+    var eqStatus by remember { mutableStateOf("تعمل") }
+    var eqNote by remember { mutableStateOf("") }
+    var remainingFor by remember { mutableStateOf<String?>(null) }
+    var remainingNote by remember { mutableStateOf("") }
+    val pumpable = vm.pumpableVouchers()
+    val running = vm.runningSessions()
+    val locked = vm.visibleVouchers().filter { it.pumpingLocked }
+
+    FormScreen("الضخ والتشغيل", "نوع تشغيل البئر: ${energy.label()} — السندات المعتمدة تظهر مباشرة للتنفيذ على دفعات حتى الصفر") {
+        if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+
+        AppCard {
+            SectionTitle("السندات الجاهزة للضخ (${pumpable.size})", Icons.Default.Assignment)
+            if (pumpable.isEmpty()) EmptyState("لا توجد سندات معتمدة جاهزة للضخ حالياً.", Icons.Default.Assignment)
+            pumpable.forEach { v ->
+                AppCard {
+                    InfoRow(v.number, v.beneficiaryName)
+                    InfoRow("المطلوب / المنفذ / المتبقي", "${v.requestedQty} / ${v.pumpedQty} / ${v.pumpRemaining} ${v.unit}")
+                    InfoRow("جلسات الضخ المسجلة", vm.pumpingSessions(v.id).size.toString())
+                    if (vm.buttonAllowed("عرض المهمة")) SecondaryButton("اختيار للضخ", {
+                        voucherId = v.id
+                        qty = v.pumpRemaining.toString()
+                        vm.showToast("تم اختيار ${v.number} — المتبقي ${v.pumpRemaining} ${v.unit}")
+                    }, icon = Icons.Default.PlayArrow)
+                    if (vm.buttonAllowed("عرض السند المرتبط")) SecondaryButton("عرض السند المرتبط", {
+                        vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL)
+                    }, icon = Icons.Default.Receipt)
+                    if (vm.buttonAllowed("تسجيل الكمية المتبقية") && v.pumpRemaining > 0)
+                        SecondaryButton("تسجيل الكمية المتبقية", { remainingFor = v.id; remainingNote = "" }, icon = Icons.Default.Inventory)
+                }
+            }
+        }
+
+        if (vm.buttonAllowed("بدء عملية الضخ") && running.isEmpty()) AppCard {
+            SectionTitle("بدء عملية الضخ", Icons.Default.PlayArrow)
+            DropdownPicker("السند المعتمد الجاهز للضخ", pumpable.map { it.id to "${it.number} · ${it.beneficiaryName} · متبقي ${it.pumpRemaining} ${it.unit}" }, voucherId, { voucherId = it })
+            val selected = voucherId?.let { vm.voucher(it) }
+            if (selected != null) {
+                InfoRow("المطلوب / المنفذ / المتبقي", "${selected.requestedQty} / ${selected.pumpedQty} / ${selected.pumpRemaining} ${selected.unit}")
+                LaunchedEffect(selected.id) { if (qty.isBlank()) qty = selected.pumpRemaining.toString() }
+            }
+            if (vm.buttonAllowed("تسجيل قراءة عداد التشغيل")) AppTextField(meterBefore, { meterBefore = it }, "تسجيل قراءة العداد قبل", icon = Icons.Default.ListAlt)
+            if (energy == EnergyType.HYBRID) DropdownPicker("مصدر الطاقة المستخدم",
+                listOf("شمسي", "ديزل / مولد", "كهرباء عمومية").map { it to it }, energySource, { energySource = it })
+            PrimaryButton("بدء عملية الضخ", {
+                val e = vm.startPumping(voucherId ?: "", meterBefore, energySource)
+                if (e != null) msg = e else { msg = null; vm.showToast("بدأت عملية الضخ — سجّل الكمية عند الإيقاف") }
+            }, icon = Icons.Default.PlayArrow, enabled = voucherId != null)
+            Text("لا يبدأ الضخ قبل اعتماد السند، ويمكن إيقاف الجلسة واستئناف دفعات إضافية حتى نفاذ الكمية.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        if (running.isNotEmpty() && vm.buttonAllowed("إيقاف العملية")) AppCard {
+            SectionTitle("إيقاف العملية وتسجيل التنفيذ الفعلي", Icons.Default.Pause)
+            val session = running.first()
+            val v = vm.voucher(session.voucherId)
+            InfoRow("الجلسة / السند", "${session.seq} · ${v?.number ?: "-"}")
+            InfoRow("المتبقي قبل التنفيذ", "${v?.pumpRemaining ?: 0} ${v?.unit ?: ""}")
+            AppTextField(qty, { qty = it }, "تسجيل الكمية المضخوخة فعلياً", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
+            AppTextField(meterAfter, { meterAfter = it }, "تسجيل قراءة العداد بعد", icon = Icons.Default.ListAlt)
+            if (vm.buttonAllowed("تسجيل سبب التوقف")) AppTextField(stopReason, { stopReason = it }, "تسجيل سبب التوقف")
+            if (vm.buttonAllowed("تسجيل ساعات التشغيل")) AppTextField(duration, { duration = it }, "تسجيل ساعات التشغيل (بالدقائق)", keyboardType = KeyboardType.Number)
+            if (vm.buttonAllowed("تسجيل استهلاك الوقود أو الطاقة")) {
+                when (energy) {
+                    EnergyType.SOLAR -> AppTextField(solar, { solar = it }, "قراءة الألواح / الإشعاع الشمسي")
+                    EnergyType.DIESEL -> {
+                        AppTextField(fuel, { fuel = it }, "استهلاك الوقود (لتر)", keyboardType = KeyboardType.Decimal)
+                        AppTextField(generatorHours, { generatorHours = it }, "ساعات عمل المولد", keyboardType = KeyboardType.Number)
+                    }
+                    EnergyType.GRID -> AppTextField(kwh, { kwh = it }, "استهلاك الكهرباء (kWh)", keyboardType = KeyboardType.Decimal)
+                    EnergyType.HYBRID -> {
+                        AppTextField(solar, { solar = it }, "قراءة الألواح / الإشعاع الشمسي")
+                        AppTextField(fuel, { fuel = it }, "استهلاك الوقود (لتر)", keyboardType = KeyboardType.Decimal)
+                        AppTextField(kwh, { kwh = it }, "استهلاك الكهرباء (kWh)", keyboardType = KeyboardType.Decimal)
+                        AppTextField(generatorHours, { generatorHours = it }, "ساعات عمل المولد", keyboardType = KeyboardType.Number)
+                    }
+                }
+            }
+            AppTextField(note, { note = it }, "ملاحظات التشغيل", maxLines = 2, singleLine = false)
+            PrimaryButton("إيقاف العملية وحفظ الجلسة", {
+                val e = vm.completePumping(session.id, qty, meterAfter, duration, fuel, kwh, solar,
+                    generatorHours, stopReason, note)
+                if (e != null) msg = e else {
+                    msg = null; qty = ""; meterBefore = ""; meterAfter = ""; note = ""; stopReason = ""
+                    duration = ""; fuel = ""; kwh = ""; solar = ""; generatorHours = ""
+                    vm.showToast("سُجّلت الكمية المنفذة والمتبقية والقراءات")
+                }
+            }, icon = Icons.Default.Check)
+        }
+
+        // مسار الجلسة الواحدة (بدء + إنهاء في خطوة واحدة) للتوافق مع التشغيل السريع
+        if (running.isEmpty() && vm.buttonAllowed("تسجيل الكمية المضخوخة") && pumpable.isNotEmpty()) AppCard {
+            SectionTitle("تسجيل جلسة ضخ كاملة", Icons.Default.WaterDrop)
+            DropdownPicker("السند", pumpable.map { it.id to "${it.number} · متبقي ${it.pumpRemaining}" }, voucherId, { voucherId = it })
+            AppTextField(qty, { qty = it }, "الكمية المنفذة", keyboardType = KeyboardType.Number)
+            AppTextField(meterBefore, { meterBefore = it }, "قراءة العداد قبل")
+            AppTextField(meterAfter, { meterAfter = it }, "قراءة العداد بعد")
+            when (energy) {
+                EnergyType.SOLAR -> AppTextField(solar, { solar = it }, "قراءة الألواح / الإشعاع")
+                EnergyType.DIESEL -> AppTextField(fuel, { fuel = it }, "استهلاك الوقود (لتر)", keyboardType = KeyboardType.Decimal)
+                EnergyType.GRID -> AppTextField(kwh, { kwh = it }, "استهلاك الكهرباء (kWh)", keyboardType = KeyboardType.Decimal)
+                EnergyType.HYBRID -> DropdownPicker("مصدر الطاقة", listOf("شمسي", "ديزل / مولد", "كهرباء عمومية").map { it to it }, energySource, { energySource = it })
+            }
+            AppTextField(duration, { duration = it }, "ساعات التشغيل (بالدقائق)", keyboardType = KeyboardType.Number)
+            AppTextField(stopReason, { stopReason = it }, "سبب التوقف / ملاحظات")
+            PrimaryButton("تسجيل الكمية المضخوخة", {
+                val e = vm.addPumpingSession(voucherId ?: "", qty, meterBefore, meterAfter, note,
+                    duration, fuel, kwh, solar, generatorHours, energySource, stopReason)
+                if (e != null) msg = e else {
+                    msg = null; qty = ""; meterBefore = ""; meterAfter = ""; note = ""; stopReason = ""
+                    vm.showToast("سُجّلت الجلسة وارتبطت بالسند")
+                }
+            }, icon = Icons.Default.Check, enabled = voucherId != null)
+            Text("الكمية المتبقية لا تُعتبر منفذة، ولا يُغلق السند عند الضخ الجزئي، ولا يمكن تجاوز المتبقي دون تصحيح موثق.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        AppCard {
+            SectionTitle("حالة المعدات والأعطال والصيانة", Icons.Default.Build)
+            if (vm.buttonAllowed("تسجيل حالة المعدات")) {
+                AppTextField(eqName, { eqName = it }, "اسم المعدة / المضخة / المحرك")
+                ChipSelector(listOf("تعمل", "تحت الصيانة", "معطلة"), eqStatus, { eqStatus = it })
+                AppTextField(eqNote, { eqNote = it }, "ملاحظة الحالة")
+                SecondaryButton("تسجيل حالة المعدات", {
+                    val e = vm.setEquipmentStatus(eqName, eqStatus, eqNote)
+                    if (e != null) msg = e else { msg = null; eqName = ""; eqNote = ""; vm.showToast("سُجّلت الحالة") }
+                }, icon = Icons.Default.Build)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (vm.buttonAllowed("الإبلاغ عن عطل")) Button(onClick = { faultText = ""; showFault = true }, modifier = Modifier.weight(1f)) { Text("الإبلاغ عن عطل") }
+                if (vm.buttonAllowed("طلب صيانة")) Button(onClick = { faultText = ""; showMaintenance = true }, modifier = Modifier.weight(1f)) { Text("طلب صيانة") }
+            }
+            vm.equipmentStatuses().sortedByDescending { it.createdAt }.take(5).forEach { InfoRow(it.name, "${it.status} · ${formatTime(it.createdAt)}") }
+            vm.maintenanceRecords().sortedByDescending { it.createdAt }.take(5).forEach { InfoRow(it.kind, it.description) }
+        }
+
+        AppCard {
+            SectionTitle("سجل التشغيل والقراءات (${s.pumpingSessions.count { it.wellId == vm.wellId }})", Icons.Default.History)
+            s.pumpingSessions.filter { it.wellId == vm.wellId }.sortedByDescending { it.createdAt }.take(12).forEach { ps ->
+                val v = s.vouchers.firstOrNull { it.id == ps.voucherId }
+                AppCard {
+                    InfoRow("جلسة ${ps.seq} · ${v?.number ?: "-"}", "${ps.qty} ${v?.unit ?: ""} · ${ps.status}")
+                    InfoRow("القراءة قبل / بعد", "${ps.meterBefore.ifBlank { "-" }} / ${ps.meterAfter.ifBlank { "-" }}")
+                    InfoRow("المصدر / ساعات التشغيل", "${ps.energy.label()} · ${ps.durationMinutes} دقيقة")
+                    if (ps.energy == EnergyType.DIESEL || ps.energy == EnergyType.HYBRID) InfoRow("الوقود / ساعات المولد", "${formatMoney(ps.fuelLiters)} لتر · ${ps.generatorHours}")
+                    if (ps.energy == EnergyType.GRID || ps.energy == EnergyType.HYBRID) InfoRow("الكهرباء", "${formatMoney(ps.energyKwh)} kWh")
+                    if (ps.energy == EnergyType.SOLAR || ps.energy == EnergyType.HYBRID) InfoRow("قراءة الألواح", ps.solarReading.ifBlank { "-" })
+                    InfoRow("المشغّل / الوقت", "${ps.operatorName} · ${formatTime(ps.createdAt)}")
+                    if (ps.stopReason.isNotBlank()) InfoRow("سبب التوقف", ps.stopReason)
+                }
+            }
+        }
+
+        AppCard {
+            SectionTitle("تقارير التشغيل والإشعارات الفنية", Icons.Default.Summarize)
+            if (vm.buttonAllowed("إرسال تقرير التشغيل")) PrimaryButton("إرسال تقرير التشغيل", {
+                val e = vm.submitOperationReport(todayOnly(nowMillis()))
+                if (e != null) msg = e else vm.showToast("أُرسل تقرير التشغيل المحسوب من الجلسات")
+            }, icon = Icons.Default.Send)
+            vm.operationReports().sortedByDescending { it.createdAt }.take(3).forEach { r ->
+                InfoRow(r.period, "${r.sessions} جلسة · ${r.totalQty} وحدة · ${r.totalMinutes} دقيقة")
+            }
+            val techNotes = vm.notifications().take(4)
+            techNotes.forEach { n -> InfoRow(n.title, n.body) }
+            SecondaryButton("مركز الإشعارات", { onNavigate(Routes.NOTIFICATIONS) }, icon = Icons.Default.Notifications)
+        }
+
+        SectionTitle("عمليات ضخ مقفلة (${locked.size})", Icons.Default.Lock)
+        locked.forEach { v ->
+            AppCard { InfoRow(v.number, "منفذ ${v.pumpedQty} / ${v.requestedQty}"); StatusChip("معتمدة — لا يمكن التحكم بها", Success) }
+        }
+    }
+
+    if (showFault) AlertDialog(onDismissRequest = { showFault = false }, title = { Text("الإبلاغ عن عطل") }, text = {
+        AppTextField(faultText, { faultText = it }, "وصف العطل", maxLines = 3, singleLine = false)
+    }, confirmButton = {
+        Button(onClick = { val e = vm.reportFault(faultText); if (e != null) msg = e else { showFault = false; vm.showToast("سُجّل البلاغ") } }) { Text("إرسال") }
+    }, dismissButton = { TextButton(onClick = { showFault = false }) { Text("إلغاء") } })
+    if (showMaintenance) AlertDialog(onDismissRequest = { showMaintenance = false }, title = { Text("طلب صيانة") }, text = {
+        AppTextField(faultText, { faultText = it }, "وصف طلب الصيانة", maxLines = 3, singleLine = false)
+    }, confirmButton = {
+        Button(onClick = { val e = vm.requestMaintenance(faultText); if (e != null) msg = e else { showMaintenance = false; vm.showToast("سُجّل الطلب") } }) { Text("إرسال") }
+    }, dismissButton = { TextButton(onClick = { showMaintenance = false }) { Text("إلغاء") } })
+    if (remainingFor != null) AlertDialog(onDismissRequest = { remainingFor = null }, title = { Text("تسجيل الكمية المتبقية") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val v = vm.voucher(remainingFor!!)
+            Text("المتبقي ${v?.pumpRemaining ?: 0} ${v?.unit ?: ""} — تُسجّل كمتبقية ولا تُعتبر منفذة.")
+            AppTextField(remainingNote, { remainingNote = it }, "ملاحظة")
+        }
+    }, confirmButton = {
+        Button(onClick = { val e = vm.recordRemaining(remainingFor!!, remainingNote)
+            if (e != null) msg = e else { remainingFor = null; vm.showToast("سُجّل المتبقي") } }) { Text("حفظ") }
+    }, dismissButton = { TextButton(onClick = { remainingFor = null }) { Text("إلغاء") } })
+}
+
+/* ========================== التسليم والتحصيل ============================== */
+@Composable
+fun DeliveryScreen(vm: AppViewModel) {
+    val s by vm.state.collectAsState()
+    var voucherId by remember { mutableStateOf<String?>(null) }
+    var qty by remember { mutableStateOf("") }
+    var responsible by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf<String?>(null) }
+    val candidates = vm.readyForDeliveryVouchers()
+    FormScreen("التوزيع والتسليم", "تسليم الكميات المضخوخة على دفعات مستقلة دون تعديل السند الأصلي أو أسعاره") {
+        if (vm.allowed(Res.DELIVERY, Cap.CREATE)) AppCard {
+            SectionTitle("تسجيل دفعة تسليم", Icons.Default.LocalShipping)
+            if (candidates.isEmpty()) {
+                Text("لا توجد سندات مضخوخة متاحة للتسليم حالياً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                DropdownPicker("السند المضخوخ الجاهز للتوزيع", candidates.map { it.id to "${it.number} · ${it.beneficiaryName} (متبقي ${it.pumpedQty - it.deliveredQty})" }, voucherId, { voucherId = it })
+            }
+            val v = voucherId?.let { vm.voucher(it) }
+            if (v != null) {
+                InfoRow("المضخوخ", "${v.pumpedQty} ${v.unit}")
+                InfoRow("المسلّم سابقًا", "${v.deliveredQty} ${v.unit}")
+                InfoRow("المتبقي للتسليم", "${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}")
+            }
+            AppTextField(qty, { qty = it }, "الكمية المسلمة في هذه الدفعة", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
+            AppTextField(responsible, { responsible = it }, "اسم الموزّع / المسؤول عن التسليم", icon = Icons.Default.Person)
+            AppTextField(note, { note = it }, "ملاحظات التسليم", maxLines = 2, singleLine = false)
+            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            PrimaryButton("تسجيل دفعة التسليم", {
+                val e = vm.addDelivery(voucherId ?: "", qty, responsible, note)
+                if (e != null) msg = e else { msg = null; qty = ""; responsible = ""; note = ""; vm.showToast("تم تسجيل دفعة التسليم وتحديث المتبقي") }
+            }, icon = Icons.Default.Check, enabled = voucherId != null)
+        }
+        SectionTitle("سجلات التسليم", Icons.Default.History)
+        val ds = s.deliveries.filter { it.wellId == vm.wellId }.sortedByDescending { it.deliveredAt }
+        if (ds.isEmpty()) EmptyState("لا توجد سندات تسليم.", Icons.Default.LocalShipping)
+        ds.forEach { d ->
+            val v = s.vouchers.firstOrNull { it.id == d.voucherId }
+            AppCard {
+                InfoRow(d.number, "${d.qty} ${v?.unit ?: ""}")
+                InfoRow("السند", v?.number ?: "-")
+                InfoRow("المسؤول", d.responsible)
+                InfoRow("التاريخ", formatTime(d.deliveredAt))
+            }
+        }
+        AppCard {
+            SectionTitle("التحصيل الفعلي", Icons.Default.Paid)
+            val income = s.payments.filter { it.wellId == vm.wellId && (it.kind == PaymentKind.INITIAL || it.kind == PaymentKind.REMAINING || it.kind == PaymentKind.COLLECTION) }.sumOf { it.amount }
+            InfoRow("إجمالي المقبوض", moneyWithCurrency(income, vm.currentWell?.currency ?: Currency.YER))
+            Text("الفاتورة الآجلة تثبت مديونية ولا تُعد قبضًا نقديًا. الدفعات مرتبطة بالسند والمستفيد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

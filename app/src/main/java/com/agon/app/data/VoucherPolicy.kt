@@ -1,0 +1,160 @@
+package com.agon.app.data
+
+/*
+ * سياسات السندات — طبقة خالصة تُستخدم من المستودع والخدمات قبل كل عملية.
+ * لا تعتمد على الواجهات، ولا يمكن تجاوزها بإخفاء الأزرار.
+ */
+
+fun VoucherType.category(): VoucherCategory = when (this) {
+    VoucherType.WATER, VoucherType.INCREASE -> VoucherCategory.WATER_SALE
+    else -> VoucherCategory.FINANCIAL_ADMIN
+}
+
+val waterVoucherTypes = listOf(VoucherType.WATER, VoucherType.INCREASE)
+val financialVoucherTypes = listOf(
+    VoucherType.DISBURSEMENT, VoucherType.PURCHASE, VoucherType.RECEIPT,
+    VoucherType.SETTLEMENT, VoucherType.TRANSFER, VoucherType.DELIVERY
+)
+
+/** المعتمد الإلزامي: الطرف الآخر فقط، ولا يُشترط اعتماد الطرفين. */
+fun requiredApproverRole(creatorRole: Role?): Role? = when (creatorRole) {
+    Role.MANAGER -> Role.ACCOUNTANT
+    Role.ACCOUNTANT -> Role.MANAGER
+    else -> null
+}
+
+fun approverRoleFor(type: VoucherType, creatorRole: Role?): Role? =
+    if (type.category() == VoucherCategory.WATER_SALE) Role.TREASURER
+    else requiredApproverRole(creatorRole)
+
+fun canCreateVoucher(role: Role?, type: VoucherType): Boolean = when (type.category()) {
+    VoucherCategory.WATER_SALE -> role == Role.TREASURER // أمين الصندوق ينشئ سند المياه ويعتمده من نفس الصفحة
+    VoucherCategory.FINANCIAL_ADMIN -> role == Role.MANAGER || role == Role.ACCOUNTANT
+}
+
+fun canManageWaterVoucher(role: Role?) = role == Role.TREASURER
+
+fun canManageFinancialVoucher(role: Role?, creatorId: String?, actorId: String?): Boolean =
+    (role == Role.MANAGER || role == Role.ACCOUNTANT) && creatorId != null && creatorId == actorId
+
+sealed class PolicyResult {
+    data class Allowed(val role: Role) : PolicyResult()
+    data class Denied(val reason: String) : PolicyResult()
+}
+
+/** التحقق من هوية الممثل ومن عدم وجود صلاحيات متداخلة في نفس البئر. */
+fun verifyActorIdentity(state: AppState, actorId: String, actorRole: Role?, wellId: String): PolicyResult {
+    if (actorId.isBlank() || actorId == "DEV" || actorRole == null || actorRole == Role.DEVELOPER)
+        return PolicyResult.Denied("هوية المستخدم غير موثقة لهذه العملية")
+    val user = state.users.firstOrNull { it.id == actorId && it.active }
+        ?: return PolicyResult.Denied("حساب المستخدم غير موجود أو موقوف")
+    val rolesInWell = state.memberships.filter {
+        it.userId == actorId && it.wellId == wellId && it.status == MembershipStatus.ACTIVE
+    }.map { it.role }.toSet()
+    if (rolesInWell.isEmpty()) return PolicyResult.Denied("لا توجد عضوية فعالة في هذا البئر")
+    if (rolesInWell.size > 1) return PolicyResult.Denied("حساب بصلاحيات متداخلة — يُمنع الاعتماد")
+    if (actorRole !in rolesInWell) return PolicyResult.Denied("الدور المُدعى لا يطابق العضوية الموثقة")
+    return PolicyResult.Allowed(actorRole)
+}
+
+fun checkCreateVoucher(state: AppState, actorId: String, actorRole: Role?, wellId: String, type: VoucherType): PolicyResult {
+    if (!canCreateVoucher(actorRole, type)) return when (type.category()) {
+        VoucherCategory.WATER_SALE -> PolicyResult.Denied("إنشاء سندات بيع المياه والزيادات لأمين الصندوق فقط")
+        VoucherCategory.FINANCIAL_ADMIN -> PolicyResult.Denied("إنشاء السندات المالية للمدير أو المحاسب فقط")
+    }
+    return verifyActorIdentity(state, actorId, actorRole, wellId)
+}
+
+/**
+ * التحقق قبل كل اعتماد:
+ * - سندات المياه: أمين الصندوق ينشئها ويعتمدها من الصفحة نفسها (بلا اشتراط اعتماد المدير).
+ * - السندات المالية: فصل تام ومنع الاعتماد الذاتي ومنع تبديل الدور.
+ */
+fun checkApproval(state: AppState, voucher: Voucher, actorId: String, actorRole: Role?): PolicyResult {
+    if (voucher.status != VoucherStatus.PENDING)
+        return PolicyResult.Denied("يمكن اعتماد سند بحالة انتظار الاعتماد فقط")
+    if (voucher.executionId != null)
+        return PolicyResult.Denied("هذا السند نُفّذ بالفعل ولا يمكن إعادة اعتماده")
+    val identity = verifyActorIdentity(state, actorId, actorRole, voucher.wellId)
+    if (identity is PolicyResult.Denied) return identity
+    if (state.users.none { it.id == voucher.createdBy && it.active })
+        return PolicyResult.Denied("هوية منشئ السند غير موثقة")
+    val creatorRoles = state.memberships.filter {
+        it.userId == voucher.createdBy && it.wellId == voucher.wellId && it.status == MembershipStatus.ACTIVE
+    }.map { it.role }.toSet()
+    if (voucher.creatorRole !in creatorRoles)
+        return PolicyResult.Denied("دور منشئ السند لا يطابق عضويته الموثقة")
+
+    if (voucher.type.category() == VoucherCategory.WATER_SALE) {
+        if (actorRole != Role.TREASURER)
+            return PolicyResult.Denied("اعتماد سند المياه لأمين الصندوق فقط")
+        if (voucher.creatorRole != Role.TREASURER)
+            return PolicyResult.Denied("سند المياه يجب أن يكون منشئه أمين الصندوق")
+        return PolicyResult.Allowed(Role.TREASURER)
+    }
+
+    val expected = requiredApproverRole(voucher.creatorRole)
+        ?: return PolicyResult.Denied("منشئ السند المالي غير مخوّل بالإنشاء")
+    if (voucher.requiredApproverRole != null && voucher.requiredApproverRole != expected)
+        return PolicyResult.Denied("جهة الاعتماد المحددة على السند غير مطابقة")
+    if (actorId == voucher.createdBy)
+        return PolicyResult.Denied("يُمنع منعاً باتاً اعتماد السند من الحساب نفسه الذي أنشأه")
+    if (actorRole == voucher.creatorRole)
+        return PolicyResult.Denied("يُمنع الاعتماد بنفس دور المنشئ حتى مع تبديل الحساب")
+    if (actorRole != expected)
+        return PolicyResult.Denied("المعتمد المطلوب هو ${expected.label()} فقط (اعتماد الطرف الآخر)")
+    return PolicyResult.Allowed(expected)
+}
+
+/** السندات التي يُسمح بعرضها فعلياً لكل دور — تُطبّق في طبقة البيانات قبل الواجهة. */
+fun vouchersVisibleTo(state: AppState, role: Role?, userId: String?, wellId: String?): List<Voucher> {
+    val all = state.vouchers.filter { it.wellId == wellId }
+    return when (role) {
+        Role.MANAGER, Role.AUDITOR, Role.TREASURER -> all
+        Role.ACCOUNTANT -> all.filter { it.type.category() == VoucherCategory.FINANCIAL_ADMIN }
+        Role.STOREKEEPER -> all.filter { it.type == VoucherType.PURCHASE }
+        Role.OPERATOR -> all.filter {
+            it.type.category() == VoucherCategory.WATER_SALE &&
+                it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+                (it.assignedOperatorId == null || it.assignedOperatorId == userId)
+        }
+        Role.DISTRIBUTOR -> all.filter {
+            it.type.category() == VoucherCategory.WATER_SALE &&
+                it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+                (it.pumpedQty > 0 || it.deliveredQty > 0)
+        }
+        else -> emptyList()
+    }
+}
+
+/** رفض طلب من المعتمد المخول فقط، بسبب إلزامي، ودون اعتماد ذاتي. */
+fun checkReject(state: AppState, voucher: Voucher, actor: Actor): PolicyResult {
+    if (voucher.status != VoucherStatus.PENDING)
+        return PolicyResult.Denied("الرفض متاح للطلب المعلق قبل الاعتماد فقط؛ السند المعتمد يحتاج تصحيحاً موثقاً")
+    if (voucher.executionId != null)
+        return PolicyResult.Denied("لا يُرفض سند منفذ")
+    val expected = approverRoleFor(voucher.type, voucher.creatorRole)
+        ?: return PolicyResult.Denied("لا يوجد معتمد محدد لهذا السند")
+    val cap = requireCapability(state, actor,
+        if (voucher.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER,
+        Cap.REJECT, voucher.wellId)
+    if (cap is PolicyResult.Denied) return cap
+    if (actor.id == voucher.createdBy) return PolicyResult.Denied("يُمنع رفض الطلب الذي أنشأه المستخدم نفسه")
+    if (actor.role != expected) return PolicyResult.Denied("الرفض من ${expected.label()} فقط")
+    return PolicyResult.Allowed(actor.role!!)
+}
+
+/** تسجيل أي تعديل أو إلغاء أو إسناد في سجل تدقيق السند (دالة خالصة قابلة للاختبار). */
+fun recordVoucherChange(
+    voucher: Voucher, action: VoucherAction, actorId: String, actorName: String,
+    actorRole: Role?, now: Long, status: VoucherStatus, detail: String
+): Voucher = voucher.copy(
+    status = status,
+    auditTrail = voucher.auditTrail + VoucherAudit(action, actorId, actorName, actorRole, now, status, 0L, detail)
+)
+
+/**
+ * المرحلة الرابعة: إنشاء سند المياه لا يُنشئ أي حركة مالية.
+ * تُستدعى من AppViewModel.createVoucher لضمان عدم تسجيل قبض تلقائي.
+ */
+fun paymentsOnVoucherCreation(voucher: Voucher): List<Payment> = emptyList()

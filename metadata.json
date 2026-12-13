@@ -1,0 +1,6 @@
+{
+  "name": "إدارة منظومة المياه",
+  "description": "نظام إداري وتشغيلي ومالي متكامل لإدارة منظومة المياه والآبار والسندات والصلاحيات.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
