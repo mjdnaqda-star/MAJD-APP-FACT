@@ -55,7 +55,7 @@ class Phase9FinalTests {
     // ===================== 1) التوزيع الرسمي للواجهات =====================
 
     @Test fun distributionIsSingleSourceOfTruthForAllEightRoles() {
-        assertEquals(8, Role.entries.size)
+        assertEquals(9, Role.entries.size)
         Role.entries.forEach { r ->
             val p = interfaceProfile(r)
             assertEquals(r, p.role)

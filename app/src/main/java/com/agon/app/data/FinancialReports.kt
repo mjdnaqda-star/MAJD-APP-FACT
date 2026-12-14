@@ -70,17 +70,26 @@ object FinancialReports {
                 val out = payments.filter { inPeriod(it.createdAt, type, period) &&
                     (it.kind == PaymentKind.EXPENSE || it.kind == PaymentKind.PURCHASE || it.kind == PaymentKind.DEPOSIT) }
                     .sumOf { it.amount }
+                val waterApproved = vouchers.filter {
+                    it.type.category() == VoucherCategory.WATER_SALE &&
+                        it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+                        inPeriod(it.createdAt, type, period)
+                }
+                val nonConsolidatedWater = waterApproved.filterNot { state.isConsolidatedIncrease(it) }
+                val billedWater = nonConsolidatedWater.sumOf { (it.amount - it.discount).coerceAtLeast(0L) }
+                val uncollectedWater = nonConsolidatedWater.sumOf { it.remaining }
                 val rows = listOf(
                     "إجمالي الإيرادات: ${money(inc)}",
                     "إجمالي المصروفات: ${money(out)}",
                     "الفائض / العجز: ${money(inc - out)}",
                     "عدد السندات: ${vouchers.count { inPeriod(it.createdAt, type, period) }}",
+                    "سندات المياه والزيادات المعتمدة: ${waterApproved.size} (قيمة ${money(billedWater)} · متبقي غير محصّل ${money(uncollectedWater)})",
                     "عدد القيود الدفترية: ${entries.count { inPeriod(it.createdAt, type, period) }}",
                     "الفواتير الصادرة: ${invoices.count { inPeriod(it.createdAt, type, period) }}"
                 )
                 ReportData(type, period, lines = rows, totalIncome = inc, totalExpense = out,
                     surplus = inc - out,
-                    note = "محسوب من القيود الفعلية؛ لا يُحسب الربح بطرح المصروفات الظاهرة فقط")
+                    note = "محسوب من القيود الفعلية؛ ظهور سندات المياه المعتمدة لا يسجّل قبضاً نقدياً تلقائياً")
             }
             StatementType.RECEIPT_REGISTER -> {
                 val rows = vouchers.filter { it.type == VoucherType.RECEIPT && inPeriod(it.createdAt, type, period) }

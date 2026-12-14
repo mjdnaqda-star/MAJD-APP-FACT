@@ -42,7 +42,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
     var qty by remember { mutableStateOf("1") }
     var notes by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf("الكل") }
+    var classification by remember { mutableStateOf(VoucherClassification.ALL) }
     var msg by remember { mutableStateOf<String?>(null) }
     var assignFor by remember { mutableStateOf<String?>(null) }
     var operatorId by remember { mutableStateOf<String?>(null) }
@@ -58,12 +58,12 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var collectorId by remember { mutableStateOf<String?>(null) }
     val well = vm.currentWell
     val bens = vm.beneficiaries()
-    val list = vm.visibleVouchers()
-        .filter { filter == "الكل" || it.status.label() == filter || it.type.label() == filter }
-        .sortedByDescending { it.createdAt }
+    val list = vm.classifyVisibleVouchers(classification).sortedByDescending { it.createdAt }
+    val invSummary = remember(s, classification) { vm.voucherInventorySummary() }
     var linkedBaseId by remember { mutableStateOf<String?>(null) }
     val approvedWaterVouchers = vm.waterVouchers().filter {
-        it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+        it.type == VoucherType.WATER &&
+            it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
     }
     FormScreen("سندات المياه والسندات", "إنشاء سند المياه واعتماده من أمين الصندوق مباشرة — والتحصيل مستقل عن الاعتماد") {
         if (vm.canCreateWaterVoucher()) AppCard {
@@ -119,7 +119,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes, linkedBaseId)
                 res.onSuccess { v ->
                     msg = null; beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""
-                    vm.showToast("تم حفظ واعتماد السند ${v.number} وأصبح جاهزاً للضخ")
+                    vm.showToast("تم حفظ واعتماد السند ${v.number} وإطلاقه تلقائياً للتشغيل والتوزيع والحسابات")
                 }.onFailure { err ->
                     msg = err.message ?: "تعذّر حفظ واعتماد السند"
                 }
@@ -137,8 +137,22 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             }
         }
         AppCard {
-            SectionTitle("تصفية السندات", Icons.Default.FilterList)
-            ChipSelector(listOf("الكل", "انتظار الاعتماد", "معتمد", "منفذ", "مغلق", "مرفوض"), filter, { filter = it })
+            SectionTitle("تصنيف وجرد السندات", Icons.Default.FilterList)
+            ChipSelector(
+                VoucherClassification.entries.map { it.label },
+                classification.label,
+                { lbl -> classification = VoucherClassification.entries.first { it.label == lbl } }
+            )
+            if (classification == VoucherClassification.INVENTORY_BREAKDOWN) {
+                val c = well?.currency ?: Currency.YER
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                InfoRow("الإجمالي / المعتمدة", "${invSummary.totalCount} / ${invSummary.approvedCount}")
+                InfoRow("مسددة بالكامل / جزئياً / آجلة", "${invSummary.fullyPaidCount} / ${invSummary.partiallyPaidCount} / ${invSummary.deferredUnpaidCount}")
+                InfoRow("القبض / الزيادات / الصرف / المشتريات", "${invSummary.receiptVoucherCount} / ${invSummary.increaseCount} / ${invSummary.disbursementCount} / ${invSummary.purchaseCount}")
+                InfoRow("صافي سندات المياه (دون ازدواج الزيادات)", moneyWithCurrency(invSummary.waterNetTotal, c))
+                InfoRow("المحصّل الفعلي / المتبقي", "${moneyWithCurrency(invSummary.waterPaidTotal, c)} / ${moneyWithCurrency(invSummary.waterRemainingTotal, c)}")
+                InfoRow("إجمالي الصرف / المشتريات", "${moneyWithCurrency(invSummary.disbursementTotal, c)} / ${moneyWithCurrency(invSummary.purchaseTotal, c)}")
+            }
         }
         SectionTitle("السندات (${list.size})", Icons.Default.Receipt)
         if (list.isEmpty()) EmptyState("لا توجد سندات في نطاق صلاحيتك.", Icons.Default.Receipt)
@@ -156,14 +170,31 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 InfoRow("المنشئ / دوره", "${v.createdByName} · ${v.creatorRole?.label() ?: "-"}")
                 InfoRow("المعتمد المطلوب", vm.requiredApproverLabel(v))
                 InfoRow("المستفيد / الطرف", v.beneficiaryName.ifBlank { v.supplierName })
+                if (v.type == VoucherType.INCREASE && v.linkedVoucherId != null) {
+                    val baseNum = s.vouchers.firstOrNull { it.id == v.linkedVoucherId }?.number ?: v.linkedVoucherId
+                    InfoRow("مرتبط بالسند الأصلي", baseNum)
+                }
+                val incs = vm.linkedIncreasesFor(v.id)
+                if (incs.isNotEmpty()) {
+                    InfoRow("زيادات مرتبطة مدمجة", incs.joinToString("، ") { "${it.number} (+${it.requestedQty})" })
+                }
                 InfoRow("المبلغ / المقبوض / المتبقي", "${formatMoney(v.amount)} / ${formatMoney(v.paidAmount)} / ${formatMoney(v.remaining)}")
+                if (v.type.category() == VoucherCategory.WATER_SALE) {
+                    val vSessions = s.pumpingSessions.filter { it.voucherId == v.id && it.wellId == v.wellId }
+                    val pumpStatus = v.pumpingWorkStatus(
+                        hasRunningSession = vSessions.any { it.status == "RUNNING" },
+                        hasPausedSession = vSessions.any { it.status == "PAUSED" }
+                    )
+                    InfoRow("حالة الضخ / التوزيع", "$pumpStatus · ${v.deliveryWorkStatus()}")
+                }
                 InfoRow("الضخ المنفذ / المتبقي", "${v.pumpedQty} / ${v.pumpRemaining} ${v.unit}")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL) }, modifier = Modifier.weight(1f)) { Text("التفاصيل") }
                     if (vm.canApproveVoucher(v)) Button(onClick = { vm.showToast(vm.approveVoucher(v.id) ?: "تم الاعتماد والتنفيذ") }, modifier = Modifier.weight(1f)) { Text(vm.approvalLabel(v)) }
                 }
                 if (vm.buttonAllowed("تسجيل قبض") && v.type.category() == VoucherCategory.WATER_SALE &&
-                    v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) && v.remaining > 0)
+                    v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+                    !vm.isConsolidatedIncrease(v) && v.remaining > 0)
                     SecondaryButton("تسجيل قبض", { receiptFor = v.id; receiptAmount = formatMoney(v.remaining); receiptNo = "" }, icon = Icons.Default.Paid)
                 if (vm.buttonAllowed("تكليف المحصّل بقراءة العدادات") && v.type.category() == VoucherCategory.WATER_SALE && v.status == VoucherStatus.APPROVED)
                     SecondaryButton("تكليف بقراءة العدادات", { collectorFor = v.id; collectorId = null }, icon = Icons.Default.Engineering)
@@ -204,7 +235,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     if (assignFor != null) AlertDialog(onDismissRequest = { assignFor = null }, title = { Text("إسناد مشغّل") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DropdownPicker("المشغّل", vm.operators(), operatorId, { operatorId = it })
-            Text("لن يرى المشغّل السند إلا بعد الإسناد.", style = MaterialTheme.typography.bodySmall)
+            Text("اختياري لتخصيص مشغّل محدد — السند المعتمد متاح تلقائياً للتشغيل والتوزيع دون اشتراط الإسناد.", style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = {
         Button(onClick = { vm.showToast(vm.assignOperator(assignFor!!, operatorId ?: "") ?: "تم الإسناد"); assignFor = null }) { Text("إسناد") }
@@ -366,15 +397,16 @@ fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
             val linkedIncreases = s.vouchers.filter { it.linkedVoucherId == v.id }
             AppCard {
                 SectionTitle("حماية السند المعتمد والعمليات المستقلة", Icons.Default.Lock)
-                Text("يُمنع التعديل المباشر على السند المعتمد. أي كمية أو مبلغ إضافي يُوثق بسند زيادة مستقل، والتحصيل يتم بسند قبض مستقل.",
+                Text("يُمنع التعديل المباشر على السند المعتمد. عند اعتماد سند زيادة مرتبط بسند أصلي تُحدّث كميات السند الأصلي وأرصدته تلقائياً وتنعكس في التشغيل والتوزيع والحسابات.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (baseVoucher != null) {
                     InfoRow("مرتبط بالسند الأصلي", "${baseVoucher.number} · ${baseVoucher.beneficiaryName}")
+                    InfoRow("إجمالي السند الأصلي بعد التحديث", "${baseVoucher.requestedQty} ${baseVoucher.unit} · متبقي ${moneyWithCurrency(baseVoucher.remaining, baseVoucher.currency)}")
                 }
                 if (linkedIncreases.isNotEmpty()) {
                     InfoRow("سندات الزيادة المرتبطة", linkedIncreases.joinToString("، ") { "${it.number} (+${it.requestedQty})" })
                 }
-                if (vm.canCreateWaterVoucher()) {
+                if (vm.canCreateWaterVoucher() && !vm.isConsolidatedIncrease(v)) {
                     SecondaryButton("إصدار سند زيادة موثق", {
                         incQty = "1"; incMethod = v.paymentMethod; incReason = ""; showIncrease = true
                     }, icon = Icons.Default.Add)
@@ -389,7 +421,10 @@ fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
                 InfoRow("${p.kind.label()} · ${formatTime(p.createdAt)}", moneyWithCurrency(p.amount, p.currency))
                 InfoRow("رقم الإيصال / المستلم", "${p.receiptNo.ifBlank { p.number }} · ${p.createdByName}")
             }
-            if (vm.allowed(Res.FUND, Cap.COLLECT) &&
+            if (vm.isConsolidatedIncrease(v)) {
+                Text("تم ترحيل قيمة سند الزيادة إلى السند الأصلي — يتم التحصيل وسند القبض من السند الأصلي منعاً للازدواج.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (vm.allowed(Res.FUND, Cap.COLLECT) &&
                 v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
                 v.remaining > 0
             ) {
@@ -634,8 +669,18 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             pumpable.forEach { v ->
                 AppCard {
                     InfoRow(v.number, v.beneficiaryName)
+                    val vSessions = vm.pumpingSessions(v.id)
+                    val pStateLabel = v.pumpingWorkStatus(
+                        hasRunningSession = vSessions.any { it.status == "RUNNING" },
+                        hasPausedSession = vSessions.any { it.status == "PAUSED" }
+                    )
+                    InfoRow("حالة التشغيل", pStateLabel)
                     InfoRow("المطلوب / المنفذ / المتبقي", "${v.requestedQty} / ${v.pumpedQty} / ${v.pumpRemaining} ${v.unit}")
-                    InfoRow("جلسات الضخ المسجلة", vm.pumpingSessions(v.id).size.toString())
+                    val incs = vm.linkedIncreasesFor(v.id)
+                    if (incs.isNotEmpty()) {
+                        InfoRow("زيادات مدمجة", incs.joinToString("، ") { "${it.number} (+${it.requestedQty})" })
+                    }
+                    InfoRow("جلسات الضخ المسجلة", vSessions.size.toString())
                     if (vm.buttonAllowed("عرض المهمة")) SecondaryButton("اختيار للضخ", {
                         voucherId = v.id
                         qty = v.pumpRemaining.toString()
@@ -670,11 +715,28 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
         }
 
         if (running.isNotEmpty() && vm.buttonAllowed("إيقاف العملية")) AppCard {
-            SectionTitle("إيقاف العملية وتسجيل التنفيذ الفعلي", Icons.Default.Pause)
             val session = running.first()
             val v = vm.voucher(session.voucherId)
+            val isPaused = session.status == "PAUSED"
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                SectionTitle("إدارة جلسة الضخ الجارية", Icons.Default.Pause)
+                StatusChip(if (isPaused) "متوقف مؤقتاً" else "قيد الضخ", if (isPaused) Warning else Success)
+            }
             InfoRow("الجلسة / السند", "${session.seq} · ${v?.number ?: "-"}")
             InfoRow("المتبقي قبل التنفيذ", "${v?.pumpRemaining ?: 0} ${v?.unit ?: ""}")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!isPaused) {
+                    SecondaryButton("إيقاف مؤقت للضخ", {
+                        val e = vm.pausePumping(session.id, stopReason.ifBlank { "إيقاف مؤقت للضخ" })
+                        if (e != null) msg = e else { msg = null; vm.showToast("تم إيقاف الجلسة مؤقتاً") }
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.Pause)
+                } else {
+                    PrimaryButton("استئناف الضخ", {
+                        val e = vm.resumePumping(session.id)
+                        if (e != null) msg = e else { msg = null; vm.showToast("تم استئناف الضخ") }
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.PlayArrow)
+                }
+            }
             AppTextField(qty, { qty = it }, "تسجيل الكمية المضخوخة فعلياً", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
             AppTextField(meterAfter, { meterAfter = it }, "تسجيل قراءة العداد بعد", icon = Icons.Default.ListAlt)
             if (vm.buttonAllowed("تسجيل سبب التوقف")) AppTextField(stopReason, { stopReason = it }, "تسجيل سبب التوقف")
@@ -822,19 +884,48 @@ fun DeliveryScreen(vm: AppViewModel) {
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     val candidates = vm.readyForDeliveryVouchers()
-    FormScreen("التوزيع والتسليم", "تسليم الكميات المضخوخة على دفعات مستقلة دون تعديل السند الأصلي أو أسعاره") {
+    val deliverable = candidates.filter { it.pumpedQty > it.deliveredQty }
+    FormScreen("التوزيع والتسليم", "تظهر السندات المعتمدة فور اعتماد أمين الصندوق، والتسليم الفعلي يتم بعد الضخ فقط") {
+        AppCard {
+            SectionTitle("السندات والعمليات الجاهزة للتوزيع (${candidates.size})", Icons.Default.Assignment)
+            if (candidates.isEmpty()) {
+                EmptyState("لا توجد سندات معتمدة للتوزيع في هذا البئر حالياً.", Icons.Default.LocalShipping)
+            } else {
+                candidates.forEach { cv ->
+                    val canDeliverNow = cv.pumpedQty > cv.deliveredQty
+                    val incs = vm.linkedIncreasesFor(cv.id)
+                    AppCard {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(cv.number, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            StatusChip(cv.deliveryWorkStatus(), if (canDeliverNow) Success else Warning)
+                        }
+                        InfoRow("المستفيد", cv.beneficiaryName)
+                        InfoRow("المطلوب / المضخوخ / المسلّم", "${cv.requestedQty} / ${cv.pumpedQty} / ${cv.deliveredQty} ${cv.unit}")
+                        if (incs.isNotEmpty()) {
+                            InfoRow("زيادات مدمجة", incs.joinToString("، ") { "${it.number} (+${it.requestedQty})" })
+                        }
+                        if (canDeliverNow && vm.allowed(Res.DELIVERY, Cap.CREATE)) {
+                            SecondaryButton("اختيار لتسجيل دفعة تسليم", {
+                                voucherId = cv.id
+                                qty = (cv.pumpedQty - cv.deliveredQty).coerceAtLeast(1).toString()
+                            }, icon = Icons.Default.LocalShipping)
+                        }
+                    }
+                }
+            }
+        }
         if (vm.allowed(Res.DELIVERY, Cap.CREATE)) AppCard {
             SectionTitle("تسجيل دفعة تسليم", Icons.Default.LocalShipping)
-            if (candidates.isEmpty()) {
-                Text("لا توجد سندات مضخوخة متاحة للتسليم حالياً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (deliverable.isEmpty()) {
+                Text("التسليم الفعلي يتطلب كمية مضخوخة متاحة أكبر من صفر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                DropdownPicker("السند المضخوخ الجاهز للتوزيع", candidates.map { it.id to "${it.number} · ${it.beneficiaryName} (متبقي ${it.pumpedQty - it.deliveredQty})" }, voucherId, { voucherId = it })
+                DropdownPicker("السند المضخوخ الجاهز للتسليم الفعلي", deliverable.map { it.id to "${it.number} · ${it.beneficiaryName} (متاح ${it.pumpedQty - it.deliveredQty})" }, voucherId, { voucherId = it })
             }
             val v = voucherId?.let { vm.voucher(it) }
             if (v != null) {
-                InfoRow("المضخوخ", "${v.pumpedQty} ${v.unit}")
+                InfoRow("المطلوب / المضخوخ", "${v.requestedQty} / ${v.pumpedQty} ${v.unit}")
                 InfoRow("المسلّم سابقًا", "${v.deliveredQty} ${v.unit}")
-                InfoRow("المتبقي للتسليم", "${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}")
+                InfoRow("المتبقي للتسليم الفعلي", "${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}")
             }
             AppTextField(qty, { qty = it }, "الكمية المسلمة في هذه الدفعة", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
             AppTextField(responsible, { responsible = it }, "اسم الموزّع / المسؤول عن التسليم", icon = Icons.Default.Person)

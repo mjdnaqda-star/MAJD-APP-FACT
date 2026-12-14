@@ -106,12 +106,33 @@ fun checkApproval(state: AppState, voucher: Voucher, actorId: String, actorRole:
     return PolicyResult.Allowed(expected)
 }
 
+/** هل سند الزيادة مُرحّل ومُدمج بالفعل في السند الأصلي لمنع احتسابه مرتين؟ */
+fun AppState.isConsolidatedIncrease(v: Voucher): Boolean =
+    v.type == VoucherType.INCREASE &&
+        v.linkedVoucherId != null &&
+        v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+        executedTransactionIds.contains(VoucherExecution.increaseLinkKey(v.id)) &&
+        vouchers.any { it.id == v.linkedVoucherId && it.wellId == v.wellId && it.type.category() == VoucherCategory.WATER_SALE }
+
+fun beneficiaryForUser(state: AppState, userId: String?, wellId: String?): Beneficiary? {
+    if (userId.isNullOrBlank()) return null
+    val userPhone = state.users.firstOrNull { it.id == userId }?.phone.orEmpty()
+    return state.beneficiaries.firstOrNull {
+        it.wellId == wellId && !it.archived &&
+            (it.userId == userId || (userPhone.isNotBlank() && it.phone == userPhone))
+    }
+}
+
 /** السندات التي يُسمح بعرضها فعلياً لكل دور — تُطبّق في طبقة البيانات قبل الواجهة. */
 fun vouchersVisibleTo(state: AppState, role: Role?, userId: String?, wellId: String?): List<Voucher> {
-    val all = state.vouchers.filter { it.wellId == wellId }
+    val all = state.vouchers.filter { it.wellId == wellId }.distinctBy { it.id }
     return when (role) {
         Role.MANAGER, Role.AUDITOR, Role.TREASURER -> all
-        Role.ACCOUNTANT -> all.filter { it.type.category() == VoucherCategory.FINANCIAL_ADMIN }
+        Role.ACCOUNTANT -> all.filter {
+            it.type.category() == VoucherCategory.FINANCIAL_ADMIN ||
+                (it.type.category() == VoucherCategory.WATER_SALE &&
+                    it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED))
+        }
         Role.STOREKEEPER -> all.filter { it.type == VoucherType.PURCHASE }
         Role.OPERATOR -> all.filter {
             it.type.category() == VoucherCategory.WATER_SALE &&
@@ -120,12 +141,37 @@ fun vouchersVisibleTo(state: AppState, role: Role?, userId: String?, wellId: Str
         }
         Role.DISTRIBUTOR -> all.filter {
             it.type.category() == VoucherCategory.WATER_SALE &&
-                it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
-                (it.pumpedQty > 0 || it.deliveredQty > 0)
+                it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+        }
+        Role.BENEFICIARY -> {
+            val ben = beneficiaryForUser(state, userId, wellId) ?: return emptyList()
+            all.filter {
+                it.type.category() == VoucherCategory.WATER_SALE && it.beneficiaryId == ben.id
+            }
         }
         else -> emptyList()
     }
 }
+
+/** السندات الجاهزة للضخ لدى التشغيل — مع استبعاد سندات الزيادة المُرحّلة للأصل منعاً للتكرار. */
+fun pumpableVouchersFor(state: AppState, role: Role?, userId: String?, wellId: String?): List<Voucher> =
+    vouchersVisibleTo(state, role, userId, wellId).filter {
+        it.type.category() == VoucherCategory.WATER_SALE &&
+            it.status == VoucherStatus.APPROVED &&
+            !it.pumpingLocked &&
+            it.pumpRemaining > 0 &&
+            !state.isConsolidatedIncrease(it) &&
+            (role != Role.OPERATOR || it.assignedOperatorId == null || it.assignedOperatorId == userId)
+    }.distinctBy { it.id }
+
+/** السندات الجاهزة للتوزيع فور اعتماد أمين الصندوق — دون انتظار إسناد المدير ودون افتراض وقوع الضخ/التسليم. */
+fun readyForDeliveryVouchersFor(state: AppState, role: Role?, userId: String?, wellId: String?): List<Voucher> =
+    vouchersVisibleTo(state, role, userId, wellId).filter {
+        it.type.category() == VoucherCategory.WATER_SALE &&
+            it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+            !state.isConsolidatedIncrease(it) &&
+            (it.requestedQty > it.deliveredQty || it.pumpedQty > it.deliveredQty)
+    }.distinctBy { it.id }
 
 /** رفض طلب من المعتمد المخول فقط، بسبب إلزامي، ودون اعتماد ذاتي. */
 fun checkReject(state: AppState, voucher: Voucher, actor: Actor): PolicyResult {
@@ -215,6 +261,9 @@ fun checkIncreaseVoucher(
     if (baseVoucher.type.category() != VoucherCategory.WATER_SALE) {
         return PolicyResult.Denied("سند الزيادة الموثق يُصدر لسندات بيع المياه فقط")
     }
+    if (state.isConsolidatedIncrease(baseVoucher)) {
+        return PolicyResult.Denied("لا يمكن ربط سند زيادة بسند زيادة مُرحّل — اربطه بالسند الأصلي")
+    }
     if (baseVoucher.status !in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)) {
         return PolicyResult.Denied("سند الزيادة المستقل يتطلب وجود سند مياه معتمد")
     }
@@ -236,3 +285,85 @@ fun checkIncreaseVoucher(
  * تُستدعى من AppViewModel.createVoucher لضمان عدم تسجيل قبض تلقائي.
  */
 fun paymentsOnVoucherCreation(voucher: Voucher): List<Payment> = emptyList()
+
+data class VoucherInventorySummary(
+    val totalCount: Int,
+    val approvedCount: Int,
+    val fullyPaidCount: Int,
+    val partiallyPaidCount: Int,
+    val deferredUnpaidCount: Int,
+    val receiptVoucherCount: Int,
+    val increaseCount: Int,
+    val disbursementCount: Int,
+    val purchaseCount: Int,
+    val waterNetTotal: Long,
+    val waterPaidTotal: Long,
+    val waterRemainingTotal: Long,
+    val disbursementTotal: Long,
+    val purchaseTotal: Long
+)
+
+fun classifyVouchers(
+    state: AppState,
+    source: List<Voucher>,
+    classification: VoucherClassification
+): List<Voucher> {
+    val activeStatuses = setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+    return when (classification) {
+        VoucherClassification.ALL, VoucherClassification.INVENTORY_BREAKDOWN -> source
+        VoucherClassification.APPROVED -> source.filter { it.status in activeStatuses }
+        VoucherClassification.FULLY_PAID -> source.filter { v ->
+            !state.isConsolidatedIncrease(v) &&
+                v.status != VoucherStatus.CANCELLED && v.status != VoucherStatus.REJECTED &&
+                (v.amount - v.discount) > 0L && v.remaining == 0L && v.paidAmount >= (v.amount - v.discount)
+        }
+        VoucherClassification.PARTIALLY_PAID -> source.filter { v ->
+            !state.isConsolidatedIncrease(v) &&
+                v.status != VoucherStatus.CANCELLED && v.status != VoucherStatus.REJECTED &&
+                v.paidAmount > 0L && v.remaining > 0L
+        }
+        VoucherClassification.DEFERRED_UNPAID -> source.filter { v ->
+            !state.isConsolidatedIncrease(v) &&
+                v.status != VoucherStatus.CANCELLED && v.status != VoucherStatus.REJECTED &&
+                v.paidAmount == 0L && v.remaining > 0L
+        }
+        VoucherClassification.RECEIPTS -> source.filter { v ->
+            v.type == VoucherType.RECEIPT || (!state.isConsolidatedIncrease(v) && v.paidAmount > 0L)
+        }
+        VoucherClassification.INCREASES -> source.filter { it.type == VoucherType.INCREASE }
+        VoucherClassification.DISBURSEMENTS -> source.filter { it.type == VoucherType.DISBURSEMENT }
+        VoucherClassification.PURCHASES -> source.filter { it.type == VoucherType.PURCHASE }
+    }
+}
+
+fun buildVoucherInventorySummary(state: AppState, source: List<Voucher>): VoucherInventorySummary {
+    val nonConsolidated = source.filterNot { state.isConsolidatedIncrease(it) }
+    val validSales = nonConsolidated.filter {
+        it.type.category() == VoucherCategory.WATER_SALE &&
+            it.status in setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+    }
+    val validDisbursements = source.filter {
+        it.type == VoucherType.DISBURSEMENT &&
+            it.status in setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+    }
+    val validPurchases = source.filter {
+        it.type == VoucherType.PURCHASE &&
+            it.status in setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+    }
+    return VoucherInventorySummary(
+        totalCount = source.size,
+        approvedCount = classifyVouchers(state, source, VoucherClassification.APPROVED).size,
+        fullyPaidCount = classifyVouchers(state, source, VoucherClassification.FULLY_PAID).size,
+        partiallyPaidCount = classifyVouchers(state, source, VoucherClassification.PARTIALLY_PAID).size,
+        deferredUnpaidCount = classifyVouchers(state, source, VoucherClassification.DEFERRED_UNPAID).size,
+        receiptVoucherCount = classifyVouchers(state, source, VoucherClassification.RECEIPTS).size,
+        increaseCount = classifyVouchers(state, source, VoucherClassification.INCREASES).size,
+        disbursementCount = classifyVouchers(state, source, VoucherClassification.DISBURSEMENTS).size,
+        purchaseCount = classifyVouchers(state, source, VoucherClassification.PURCHASES).size,
+        waterNetTotal = validSales.sumOf { (it.amount - it.discount).coerceAtLeast(0L) },
+        waterPaidTotal = validSales.sumOf { it.paidAmount },
+        waterRemainingTotal = validSales.sumOf { it.remaining },
+        disbursementTotal = validDisbursements.sumOf { it.amount },
+        purchaseTotal = validPurchases.sumOf { it.amount }
+    )
+}

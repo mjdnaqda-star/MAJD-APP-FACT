@@ -251,11 +251,13 @@ class Phase2WaterVoucherLifecycleTest {
         val baseAfter = incApproved.vouchers.first { it.id == approved.id }
         val incAfter = incApproved.vouchers.first { it.id == incDraft.id }
 
-        // السند الأصلي لم يتغير (المبلغ والكمية والمدفوع كما هي)
-        assertEquals(200_000L, baseAfter.amount)
-        assertEquals(2, baseAfter.requestedQty)
+        // اعتماد سند الزيادة المرتبط يحدّث السند الأصلي تلقائياً (الكمية والمبلغ والمتبقي) دون قبض تلقائي
+        assertEquals(300_000L, baseAfter.amount)
+        assertEquals(3, baseAfter.requestedQty)
         assertEquals(0L, baseAfter.paidAmount)
-        // سند الزيادة مستقل ومربوط ومعتمد بلا تحصيل تلقائي
+        assertEquals(300_000L, baseAfter.remaining)
+        assertTrue(incApproved.isConsolidatedIncrease(incAfter))
+        // سند الزيادة موثق ومربوط ومعتمد بلا تحصيل تلقائي
         assertEquals(approved.id, incAfter.linkedVoucherId)
         assertEquals(VoucherType.INCREASE, incAfter.type)
         assertEquals(VoucherStatus.APPROVED, incAfter.status)

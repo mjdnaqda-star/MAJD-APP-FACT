@@ -20,7 +20,7 @@ class CentralPermissionTest {
     @Test fun exactlySevenOperationalRolesAndSeparateDeveloper() {
         assertEquals(7, operationalRoles.size)
         assertFalse(operationalRoles.contains(Role.DEVELOPER))
-        assertEquals(operationalRoles.toSet(), Role.entries.toSet() - Role.DEVELOPER)
+        assertEquals(operationalRoles.toSet(), Role.entries.toSet() - Role.DEVELOPER - Role.BENEFICIARY)
         assertEquals(20, CentralPermissions.capabilities.size)
         assertTrue(CentralPermissions.capabilities.containsAll(listOf(
             Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.DELETE, Cap.ARCHIVE, Cap.SUBMIT,

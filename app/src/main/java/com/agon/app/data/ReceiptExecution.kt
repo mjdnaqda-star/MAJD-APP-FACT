@@ -29,6 +29,8 @@ object ReceiptExecution {
         val v = voucherId?.let { id -> state.vouchers.firstOrNull { it.id == id && it.wellId == wellId } }
         if (voucherId != null && v == null) return ReceiptOutcome.Denied("السند المرتبط غير موجود")
         if (v != null) {
+            if (state.isConsolidatedIncrease(v))
+                return ReceiptOutcome.Denied("الرصيد مُرحّل إلى السند الأصلي — سجّل التحصيل على السند الأصلي المرتبط")
             if (v.status !in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED))
                 return ReceiptOutcome.Denied("التحصيل بموجب سند معتمد فقط")
             if (amount > v.remaining) return ReceiptOutcome.Denied("المبلغ أكبر من المتبقي على السند")
@@ -39,11 +41,12 @@ object ReceiptExecution {
             return ReceiptOutcome.Denied("رقم سند القبض مسجّل مسبقاً — يُمنع التكرار")
 
         val currency = state.wells.firstOrNull { it.id == wellId }?.currency ?: Currency.YER
+        val opId = v?.operationId?.ifBlank { "OP-${v.id}" } ?: "OP-$receiptNo"
         val pay = Payment(rid(), receiptNo, wellId, voucherId = voucherId,
             beneficiaryId = beneficiaryId ?: v?.beneficiaryId, amount = amount, currency = currency,
             method = PaymentMethod.CASH, kind = PaymentKind.COLLECTION, beforeApproval = false,
             createdBy = actor.id, createdByName = actor.name, createdAt = now,
-            note = "سند قبض رقم $receiptNo · استلام فعلي", receiptNo = receiptNo)
+            note = "سند قبض رقم $receiptNo · استلام فعلي", receiptNo = receiptNo, operationId = opId)
         val remaining = v?.let { it.remaining - amount } ?: 0L
         val vouchers = if (v != null) state.vouchers.map {
             if (it.id == v.id) it.copy(paidAmount = it.paidAmount + amount,

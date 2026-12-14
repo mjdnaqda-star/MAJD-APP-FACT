@@ -12,7 +12,7 @@ import java.util.Locale
    جميع المبالغ محفوظة بالوحدة الصغرى (Long) ولا يُستخدم Float/Double مطلقًا.
    --------------------------------------------------------------------------- */
 
-@Serializable enum class Role { DEVELOPER, MANAGER, ACCOUNTANT, TREASURER, OPERATOR, DISTRIBUTOR, AUDITOR, STOREKEEPER }
+@Serializable enum class Role { DEVELOPER, MANAGER, ACCOUNTANT, TREASURER, OPERATOR, DISTRIBUTOR, AUDITOR, STOREKEEPER, BENEFICIARY }
 @Serializable enum class EnergyType { SOLAR, DIESEL, GRID, HYBRID }
 @Serializable enum class SaleMethod { TIME, QUANTITY, MIXED }
 @Serializable enum class Currency { YER, SAR, USD }
@@ -29,6 +29,25 @@ import java.util.Locale
 @Serializable enum class MembershipStatus { ACTIVE, SUSPENDED }
 @Serializable enum class ThemeMode { SYSTEM, DARK, LIGHT }
 @Serializable enum class PaperSize { A4, THERMAL_80MM, THERMAL_58MM }
+@Serializable enum class RegistrationStatus { PENDING_APPROVAL, APPROVED, REJECTED }
+@Serializable enum class DeviceRequestStatus { PENDING, APPROVED, REJECTED }
+@Serializable enum class WaterRequestType { WATER, INCREASE }
+@Serializable enum class WaterRequestStatus {
+    DRAFT, SUBMITTED, UNDER_REVIEW, RETURNED_FOR_EDIT, REJECTED, CANCELLED_BEFORE_APPROVAL, APPROVED
+}
+@Serializable enum class SyncItemStatus { LOCAL_SAVED, PENDING_SYNC, SYNCED }
+enum class VoucherClassification(val label: String) {
+    ALL("الكل"),
+    APPROVED("المعتمدة"),
+    FULLY_PAID("المسددة بالكامل"),
+    PARTIALLY_PAID("المسددة جزئياً"),
+    DEFERRED_UNPAID("الآجلة / غير المسددة"),
+    RECEIPTS("القبض"),
+    INCREASES("الزيادات"),
+    DISBURSEMENTS("الصرف"),
+    PURCHASES("المشتريات"),
+    INVENTORY_BREAKDOWN("الجرد والتصنيف")
+}
 
 fun ThemeMode.label() = when (this) {
     ThemeMode.SYSTEM -> "تلقائي حسب النظام"
@@ -51,10 +70,11 @@ fun Role.label() = when (this) {
     Role.DISTRIBUTOR -> "الموزع"
     Role.AUDITOR -> "المدقق"
     Role.STOREKEEPER -> "أمين المخزن"
+    Role.BENEFICIARY -> "المستفيد"
 }
 
 /**
- * الأدوار التشغيلية المعتمدة (سبعة أدوار) — المطوّر منفصل عنها.
+ * الأدوار التشغيلية المعتمدة للموظفين (سبعة أدوار) — المطوّر والمستفيد منفصلان عنها.
  */
 val operationalRoles = listOf(
     Role.MANAGER, Role.ACCOUNTANT, Role.TREASURER, Role.OPERATOR, Role.DISTRIBUTOR, Role.AUDITOR, Role.STOREKEEPER
@@ -70,6 +90,40 @@ fun Role.boardTitle() = when (this) {
     Role.DISTRIBUTOR -> "لوحة التوزيع"
     Role.AUDITOR -> "لوحة التدقيق والرقابة"
     Role.STOREKEEPER -> "لوحة المخزن"
+    Role.BENEFICIARY -> "بوابة المستفيد"
+}
+
+fun WaterRequestType.label() = when (this) {
+    WaterRequestType.WATER -> "طلب مياه"
+    WaterRequestType.INCREASE -> "طلب زيادة"
+}
+
+fun WaterRequestStatus.label() = when (this) {
+    WaterRequestStatus.DRAFT -> "مسودة"
+    WaterRequestStatus.SUBMITTED -> "مُرسل"
+    WaterRequestStatus.UNDER_REVIEW -> "قيد المراجعة"
+    WaterRequestStatus.RETURNED_FOR_EDIT -> "مُعاد للتعديل"
+    WaterRequestStatus.REJECTED -> "مرفوض"
+    WaterRequestStatus.CANCELLED_BEFORE_APPROVAL -> "ملغى قبل الاعتماد"
+    WaterRequestStatus.APPROVED -> "معتمد"
+}
+
+fun RegistrationStatus.label() = when (this) {
+    RegistrationStatus.PENDING_APPROVAL -> "بانتظار اعتماد أمين الصندوق"
+    RegistrationStatus.APPROVED -> "معتمد"
+    RegistrationStatus.REJECTED -> "مرفوض"
+}
+
+fun DeviceRequestStatus.label() = when (this) {
+    DeviceRequestStatus.PENDING -> "قيد المراجعة"
+    DeviceRequestStatus.APPROVED -> "معتمد"
+    DeviceRequestStatus.REJECTED -> "مرفوض"
+}
+
+fun SyncItemStatus.label() = when (this) {
+    SyncItemStatus.LOCAL_SAVED -> "محفوظ محلياً"
+    SyncItemStatus.PENDING_SYNC -> "بانتظار المزامنة"
+    SyncItemStatus.SYNCED -> "متزامن"
 }
 fun EnergyType.label() = when (this) {
     EnergyType.SOLAR -> "شمسي"
@@ -204,6 +258,45 @@ fun yearOf(ts: Long): String = SimpleDateFormat("yyyy", Locale.US).format(Date(t
 /** البصمة موحّدة مع SecurityManager.hash — مصدر واحد فقط. */
 fun hashPassword(raw: String): String = SecurityManager.hash(raw)
 
+/** حساب المبلغ الدقيق (Long) وفق طريقة البيع: 60 دقيقة = ساعة، 1 وحدة = 1000 لتر. */
+fun calculateWaterOrderTotalExact(
+    well: Well,
+    quantityUnits: BigDecimal = BigDecimal.ZERO,
+    durationMinutes: BigDecimal = BigDecimal.ZERO,
+    liters: BigDecimal = BigDecimal.ZERO
+): Long {
+    val factor = BigDecimal(well.conversionFactor.coerceAtLeast(1L))
+    val effectiveUnits = if (quantityUnits > BigDecimal.ZERO) quantityUnits
+    else if (liters > BigDecimal.ZERO) liters.divide(factor, 6, RoundingMode.HALF_UP)
+    else BigDecimal.ZERO
+
+    val effectiveTimePrice = if (well.timePricePerUnit > 0L) well.timePricePerUnit else well.pricePerUnit
+    val unitPrice = BigDecimal(well.pricePerUnit.coerceAtLeast(0L))
+    val timePrice = BigDecimal(effectiveTimePrice.coerceAtLeast(0L))
+    val hours = durationMinutes.divide(BigDecimal(60), 6, RoundingMode.HALF_UP)
+
+    val total = when (well.saleMethod) {
+        SaleMethod.QUANTITY -> effectiveUnits.multiply(unitPrice)
+        SaleMethod.TIME -> {
+            val h = if (durationMinutes > BigDecimal.ZERO) hours else effectiveUnits
+            h.multiply(timePrice)
+        }
+        SaleMethod.MIXED -> {
+            val timePart = hours.multiply(timePrice)
+            val qtyPart = effectiveUnits.multiply(unitPrice)
+            timePart.add(qtyPart)
+        }
+    }
+    return total.setScale(0, RoundingMode.HALF_UP).longValueExact().coerceAtLeast(0L)
+}
+
+fun parseDecimalSafe(input: String): BigDecimal = try {
+    val cleaned = input.trim().replace('٫', '.').replace(',', '.').replace("؜", "")
+    if (cleaned.isEmpty()) BigDecimal.ZERO else BigDecimal(cleaned).coerceAtLeast(BigDecimal.ZERO)
+} catch (_: Exception) {
+    BigDecimal.ZERO
+}
+
 /* ------------------------------- الكيانات --------------------------------- */
 
 @Serializable data class Organization(
@@ -218,13 +311,15 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
     val currency: Currency = Currency.YER, val pricePerUnit: Long = 100000L,
     val unitName: String = "خزان", val conversionFactor: Long = 1000L,
     val hybridSources: List<String> = emptyList(), val waterMeterShared: Boolean? = null,
-    val status: String = "نشط", val createdAt: Long = 0L, val notes: String = ""
+    val status: String = "نشط", val createdAt: Long = 0L, val notes: String = "",
+    val timePricePerUnit: Long = 0L
 )
 
 @Serializable data class User(
     val id: String, val name: String, val phone: String, val loginId: String,
     val passwordHash: String, val active: Boolean = true, val createdAt: Long = 0L,
-    val isDeveloper: Boolean = false
+    val isDeveloper: Boolean = false,
+    val sessionGeneration: Int = 1
 )
 
 @Serializable data class Membership(
@@ -247,7 +342,7 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
 @Serializable data class Beneficiary(
     val id: String, val wellId: String, val name: String, val phone: String = "",
     val address: String = "", val notes: String = "", val archived: Boolean = false,
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L, val userId: String? = null
 )
 
 @Serializable data class VoucherAudit(
@@ -283,10 +378,26 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
     val coApproverId: String? = null, val coApproverName: String = "",
     val coApproverRole: Role? = null, val coApprovedAt: Long = 0L,
     val attachments: List<String> = emptyList(), val rejectReason: String = "",
-    val assignedCollectorId: String? = null, val assignedCollectorName: String = ""
+    val assignedCollectorId: String? = null, val assignedCollectorName: String = "",
+    val operationId: String = "", val requestId: String? = null,
+    val durationMinutes: Long = 0L, val requestedQtyDecimal: String = "",
+    val rejectedQty: Int = 0, val damagedQty: Int = 0, val shortageNote: String = ""
 ) {
     val remaining: Long get() = (amount - discount - paidAmount).coerceAtLeast(0L)
     val pumpRemaining: Int get() = (requestedQty - pumpedQty).coerceAtLeast(0)
+    fun pumpingWorkStatus(hasRunningSession: Boolean, hasPausedSession: Boolean): String = when {
+        pumpingLocked || (requestedQty > 0 && pumpedQty >= requestedQty) -> "مكتمل الضخ"
+        hasRunningSession -> "قيد الضخ"
+        hasPausedSession -> "متوقف مؤقتاً"
+        pumpedQty > 0 -> "قيد التنفيذ"
+        else -> "بانتظار التنفيذ"
+    }
+    fun deliveryWorkStatus(): String = when {
+        requestedQty > 0 && deliveredQty >= requestedQty -> "مكتمل التوزيع"
+        deliveredQty > 0 -> "توزيع جزئي ($deliveredQty/${requestedQty})"
+        pumpedQty > 0 -> "جاهز للتوزيع (مضخوخ $pumpedQty)"
+        else -> "بانتظار التوزيع"
+    }
 }
 
 @Serializable data class Payment(
@@ -296,7 +407,8 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
     val expenseId: String? = null, val amount: Long, val currency: Currency,
     val method: PaymentMethod, val kind: PaymentKind,
     val beforeApproval: Boolean, val createdBy: String, val createdByName: String,
-    val createdAt: Long, val note: String = "", val receiptNo: String = ""
+    val createdAt: Long, val note: String = "", val receiptNo: String = "",
+    val operationId: String = ""
 )
 
 @Serializable data class PumpingSession(
@@ -352,7 +464,8 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
     val paid: Long = 0L, val status: DocStatus = DocStatus.WAITING_MANAGER,
     val managerApproval: Approval? = null, val accountantApproval: Approval? = null,
     val receivedQty: Int = 0, val createdBy: String, val createdByName: String,
-    val createdAt: Long, val voucherId: String? = null, val note: String = ""
+    val createdAt: Long, val voucherId: String? = null, val note: String = "",
+    val rejectedQty: Int = 0, val damagedQty: Int = 0, val shortageNote: String = ""
 ) { val remaining: Long get() = (amount - paid).coerceAtLeast(0L) }
 
 @Serializable data class Supplier(
@@ -388,7 +501,9 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
     val id: String, val actorId: String, val actorName: String, val action: String,
     val entity: String, val entityId: String, val wellId: String?,
     val at: Long, val details: String = "",
-    val actorRole: String? = null, val result: String = "نجاح"
+    val actorRole: String? = null, val result: String = "نجاح",
+    val previousStatus: String = "", val newStatus: String = "",
+    val deviceId: String = "", val sessionId: String = ""
 )
 
 /** ملاحظة / مخالفة / تقرير رقابي — الإنشاء الوحيد المسموح للرقابة. */
@@ -487,7 +602,9 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
 
 @Serializable data class Session(
     val userId: String, val role: Role, val activeWellId: String? = null,
-    val loginAt: Long = 0L, val lastActiveAt: Long = 0L
+    val loginAt: Long = 0L, val lastActiveAt: Long = 0L,
+    val sessionId: String = "", val deviceId: String = "",
+    val sessionGeneration: Int = 1
 )
 
 /** قيد محاسبي (دفتر) — تسجيل دفتري بلا أثر نقدي على الصندوق. */
@@ -512,6 +629,59 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
     val lines: List<String>, val totalIncome: Long, val totalExpense: Long,
     val surplus: Long, val generatedBy: String, val generatedByName: String,
     val generatedAt: Long
+)
+
+/** طلب تسجيل مستفيد جديد (تسجيل ذاتي ينتظر اعتماد أمين الصندوق، مرتبط ببئر واحد فقط). */
+@Serializable data class BeneficiaryRegistrationRequest(
+    val id: String, val wellId: String, val name: String, val phone: String,
+    val passwordHash: String, val address: String = "", val notes: String = "",
+    val status: RegistrationStatus = RegistrationStatus.PENDING_APPROVAL,
+    val createdAt: Long, val deviceId: String = "",
+    val reviewedBy: String? = null, val reviewedByName: String = "",
+    val reviewedAt: Long = 0L, val rejectionReason: String = "",
+    val createdUserId: String? = null, val createdBeneficiaryId: String? = null
+)
+
+/** الجهاز الموثوق المرتبط بحساب المستخدم. */
+@Serializable data class TrustedDevice(
+    val id: String, val userId: String, val deviceId: String,
+    val deviceLabel: String = "الجهاز الحالي", val trusted: Boolean = true,
+    val boundAt: Long, val lastUsedAt: Long = boundAt, val active: Boolean = true,
+    val revokedAt: Long = 0L, val revokedReason: String = ""
+)
+
+/** طلب تغيير الجهاز الموثوق. */
+@Serializable data class DeviceChangeRequest(
+    val id: String, val userId: String, val userName: String, val wellId: String,
+    val oldDeviceId: String = "", val newDeviceId: String, val newDeviceLabel: String = "",
+    val reason: String, val status: DeviceRequestStatus = DeviceRequestStatus.PENDING,
+    val createdAt: Long, val reviewedBy: String? = null, val reviewedByName: String = "",
+    val reviewedAt: Long = 0L, val reviewNote: String = ""
+)
+
+/** طلب مياه أو زيادة صادر من المستفيد — قابل للتعديل والإلغاء قبل الاعتماد فقط. */
+@Serializable data class WaterOrderRequest(
+    val id: String, val requestNumber: String, val wellId: String, val orgId: String,
+    val beneficiaryId: String, val beneficiaryUserId: String, val beneficiaryName: String,
+    val requestType: WaterRequestType = WaterRequestType.WATER,
+    val linkedVoucherId: String? = null,
+    val requestedQty: Int = 1, val requestedQtyDecimal: String = "1",
+    val durationMinutes: Long = 0L, val requestedLiters: Long = 0L,
+    val unit: String = "", val calculatedAmount: Long = 0L, val currency: Currency = Currency.YER,
+    val paymentMethod: PaymentMethod = PaymentMethod.DEFERRED,
+    val notes: String = "", val status: WaterRequestStatus = WaterRequestStatus.SUBMITTED,
+    val createdAt: Long, val updatedAt: Long = createdAt,
+    val reviewedBy: String? = null, val reviewedByName: String = "", val reviewedAt: Long = 0L,
+    val returnOrRejectReason: String = "", val generatedVoucherId: String? = null,
+    val operationId: String = "", val editHistory: List<String> = emptyList()
+)
+
+/** سجل حالة المزامنة المحلية (Offline-First — لا يزعم مزامنة سحابية وهمية). */
+@Serializable data class SyncQueueItem(
+    val id: String, val entityType: String, val entityId: String, val action: String,
+    val wellId: String?, val createdAt: Long,
+    val status: SyncItemStatus = SyncItemStatus.LOCAL_SAVED,
+    val deviceId: String = "", val transactionKey: String = ""
 )
 
 @Serializable data class AppState(
@@ -555,7 +725,13 @@ fun hashPassword(raw: String): String = SecurityManager.hash(raw)
     val operationReports: List<OperationReport> = emptyList(),
     val auditReports: List<AuditReport> = emptyList(),
     val pettyCashRequests: List<PettyCashRequest> = emptyList(),
-    val roleFeatures: Map<String, Map<String, Boolean>> = emptyMap()
+    val roleFeatures: Map<String, Map<String, Boolean>> = emptyMap(),
+    val beneficiaryRegistrations: List<BeneficiaryRegistrationRequest> = emptyList(),
+    val trustedDevices: List<TrustedDevice> = emptyList(),
+    val deviceChangeRequests: List<DeviceChangeRequest> = emptyList(),
+    val waterRequests: List<WaterOrderRequest> = emptyList(),
+    val syncQueue: List<SyncQueueItem> = emptyList(),
+    val isRemoteSyncConfigured: Boolean = false
 )
 
 /* ---------------- الحالة الابتدائية النظيفة للإنتاج (بدون بيانات تجريبية) ---------- */
@@ -570,7 +746,8 @@ fun defaultFeatures(): Map<String, Boolean> = mapOf(
     "beneficiaries" to true, "vouchers" to true, "voucherDetail" to true,
     "pumping" to true, "delivery" to true, "finance" to true, "employees" to true,
     "notifications" to true, "audit" to true, "assistant" to true,
-    "settings" to true, "maintenance" to true
+    "settings" to true, "maintenance" to true, "myProfile" to true,
+    "operationsHub" to true
 )
 
 fun defaultRoleFeatures(): Map<String, Map<String, Boolean>> = Role.entries.associate { role ->

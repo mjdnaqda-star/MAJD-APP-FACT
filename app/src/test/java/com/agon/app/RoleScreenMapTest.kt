@@ -16,7 +16,7 @@ class RoleScreenMapTest {
     fun exactlySevenOperationalRolesAndDeveloperIsSeparate() {
         assertEquals(7, operationalRoles.size)
         assertFalse(operationalRoles.contains(Role.DEVELOPER))
-        assertEquals(operationalRoles.toSet(), Role.entries.toSet() - Role.DEVELOPER)
+        assertEquals(operationalRoles.toSet(), Role.entries.toSet() - Role.DEVELOPER - Role.BENEFICIARY)
         assertEquals("المدير", Role.MANAGER.label())
         assertEquals("المحاسب", Role.ACCOUNTANT.label())
         assertEquals("أمين الصندوق", Role.TREASURER.label())

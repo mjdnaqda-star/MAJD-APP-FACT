@@ -16,7 +16,8 @@ enum class Res {
     BENEFICIARY, WATER_VOUCHER, FINANCIAL_VOUCHER, PUMPING, TASK, MAINTENANCE,
     EXPENSE, PURCHASE, EMPLOYEE, INVITE, FUND, ACCOUNT_ENTRY, REPORT, AUDIT_NOTE,
     INVENTORY, DEPOSIT, DELIVERY, WELL_SETTINGS, INVOICE, STATEMENT,
-    SUPPLY_ORDER, PETTY_CASH, METER_READING, EQUIPMENT
+    SUPPLY_ORDER, PETTY_CASH, METER_READING, EQUIPMENT,
+    WATER_REQUEST, DEVICE_ACCESS, PROFILE, OPERATIONS_HUB
 }
 
 fun Cap.label() = when (this) {
@@ -39,6 +40,8 @@ fun Res.label() = when (this) {
     Res.STATEMENT -> "الكشوف والتقارير المالية"
     Res.SUPPLY_ORDER -> "أوامر التوريد والإيداع"; Res.PETTY_CASH -> "العهدة النقدية"
     Res.METER_READING -> "قراءة العدادات"; Res.EQUIPMENT -> "حالة المعدات"
+    Res.WATER_REQUEST -> "طلبات المياه والزيادة"; Res.DEVICE_ACCESS -> "الأجهزة الموثوقة وتغيير الجهاز"
+    Res.PROFILE -> "ملفي وحساباتي"; Res.OPERATIONS_HUB -> "متابعة العمليات"
 }
 
 private fun caps(vararg c: Cap) = c.toSet()
@@ -46,6 +49,8 @@ private fun caps(vararg c: Cap) = c.toSet()
 /** صلاحيات كل دور على كل مورد — المرجع الوحيد، لا يُعتمد على إخفاء الأزرار. */
 fun allowed(role: Role?, res: Res, cap: Cap): Boolean = when (role) {
     Role.DEVELOPER -> when (res) {
+        Res.PROFILE -> cap == Cap.VIEW
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.APPROVE, Cap.REJECT)
         Res.INVITE -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ARCHIVE, Cap.REJECT, Cap.MANAGE_USERS)
         Res.EMPLOYEE -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ARCHIVE, Cap.MANAGE_USERS)
         Res.WELL_SETTINGS -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ARCHIVE, Cap.MANAGE_SETTINGS)
@@ -54,9 +59,12 @@ fun allowed(role: Role?, res: Res, cap: Cap): Boolean = when (role) {
         else -> false // لا يمتلك المطوّر تلقائياً صلاحيات تشغيل الآبار أو التصرف المالي داخلها
     }
     Role.MANAGER -> when (res) {
+        Res.PROFILE -> cap == Cap.VIEW
         Res.BENEFICIARY -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ARCHIVE)
         // اعتماد سند المياه حصرياً لأمين الصندوق من الصفحة نفسها؛ المدير يتابع ويصدّر فقط
         Res.WATER_VOUCHER -> cap in caps(Cap.VIEW, Cap.EXPORT, Cap.PRINT)
+        Res.WATER_REQUEST -> cap == Cap.VIEW
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.APPROVE, Cap.REJECT)
         Res.FINANCIAL_VOUCHER -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.SUBMIT, Cap.APPROVE, Cap.REJECT, Cap.EXPORT)
         Res.PUMPING -> cap == Cap.VIEW
         Res.TASK -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ASSIGN)
@@ -75,8 +83,11 @@ fun allowed(role: Role?, res: Res, cap: Cap): Boolean = when (role) {
         Res.METER_READING -> cap in caps(Cap.VIEW, Cap.ASSIGN)
         Res.EQUIPMENT -> cap in caps(Cap.VIEW, Cap.EXPORT)
         Res.WELL_SETTINGS -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.MANAGE_SETTINGS)
+        Res.OPERATIONS_HUB -> cap in caps(Cap.VIEW, Cap.EXPORT)
     }
     Role.ACCOUNTANT -> when (res) {
+        Res.PROFILE -> cap == Cap.VIEW
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE)
         Res.FINANCIAL_VOUCHER -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.SUBMIT, Cap.APPROVE, Cap.REJECT, Cap.EXPORT)
         Res.ACCOUNT_ENTRY -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.SUBMIT, Cap.EXPORT)
         Res.FUND -> cap in caps(Cap.VIEW, Cap.EXPORT, Cap.RECONCILE)
@@ -90,52 +101,75 @@ fun allowed(role: Role?, res: Res, cap: Cap): Boolean = when (role) {
         Res.METER_READING, Res.EQUIPMENT -> cap == Cap.VIEW
         Res.INVENTORY -> cap in caps(Cap.VIEW, Cap.EXPORT)
         Res.BENEFICIARY, Res.AUDIT_NOTE -> cap == Cap.VIEW
-        Res.WATER_VOUCHER, Res.PUMPING, Res.TASK, Res.MAINTENANCE, Res.EMPLOYEE, Res.INVITE, Res.DELIVERY, Res.WELL_SETTINGS -> false
+        Res.WATER_VOUCHER -> cap == Cap.VIEW
+        Res.OPERATIONS_HUB -> cap in caps(Cap.VIEW, Cap.EXPORT)
+        Res.PUMPING, Res.TASK, Res.MAINTENANCE, Res.EMPLOYEE, Res.INVITE, Res.DELIVERY, Res.WELL_SETTINGS, Res.WATER_REQUEST -> false
     }
     Role.TREASURER -> when (res) {
+        Res.PROFILE -> cap == Cap.VIEW
         Res.FUND -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.EXECUTE, Cap.COLLECT, Cap.DISBURSE, Cap.EXPORT, Cap.RECONCILE)
         Res.FINANCIAL_VOUCHER -> cap in caps(Cap.VIEW, Cap.EXECUTE, Cap.COLLECT, Cap.DISBURSE)
         Res.DEPOSIT -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.EXPORT, Cap.DEPOSIT)
         Res.INVENTORY, Res.PURCHASE -> cap == Cap.VIEW
         Res.EXPENSE -> cap in caps(Cap.VIEW, Cap.EXECUTE)
         Res.DELIVERY -> cap == Cap.VIEW // تسجيل التسليم الفعلي للموزّع
-        // أمين الصندوق ينشئ سند المياه ويعتمده من الصفحة نفسها ويشاركه ويطبعه
+        // أمين الصندوق ينشئ سند المياه ويعتمده من الصفحة نفسها ويشاركه ويطبعه، ويعتمد طلبات المستفيدين
         Res.WATER_VOUCHER -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.APPROVE, Cap.EXPORT, Cap.PRINT)
+        Res.WATER_REQUEST -> cap in caps(Cap.VIEW, Cap.EDIT, Cap.APPROVE, Cap.REJECT)
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.APPROVE, Cap.REJECT)
+        Res.BENEFICIARY -> cap in caps(Cap.VIEW, Cap.APPROVE, Cap.REJECT)
         Res.SUPPLY_ORDER -> cap in caps(Cap.VIEW, Cap.EXECUTE, Cap.EXPORT)
         Res.PETTY_CASH -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EXECUTE, Cap.EDIT, Cap.EXPORT)
         Res.METER_READING -> cap in caps(Cap.VIEW, Cap.CREATE)
         Res.EQUIPMENT -> cap == Cap.VIEW
-        Res.REPORT, Res.ACCOUNT_ENTRY, Res.BENEFICIARY, Res.INVOICE, Res.STATEMENT -> cap == Cap.VIEW
+        Res.REPORT, Res.ACCOUNT_ENTRY, Res.INVOICE, Res.STATEMENT, Res.OPERATIONS_HUB -> cap == Cap.VIEW
         Res.PUMPING, Res.TASK, Res.MAINTENANCE, Res.EMPLOYEE, Res.INVITE, Res.AUDIT_NOTE, Res.WELL_SETTINGS -> false
     }
     Role.STOREKEEPER -> when (res) {
+        Res.PROFILE -> cap == Cap.VIEW
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE)
         Res.INVENTORY -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.RECEIVE, Cap.EXPORT)
         Res.PURCHASE -> cap in caps(Cap.VIEW, Cap.RECEIVE)
-        Res.SUPPLY_ORDER, Res.FINANCIAL_VOUCHER, Res.REPORT, Res.EQUIPMENT -> cap == Cap.VIEW
+        Res.SUPPLY_ORDER, Res.FINANCIAL_VOUCHER, Res.REPORT, Res.EQUIPMENT, Res.OPERATIONS_HUB -> cap == Cap.VIEW
         else -> false
     }
     Role.OPERATOR -> when (res) {
+        Res.PROFILE -> cap == Cap.VIEW
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE)
         Res.TASK, Res.WATER_VOUCHER -> cap == Cap.VIEW
         Res.PUMPING -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EXECUTE)
         Res.MAINTENANCE, Res.EQUIPMENT -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT)
         Res.REPORT -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.SUBMIT)
-        Res.DELIVERY -> cap == Cap.VIEW
+        Res.DELIVERY, Res.OPERATIONS_HUB -> cap == Cap.VIEW
         else -> false
     }
     Role.DISTRIBUTOR -> when (res) {
+        Res.PROFILE -> cap == Cap.VIEW
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE)
         Res.DELIVERY -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EXECUTE)
         Res.WATER_VOUCHER -> cap in caps(Cap.VIEW, Cap.EXPORT, Cap.PRINT)
-        Res.REPORT, Res.EQUIPMENT, Res.BENEFICIARY -> cap == Cap.VIEW
+        Res.REPORT, Res.EQUIPMENT, Res.BENEFICIARY, Res.OPERATIONS_HUB -> cap == Cap.VIEW
         else -> false
     }
     Role.AUDITOR -> when (res) {
+        Res.PROFILE -> cap == Cap.VIEW
+        Res.DEVICE_ACCESS -> cap == Cap.VIEW || cap == Cap.AUDIT
         Res.AUDIT_NOTE -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.EXPORT, Cap.PRINT, Cap.AUDIT)
         Res.REPORT -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EXPORT, Cap.PRINT)
         Res.BENEFICIARY, Res.WATER_VOUCHER, Res.FINANCIAL_VOUCHER, Res.PUMPING, Res.TASK,
         Res.MAINTENANCE, Res.EXPENSE, Res.PURCHASE, Res.EMPLOYEE, Res.INVITE, Res.FUND,
         Res.ACCOUNT_ENTRY, Res.INVENTORY, Res.DEPOSIT, Res.DELIVERY, Res.WELL_SETTINGS,
-        Res.INVOICE, Res.STATEMENT, Res.SUPPLY_ORDER, Res.PETTY_CASH, Res.METER_READING, Res.EQUIPMENT ->
+        Res.INVOICE, Res.STATEMENT, Res.SUPPLY_ORDER, Res.PETTY_CASH, Res.METER_READING,
+        Res.EQUIPMENT, Res.WATER_REQUEST, Res.OPERATIONS_HUB ->
             cap == Cap.VIEW || cap == Cap.AUDIT
+    }
+    Role.BENEFICIARY -> when (res) {
+        Res.PROFILE, Res.OPERATIONS_HUB -> cap == Cap.VIEW
+        Res.WATER_REQUEST -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ARCHIVE)
+        Res.WATER_VOUCHER -> cap in caps(Cap.VIEW, Cap.EXPORT, Cap.PRINT)
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE)
+        Res.STATEMENT -> cap in caps(Cap.VIEW, Cap.EXPORT, Cap.PRINT)
+        else -> false
     }
     null -> false
 }
@@ -162,11 +196,15 @@ fun routeForResource(res: Res): String? = when (res) {
     Res.EMPLOYEE -> Routes.EMPLOYEES
     Res.AUDIT_NOTE -> Routes.AUDIT
     Res.WELL_SETTINGS -> Routes.WELLS
+    Res.WATER_REQUEST -> Routes.DASHBOARD
+    Res.DEVICE_ACCESS -> Routes.SETTINGS
+    Res.PROFILE -> Routes.MY_PROFILE
+    Res.OPERATIONS_HUB -> Routes.OPERATIONS_HUB
     Res.REPORT, Res.METER_READING -> null
 }
 
 /**
- * التحقق المركزي: الهوية + الدور + حالة الصفحة للدور + عزل البئر + الصلاحية الدقيقة.
+ * التحقق المركزي: الهوية + الدور + حالة الصفحة للدور + عزل البئر + الجلسة/الجهاز + الصلاحية الدقيقة.
  * يُستدعى قبل كل عملية حساسة في منطق الأعمال، ويُعاد استدعاؤه في المستودع قبل الالتزام.
  */
 fun requireCapability(state: AppState, actor: Actor, res: Res, cap: Cap, targetWellId: String? = null): PolicyResult {
@@ -183,6 +221,17 @@ fun requireCapability(state: AppState, actor: Actor, res: Res, cap: Cap, targetW
     if (mappedRoute != null && actor.role != Role.DEVELOPER && !isPageEnabled(state, actor.role, mappedRoute))
         return PolicyResult.Denied("تم تعطيل هذه الصفحة لدور ${actor.role.label()} من قِبل المطوّر")
     if (actor.role != Role.DEVELOPER) {
+        val activeSess = state.session
+        if (activeSess != null && activeSess.userId == actor.id) {
+            val u = state.users.firstOrNull { it.id == actor.id }
+            if (u != null && u.sessionGeneration != activeSess.sessionGeneration)
+                return PolicyResult.Denied("تم إبطال هذه الجلسة بعد تغيير الجهاز الموثوق")
+            if (activeSess.deviceId.isNotBlank()) {
+                val activeDevice = state.trustedDevices.firstOrNull { it.userId == actor.id && it.active && it.trusted }
+                if (activeDevice != null && activeDevice.deviceId != activeSess.deviceId)
+                    return PolicyResult.Denied("الجهاز الحالي لم يعد موثوقاً لهذا الحساب")
+            }
+        }
         if (targetWellId != null && actor.wellId != null && targetWellId != actor.wellId)
             return PolicyResult.Denied("ممنوع الوصول إلى بيانات بئر آخر دون عضوية مستقلة")
         val checkWell = targetWellId ?: actor.wellId ?: ""
@@ -214,6 +263,8 @@ fun checkPumpingPermission(state: AppState, actor: Actor, v: Voucher): PolicyRes
     if (cap is PolicyResult.Denied) return cap
     if (v.type.category() != VoucherCategory.WATER_SALE)
         return PolicyResult.Denied("الضخ مرتبط بسندات بيع المياه فقط")
+    if (state.isConsolidatedIncrease(v))
+        return PolicyResult.Denied("تم ترحيل كمية سند الزيادة إلى السند الأصلي — نفّذ الضخ على السند الأصلي المرتبط")
     if (v.status != VoucherStatus.APPROVED)
         return PolicyResult.Denied("ممنوع تشغيل سند غير معتمد")
     if (v.assignedOperatorId != null && v.assignedOperatorId != actor.id)
@@ -296,9 +347,12 @@ object CentralPermissions {
         Routes.FINANCE -> listOf(Res.FUND, Res.INVENTORY)
         Routes.EMPLOYEES -> listOf(Res.EMPLOYEE)
         Routes.MAINTENANCE -> listOf(Res.MAINTENANCE)
-        Routes.NOTIFICATIONS, Routes.ASSISTANT -> listOf(Res.REPORT)
+        Routes.NOTIFICATIONS, Routes.SETTINGS -> listOf(Res.REPORT, Res.PROFILE)
+        Routes.ASSISTANT -> listOf(Res.REPORT)
         Routes.AUDIT -> listOf(Res.AUDIT_NOTE)
-        Routes.DASHBOARD, Routes.SETTINGS -> listOf(Res.REPORT)
+        Routes.DASHBOARD -> listOf(Res.REPORT, Res.PROFILE)
+        Routes.MY_PROFILE -> listOf(Res.PROFILE)
+        Routes.OPERATIONS_HUB -> listOf(Res.OPERATIONS_HUB)
         Routes.DEVELOPER -> listOf(Res.WELL_SETTINGS)
         else -> emptyList()
     }
@@ -425,7 +479,21 @@ object CentralPermissions {
         "فحص" to (Res.REPORT to Cap.VIEW),
         "إصلاح" to (Res.WELL_SETTINGS to Cap.MANAGE_SETTINGS),
         "اعتماد" to (Res.FINANCIAL_VOUCHER to Cap.APPROVE),
-        "اعتماد أمر التوريد" to (Res.SUPPLY_ORDER to Cap.APPROVE)
+        "اعتماد أمر التوريد" to (Res.SUPPLY_ORDER to Cap.APPROVE),
+        "ملفي وحساباتي" to (Res.PROFILE to Cap.VIEW),
+        "إرسال طلب مياه" to (Res.WATER_REQUEST to Cap.CREATE),
+        "تعديل الطلب" to (Res.WATER_REQUEST to Cap.EDIT),
+        "إلغاء الطلب" to (Res.WATER_REQUEST to Cap.ARCHIVE),
+        "اعتماد طلب المستفيد" to (Res.WATER_REQUEST to Cap.APPROVE),
+        "رفض طلب المستفيد" to (Res.WATER_REQUEST to Cap.REJECT),
+        "طلب تغيير جهاز" to (Res.DEVICE_ACCESS to Cap.CREATE),
+        "اعتماد تغيير الجهاز" to (Res.DEVICE_ACCESS to Cap.APPROVE),
+        "رفض تغيير الجهاز" to (Res.DEVICE_ACCESS to Cap.REJECT),
+        "اعتماد تسجيل المستفيد" to (Res.BENEFICIARY to Cap.APPROVE),
+        "رفض تسجيل المستفيد" to (Res.BENEFICIARY to Cap.REJECT),
+        "إيقاف مؤقت للضخ" to (Res.PUMPING to Cap.EXECUTE),
+        "استئناف الضخ" to (Res.PUMPING to Cap.EXECUTE),
+        "متابعة العمليات" to (Res.OPERATIONS_HUB to Cap.VIEW)
     )
 
     fun buttonAllowed(state: AppState, label: String): Boolean {

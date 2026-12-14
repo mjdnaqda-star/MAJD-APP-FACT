@@ -44,7 +44,7 @@ class Phase8RoleCorrectionTest {
         assertEquals("لوحة المخزن", Role.STOREKEEPER.boardTitle())
         assertEquals("الموزع", Role.DISTRIBUTOR.label())
         assertEquals("لوحة التوزيع", Role.DISTRIBUTOR.boardTitle())
-        assertEquals(operationalRoles.toSet(), Role.entries.toSet() - Role.DEVELOPER)
+        assertEquals(operationalRoles.toSet(), Role.entries.toSet() - Role.DEVELOPER - Role.BENEFICIARY)
         // البداية الإنتاجية خالية من أي بيانات تجريبية أو حسابات وهمية
         val clean = initialState()
         assertTrue(clean.organizations.isEmpty() && clean.wells.isEmpty())

@@ -207,6 +207,7 @@ fun RootApp(vm: AppViewModel) {
                         if (session != null) IconButton(onClick = { vm.touchSession(); scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, "القائمة", tint = MaterialTheme.colorScheme.primary) }
                         else Spacer(Modifier.width(8.dp))
                         Text(if (currentRoute == Routes.DASHBOARD && vm.role != Role.DEVELOPER) vm.boardTitle() else (screenDef(currentRoute)?.title ?: "إدارة منظومة المياه"), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                        if (session != null && vm.canNavigate(Routes.MY_PROFILE)) IconButton(onClick = { go(Routes.MY_PROFILE) }) { Icon(Icons.Default.AccountCircle, "ملفي وحساباتي", tint = MaterialTheme.colorScheme.primary) }
                         if (session != null && vm.canNavigate(Routes.NOTIFICATIONS)) IconButton(onClick = { go(Routes.NOTIFICATIONS) }) { Icon(Icons.Default.Notifications, "الإشعارات", tint = MaterialTheme.colorScheme.primary) }
                     }
                 }
@@ -232,6 +233,8 @@ fun RootApp(vm: AppViewModel) {
                 guarded(Routes.NOTIFICATIONS, vm, { go(Routes.DASHBOARD) }) { NotificationsScreen(vm) }
                 guarded(Routes.AUDIT, vm, { go(Routes.DASHBOARD) }) { AuditScreen(vm) }
                 guarded(Routes.ASSISTANT, vm, { go(Routes.DASHBOARD) }) { AssistantScreen(vm) { go(it) } }
+                guarded(Routes.MY_PROFILE, vm, { go(Routes.DASHBOARD) }) { MyProfileScreen(vm) { go(it) } }
+                guarded(Routes.OPERATIONS_HUB, vm, { go(Routes.DASHBOARD) }) { OperationsHubScreen(vm) { go(it) } }
                 guarded(Routes.SETTINGS, vm, { go(Routes.DASHBOARD) }) { SettingsScreen(vm) { go(Routes.LOGIN) } }
                 composable(Routes.DENIED) { AccessDeniedScreen { go(Routes.DASHBOARD) } }
             }
@@ -261,6 +264,8 @@ private fun iconFor(route: String) = when (route) {
     Routes.NOTIFICATIONS -> Icons.Default.Notifications
     Routes.AUDIT -> Icons.Default.History
     Routes.ASSISTANT -> Icons.Default.SmartToy
+    Routes.MY_PROFILE -> Icons.Default.AccountCircle
+    Routes.OPERATIONS_HUB -> Icons.Default.Timeline
     Routes.SETTINGS -> Icons.Default.Settings
     else -> Icons.Default.ListAlt
 }

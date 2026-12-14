@@ -14,6 +14,7 @@ import java.util.UUID
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = AppRepository(app.applicationContext)
     val state: StateFlow<AppState> = repo.state
+    val isStorageReady: StateFlow<Boolean> = repo.isReady
     private val secureRandom = SecureRandom()
 
     private val _toast = MutableStateFlow<String?>(null)
@@ -23,6 +24,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val selectedVoucherId: StateFlow<String?> = _selectedVoucherId.asStateFlow()
     private val _diagnostics = MutableStateFlow<List<String>>(emptyList())
     val diagnostics: StateFlow<List<String>> = _diagnostics.asStateFlow()
+    private val _blockedDeviceUserId = MutableStateFlow<String?>(null)
+    val blockedDeviceUserId: StateFlow<String?> = _blockedDeviceUserId.asStateFlow()
+    private val _blockedDeviceReason = MutableStateFlow<String?>(null)
+    val blockedDeviceReason: StateFlow<String?> = _blockedDeviceReason.asStateFlow()
+
+    val currentDeviceId: String by lazy { SecurityManager.getOrCreateDeviceToken(app.applicationContext) }
+    val currentDeviceLabel: String by lazy { SecurityManager.deviceLabel() }
 
     init { viewModelScope.launch { repo.load() } }
 
@@ -71,9 +79,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repeat(8) { sb.append(alphabet[secureRandom.nextInt(alphabet.length)]) }
         return sb.toString()
     }
-    private fun audit(action: String, entity: String, id: String, details: String = "", well: String? = wellId) =
-        AuditEntry(uid("A"), session?.userId ?: "SYSTEM", actorName, action, entity, id, well,
-            nowMillis(), details, role?.name, "نجاح")
+    private fun audit(
+        action: String, entity: String, id: String, details: String = "", well: String? = wellId,
+        previousStatus: String = "", newStatus: String = ""
+    ) = AuditEntry(
+        uid("A"), session?.userId ?: "SYSTEM", actorName, action, entity, id, well,
+        nowMillis(), details, role?.name, "نجاح",
+        previousStatus = previousStatus, newStatus = newStatus,
+        deviceId = session?.deviceId.orEmpty(), sessionId = session?.sessionId.orEmpty()
+    )
     private fun notify(title: String, body: String, roles: List<Role>, refId: String = "") =
         AppNotification(uid("N"), wellId, roles.map { it.name }, title, body, nowMillis(), refId = refId)
     private fun nextNo(well: String, kind: String, counters: Map<String, Long>): Pair<String, Map<String, Long>> {
@@ -82,14 +96,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return Pair("$well-$kind-${n.toString().padStart(6, '0')}", counters + (key to n))
     }
 
+    fun clearBlockedDevicePrompt() {
+        _blockedDeviceUserId.value = null
+        _blockedDeviceReason.value = null
+    }
+
     fun touchSession() {
         val s = state.value.session ?: return
         val now = nowMillis()
+        if (s.role != Role.DEVELOPER) {
+            val u = state.value.users.firstOrNull { it.id == s.userId && it.active }
+            val activeDev = state.value.trustedDevices.firstOrNull { it.userId == s.userId && it.active && it.trusted }
+            if (u == null || u.sessionGeneration != s.sessionGeneration ||
+                (activeDev != null && s.deviceId.isNotBlank() && activeDev.deviceId != s.deviceId)
+            ) {
+                repo.mutate { st -> st.copy(session = null) }
+                _selectedVoucherId.value = null
+                _toast.value = "تم إنهاء الجلسة تلقائياً لعدم تطابق الجهاز الموثوق"
+                return
+            }
+        }
         if (isSessionExpired(state.value, now)) {
             repo.mutate { st ->
                 st.copy(session = null, audit = st.audit + AuditEntry(
                     uid("A"), s.userId, actorName, "انتهاء مهلة الجلسة", "الجلسة", s.userId,
-                    s.activeWellId, now, "تسجيل خروج تلقائي بعد انتهاء المهلة"
+                    s.activeWellId, now, "تسجيل خروج تلقائي بعد انتهاء المهلة",
+                    s.role.name, "نجاح", deviceId = s.deviceId, sessionId = s.sessionId
                 ))
             }
             _selectedVoucherId.value = null
@@ -105,35 +137,77 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun login(loginIdRaw: String, password: String): String? {
         val loginId = loginIdRaw.trim()
         if (loginId.isEmpty() || password.isEmpty()) return "أدخل معرف الدخول وكلمة المرور"
+        clearBlockedDevicePrompt()
         val now = nowMillis()
-        val devSession = SecurityManager.developerSession(loginId, password)?.copy(lastActiveAt = now)
+        val devSession = SecurityManager.developerSession(loginId, password, currentDeviceId)?.copy(lastActiveAt = now)
         if (devSession != null) {
-            repo.mutate { s -> expire(s).copy(session = devSession, audit = s.audit + audit("دخول المطوّر", "الجلسة", "DEV", "دخول آمن", null)) }
+            repo.mutate { s ->
+                expire(s).copy(
+                    session = devSession,
+                    audit = s.audit + AuditEntry(
+                        uid("A"), "DEV", "المطوّر الأساسي", "دخول المطوّر", "الجلسة", "DEV", null, now,
+                        "دخول آمن", Role.DEVELOPER.name, "نجاح",
+                        deviceId = currentDeviceId, sessionId = devSession.sessionId
+                    )
+                )
+            }
             return null
         }
         val user = state.value.users.firstOrNull { it.loginId == loginId || it.phone == loginId }
-            ?: return "الحساب غير موجود أو غير معتمد"
+        if (user == null) {
+            val pendingReg = state.value.beneficiaryRegistrations.firstOrNull { it.phone == loginId }
+            return when (pendingReg?.status) {
+                RegistrationStatus.PENDING_APPROVAL -> "طلب تسجيلك كمستفيد بانتظار اعتماد أمين الصندوق"
+                RegistrationStatus.REJECTED -> "تم رفض طلب التسجيل: ${pendingReg.rejectionReason}"
+                else -> "الحساب غير موجود أو غير معتمد"
+            }
+        }
         if (!user.active) return "الحساب موقوف — راجع الإدارة"
         if (user.passwordHash != hashPassword(password)) return "كلمة المرور غير صحيحة"
         val memberships = state.value.memberships.filter {
             it.userId == user.id && it.status == MembershipStatus.ACTIVE
         }
+        val primaryRole = memberships.firstOrNull()?.role ?: Role.OPERATOR
+        val primaryWell = if (memberships.size == 1) memberships.first().wellId else memberships.firstOrNull()?.wellId
+        val devCheck = BeneficiaryExecution.verifyOrBindDeviceOnLogin(
+            state.value, user, primaryRole, primaryWell, currentDeviceId, currentDeviceLabel, now
+        )
+        if (devCheck is DeviceLoginCheck.Blocked) {
+            repo.mutate { devCheck.stateWithAudit }
+            _blockedDeviceUserId.value = user.id
+            _blockedDeviceReason.value = devCheck.reason
+            return devCheck.reason
+        }
+        val stateAfterDevice = (devCheck as DeviceLoginCheck.Allowed).state
+        val sessId = SecurityManager.newSessionId()
         if (memberships.isEmpty()) {
-            repo.mutate { s -> expire(s).copy(session = Session(user.id, Role.OPERATOR, null, now, now)) }
+            repo.mutate { _ ->
+                expire(stateAfterDevice).copy(
+                    session = Session(user.id, Role.OPERATOR, null, now, now, sessId, currentDeviceId, user.sessionGeneration)
+                )
+            }
             return null
         }
-        if (memberships.size > 1) {
-            repo.mutate { s -> expire(s).copy(session = Session(user.id, memberships.first().role, null, now, now)) }
+        if (memberships.size > 1 && primaryRole != Role.BENEFICIARY) {
+            repo.mutate { _ ->
+                expire(stateAfterDevice).copy(
+                    session = Session(user.id, memberships.first().role, null, now, now, sessId, currentDeviceId, user.sessionGeneration)
+                )
+            }
             return null
         }
         val m = memberships.first()
-        repo.mutate { s ->
-            expire(s).copy(
-                session = Session(user.id, m.role, m.wellId, now, now),
-                audit = s.audit + AuditEntry(uid("A"), user.id, user.name, "تسجيل دخول", "الجلسة", user.id, m.wellId, now, m.role.label(), m.role.name, "نجاح")
+        repo.mutate { _ ->
+            expire(stateAfterDevice).copy(
+                session = Session(user.id, m.role, m.wellId, now, now, sessId, currentDeviceId, user.sessionGeneration),
+                audit = stateAfterDevice.audit + AuditEntry(
+                    uid("A"), user.id, user.name, "تسجيل دخول", "الجلسة", user.id, m.wellId, now,
+                    m.role.label(), m.role.name, "نجاح",
+                    deviceId = currentDeviceId, sessionId = sessId
+                )
             )
         }
-        return null
+        return repo.lastStorageError.value?.let { "تعذر حفظ البئر: رمز البئر مكرر أو مرتبط بمؤسسة غير صالحة" }
     }
 
     private fun expire(s: AppState): AppState {
@@ -168,22 +242,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (name.isBlank()) return "أدخل اسم المؤسسة"
         val org = Organization(uid("ORG"), name.trim(), code.ifBlank { uid("CODE") }, nowMillis())
         repo.mutate { s -> s.copy(organizations = s.organizations + org, audit = s.audit + audit("إنشاء مؤسسة", "مؤسسة", org.id, org.name, null)) }
-        return null
+        return repo.lastStorageError.value?.let { "تعذر حفظ المؤسسة: رمز المؤسسة مكرر أو غير صالح" }
     }
 
-    fun createWell(name: String, code: String, orgId: String, location: String, managerName: String, managerPhone: String, energy: EnergyType, saleMethod: SaleMethod, currency: Currency, priceText: String, unit: String): String? {
+    fun createWell(name: String, code: String, orgId: String, location: String, managerName: String, managerPhone: String, energy: EnergyType, saleMethod: SaleMethod, currency: Currency, priceText: String, unit: String, timePriceText: String = "0"): String? {
         guard(Res.WELL_SETTINGS, Cap.CREATE)?.let { return it }
         if (!can(Perm.MANAGE_WELLS)) return "لا تملك صلاحية إنشاء بئر"
         if (name.isBlank() || orgId.isBlank()) return "أدخل اسم البئر واختر المؤسسة"
         val price = parseMoney(priceText)
-        if (price <= 0) return "أدخل سعرًا صحيحًا"
+        val timePrice = parseMoney(timePriceText)
+        if (price <= 0 && timePrice <= 0) return "أدخل سعرًا صحيحًا"
         val pendingAuth = state.value.memberships.firstOrNull { it.userId == session?.userId && it.wellId.startsWith("PENDING") }
         val effectiveOrgId = pendingAuth?.orgId ?: orgId
         val well = Well(
             id = uid("W"), orgId = effectiveOrgId, name = name.trim(), code = code.ifBlank { uid("WC") },
             location = location, managerName = managerName.ifBlank { currentWell?.managerName ?: "مدير البئر" },
             managerPhone = managerPhone, energy = energy, saleMethod = saleMethod, currency = currency,
-            pricePerUnit = price, unitName = unit.ifBlank { "خزان" }, createdAt = nowMillis()
+            pricePerUnit = if (price > 0) price else timePrice, unitName = unit.ifBlank { "خزان" }, createdAt = nowMillis(),
+            timePricePerUnit = timePrice
         )
         repo.mutate { s ->
             val pendingMemberships = s.memberships.map {
@@ -197,7 +273,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 notifications = s.notifications + notify("بئر جديد", well.name, listOf(Role.DEVELOPER, Role.MANAGER), well.id)
             )
         }
-        return null
+        return repo.lastStorageError.value?.let { "تعذر حفظ السند: رقم السند مكرر أو البيانات غير صالحة" }
     }
 
     fun updateWell(well: Well): String? {
@@ -379,8 +455,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /* -------------------------------- السندات -------------------------------- */
-    fun vouchers() = state.value.vouchers.filter { it.wellId == wellId }
+    fun vouchers() = state.value.vouchers.filter { it.wellId == wellId }.distinctBy { it.id }
     fun visibleVouchers() = vouchersVisibleTo(state.value, role, session?.userId, wellId)
+    fun isConsolidatedIncrease(v: Voucher) = state.value.isConsolidatedIncrease(v)
+    fun linkedIncreasesFor(voucherId: String): List<Voucher> = state.value.vouchers.filter {
+        it.wellId == wellId &&
+            it.type == VoucherType.INCREASE &&
+            it.linkedVoucherId == voucherId &&
+            it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+    }.distinctBy { it.id }
     fun financialVouchers(type: VoucherType? = null) = visibleVouchers().filter {
         it.type.category() == VoucherCategory.FINANCIAL_ADMIN && (type == null || it.type == type)
     }
@@ -442,7 +525,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         guard(Res.WATER_VOUCHER, Cap.CREATE, wid)?.let { return Result.failure(IllegalStateException(it)) }
         guard(Res.WATER_VOUCHER, Cap.APPROVE, wid)?.let { return Result.failure(IllegalStateException(it)) }
 
-        if (linkedVoucherId != null) {
+        val linkedBase = if (linkedVoucherId != null) {
             if (type != VoucherType.INCREASE) {
                 return Result.failure(IllegalStateException("الربط بسند سابق متاح لسندات الزيادة الموثقة فقط"))
             }
@@ -453,7 +536,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ) {
                 return Result.failure(IllegalStateException("سند الزيادة المستقل يُربط بسند مياه معتمد فقط"))
             }
-        }
+            if (state.value.isConsolidatedIncrease(base)) {
+                return Result.failure(IllegalStateException("لا يمكن ربط سند زيادة بسند زيادة مُرحّل — اربطه بالسند الأصلي"))
+            }
+            base
+        } else null
 
         val well = state.value.wells.firstOrNull { it.id == wid }
             ?: return Result.failure(IllegalStateException("بيانات البئر غير متوفرة"))
@@ -473,6 +560,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val actorId = session?.userId ?: "-"
         val executionId = "EX-$id"
         var createdVoucher: Voucher? = null
+        val baseRef = linkedBase?.let { " · مرجع السند الأصلي: ${it.number} (${it.id})" } ?: ""
 
         val ok = repo.transactGuarded(VoucherExecution.keyFor(id), state.value.actor(), Res.WATER_VOUCHER, Cap.APPROVE, wid) { s ->
             val (no, counters) = nextNo(well.code, type.name, s.counters)
@@ -481,7 +569,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (well.saleMethod != SaleMethod.QUANTITY) append(" · المدة: $duration")
                 if (notes.isNotBlank()) append(" · ${notes.trim()}")
             }
-            val approvalNote = "اعتماد أمين الصندوق: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)} · بلا قبض تلقائي"
+            val approvalNote = "اعتماد أمين الصندوق: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)}$baseRef · بلا قبض تلقائي"
+            val execNote = if (linkedBase != null) {
+                "ربط وتحديث السند الأصلي ${linkedBase.number} وإتاحة الزيادة للتشغيل والتوزيع والحسابات"
+            } else {
+                "تفعيل السند مباشرة للتشغيل والتوزيع والحسابات (دون إسناد مدير)"
+            }
             val v = Voucher(
                 id = id, number = no, wellId = wid, orgId = well.orgId, type = type,
                 beneficiaryId = beneficiaryId, beneficiaryName = beneficiaryName.trim(),
@@ -497,41 +590,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 creatorRole = role, requiredApproverRole = Role.TREASURER,
                 approverId = actorId, approverName = actorName, approverRole = role,
                 executionId = executionId, executedAt = now, effectAmount = 0L,
+                operationId = "OP-$id",
                 auditTrail = listOf(
                     VoucherAudit(VoucherAction.CREATED, actorId, actorName, role, now, VoucherStatus.PENDING, 0L,
-                        "إنشاء سند مياه · ${moneyWithCurrency(rawTotal, well.currency)} · $qty ${well.unitName}"),
+                        "إنشاء ${type.label()} · ${moneyWithCurrency(rawTotal, well.currency)} · $qty ${well.unitName}$baseRef"),
                     VoucherAudit(VoucherAction.APPROVED, actorId, actorName, role, now, VoucherStatus.APPROVED, 0L,
                         approvalNote),
                     VoucherAudit(VoucherAction.EXECUTED, actorId, actorName, role, now, VoucherStatus.APPROVED, 0L,
-                        "جاهز للضخ لدى موظف التشغيل")
+                        execNote)
                 )
             )
             createdVoucher = v
             val initialPayment = paymentsOnVoucherCreation(v) // فارغة دائماً: فصل تام عن القبض
-            s.copy(
-                vouchers = s.vouchers + v,
+            val rawNext = s.copy(
+                vouchers = (s.vouchers + v).distinctBy { it.id },
                 payments = s.payments + initialPayment,
                 counters = counters,
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    s, "Voucher", id, "CREATE_AND_APPROVE", wid, now, s.session?.deviceId.orEmpty(), VoucherExecution.keyFor(id)
+                ),
                 notifications = s.notifications + notify(
-                    "سند مياه معتمد جاهز للضخ",
-                    "$no · ${v.beneficiaryName} · $qty ${well.unitName}",
-                    listOf(Role.OPERATOR, Role.MANAGER),
-                    id
+                    if (linkedBase != null) "اعتماد سند زيادة وتحديث ${linkedBase.number}" else "سند مياه معتمد جاهز للتشغيل والتوزيع",
+                    "$no · ${v.beneficiaryName} · $qty ${well.unitName}$baseRef",
+                    listOf(Role.OPERATOR, Role.DISTRIBUTOR, Role.ACCOUNTANT, Role.MANAGER),
+                    linkedVoucherId ?: id
                 ),
                 audit = s.audit + AuditEntry(
                     id = uid("A"),
                     actorId = actorId,
                     actorName = actorName,
-                    action = "إنشاء واعتماد سند مياه",
+                    action = if (linkedBase != null) "إنشاء واعتماد سند زيادة وربطه بالأصل" else "إنشاء واعتماد سند مياه",
                     entity = type.label(),
                     entityId = id,
                     wellId = wid,
                     at = now,
-                    details = "$no · المعتمد: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)} · ${moneyWithCurrency(rawTotal, well.currency)} · معتمد بلا تحصيل نقدي",
+                    details = "$no · المعتمد: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)}$baseRef · ${moneyWithCurrency(rawTotal, well.currency)} · معتمد بلا تحصيل نقدي",
                     actorRole = role?.name,
                     result = "نجاح"
                 )
             )
+            VoucherExecution.propagateIncreaseToBase(rawNext, v, actorId, actorName, role, now)
         }
         val finalVoucher = createdVoucher
         return if (ok && finalVoucher != null) {
@@ -617,11 +715,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 supplierId = supplierId, supplierName = supplierName, itemName = itemName,
                 itemQty = itemQty, itemUnit = itemUnit, receivedQty = receivedQty,
                 settlementDirection = settlementDirection, invoiceNumber = invoiceNumber,
-                attachments = attachments
+                attachments = attachments,
+                operationId = "OP-$id"
             )
             val initialPayment = paymentsOnVoucherCreation(v)
             s.copy(
                 vouchers = s.vouchers + v, payments = s.payments + initialPayment, counters = counters,
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    s, "Voucher", id, "CREATE", wid, now, s.session?.deviceId.orEmpty(), id
+                ),
                 notifications = s.notifications + notify("سند بانتظار اعتماد الطرف المخول", no,
                     listOfNotNull(reqRole), id),
                 audit = s.audit + audit("إنشاء سند", type.label(), id,
@@ -649,11 +751,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun approveVoucher(id: String): String? {
         val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId }
             ?: return "السند غير موجود في البئر الحالي"
-        guard(if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER, Cap.APPROVE, v.wellId)?.let { return it }
-        val outcome = VoucherExecution.apply(state.value, id, session?.userId ?: "", actorName, role, nowMillis())
+        val res = if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER
+        guard(res, Cap.APPROVE, v.wellId)?.let { return it }
+        val actor = state.value.actor()
+        val outcome = VoucherExecution.apply(state.value, id, actor.id, actor.name, actor.role, nowMillis())
         if (outcome is ExecutionOutcome.Denied) return outcome.reason
         val next = (outcome as ExecutionOutcome.Success).state
-        val ok = repo.transact(VoucherExecution.keyFor(id)) { next }
+        val ok = repo.transactGuarded(VoucherExecution.keyFor(id), actor, res, Cap.APPROVE, v.wellId) { next }
         if (!ok) return "منع التكرار: تم تنفيذ هذا السند مسبقاً"
         return null
     }
@@ -805,11 +909,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /* --------------------------------- الضخ ---------------------------------- */
     fun pumpingSessions(voucherId: String) = state.value.pumpingSessions.filter { it.voucherId == voucherId && it.wellId == wellId }.sortedBy { it.seq }
-    fun pumpableVouchers() = visibleVouchers().filter {
-        it.type.category() == VoucherCategory.WATER_SALE && it.status == VoucherStatus.APPROVED &&
-            !it.pumpingLocked && it.pumpRemaining > 0 &&
-            (role != Role.OPERATOR || it.assignedOperatorId == null || it.assignedOperatorId == session?.userId)
-    }
+    fun pumpableVouchers() = pumpableVouchersFor(state.value, role, session?.userId, wellId)
 
     fun addPumpingSession(
         voucherId: String, qtyText: String, meterBefore: String, meterAfter: String, note: String,
@@ -852,6 +952,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
+    fun pausePumping(sessionId: String, reason: String): String? {
+        guard(Res.PUMPING, Cap.EXECUTE)?.let { return it }
+        val outcome = PumpingExecution.pause(state.value, state.value.actor(), sessionId, reason, nowMillis())
+        if (outcome is PumpingOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as PumpingOutcome.Success).state }
+        return null
+    }
+
+    fun resumePumping(sessionId: String): String? {
+        guard(Res.PUMPING, Cap.EXECUTE)?.let { return it }
+        val outcome = PumpingExecution.resume(state.value, state.value.actor(), sessionId, nowMillis())
+        if (outcome is PumpingOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as PumpingOutcome.Success).state }
+        return null
+    }
+
     /** إنهاء الجلسة: الكمية المنفذة فقط + المتبقي + القراءات + سبب التوقف + بيانات الطاقة. */
     fun completePumping(sessionId: String, qtyText: String, meterAfter: String,
                         durationText: String, fuelText: String, kwhText: String,
@@ -874,7 +990,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val runningSessionId: StateFlow<String?> = _runningSessionId
     fun runningSessions() = state.value.pumpingSessions.filter {
-        it.wellId == wellId && it.status == "RUNNING" && it.operatorId == session?.userId
+        it.wellId == wellId && (it.status == "RUNNING" || it.status == "PAUSED") && it.operatorId == session?.userId
     }
     fun equipmentStatuses() = state.value.equipmentStatuses.filter { it.wellId == wellId }
     fun operationReports() = state.value.operationReports.filter { it.wellId == wellId }
@@ -931,45 +1047,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
-    fun readyForDeliveryVouchers() = visibleVouchers().filter {
-        it.type.category() == VoucherCategory.WATER_SALE &&
-            it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
-            it.pumpedQty > it.deliveredQty
-    }
+    fun readyForDeliveryVouchers() = readyForDeliveryVouchersFor(state.value, role, session?.userId, wellId)
 
     fun deliveries(voucherId: String) = state.value.deliveries.filter { it.voucherId == voucherId && it.wellId == wellId }
     fun addDelivery(voucherId: String, qtyText: String, responsible: String, note: String): String? {
         val v = voucher(voucherId) ?: return "السند غير موجود"
         guard(Res.DELIVERY, Cap.CREATE, v.wellId)?.let { return it }
-        if (!(can(Perm.RECORD_DELIVERY) || can(Perm.DELIVER))) return "تسجيل التسليم للموزّع المخول فقط"
-        if (v.status != VoucherStatus.APPROVED && v.status != VoucherStatus.EXECUTED && v.status != VoucherStatus.CLOSED) {
-            return "التسليم للسند المعتمد فقط"
-        }
         val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
-        if (qty <= 0) return "الكمية يجب أن تكون أكبر من صفر"
-        if (qty > v.pumpedQty - v.deliveredQty) return "لا يمكن تسليم أكثر من الكمية المضخوخة المتبقية (${v.pumpedQty - v.deliveredQty})"
-        repo.mutate { s ->
+        val actor = state.value.actor()
+        val now = nowMillis()
+        val deliveryId = uid("D")
+        val (deliveryNo, _) = nextNo(currentWell?.code ?: "W", "DLV", state.value.counters)
+        val preview = DeliveryExecution.apply(state.value, actor, voucherId, qty, responsible, note, deliveryId, deliveryNo, now)
+        if (preview is DeliveryOutcome.Denied) return preview.reason
+        val ok = repo.transactGuarded(DeliveryExecution.deliveryKey(deliveryNo), actor, Res.DELIVERY, Cap.CREATE, v.wellId) { s ->
             val (no, counters) = nextNo(currentWell?.code ?: "W", "DLV", s.counters)
-            val d = Delivery(uid("D"), no, voucherId, v.wellId, qty, responsible.ifBlank { actorName }, nowMillis(), note)
-            val newDelivered = v.deliveredQty + qty
-            val canClose = newDelivered >= v.requestedQty && v.remaining == 0L && v.pumpingLocked
-            s.copy(
-                deliveries = s.deliveries + d, counters = counters,
-                vouchers = s.vouchers.map {
-                    if (it.id == voucherId) it.copy(
-                        deliveredQty = newDelivered,
-                        status = if (canClose) VoucherStatus.CLOSED else it.status,
-                        auditTrail = it.auditTrail + VoucherAudit(
-                            VoucherAction.EXECUTED, session?.userId ?: "-", actorName, role,
-                            nowMillis(), if (canClose) VoucherStatus.CLOSED else it.status, 0L,
-                            "تسليم دفعة $qty ${v.unit} · المتبقي للتسليم ${(v.pumpedQty - newDelivered).coerceAtLeast(0)}"
-                        )
-                    ) else it
-                },
-                audit = s.audit + audit("تسليم دفعة", "سند", voucherId, "$no · $qty ${v.unit}", v.wellId)
-            )
+            when (val step = DeliveryExecution.apply(s, actor, voucherId, qty, responsible, note, deliveryId, no, now)) {
+                is DeliveryOutcome.Success -> step.state.copy(counters = counters)
+                is DeliveryOutcome.Denied -> s
+            }
         }
-        return null
+        return if (ok) null else "تم تسجيل دفعة التسليم هذه مسبقاً أو تعذّر التنفيذ"
     }
 
     /* -------------------------- المالية: المصروفات -------------------------- */
@@ -1165,7 +1263,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.mutate { s -> s.copy(inventoryItems = s.inventoryItems + item,
             stockMovements = s.stockMovements + StockMovement(uid("SM"), wid, item.id, item.name, qty, "جرد افتتاحي", item.id, nowMillis()),
             audit = s.audit + audit("إضافة صنف مخزون", "مخزون", item.id, item.name, wid)) }
-        return null
+        return repo.lastStorageError.value?.let { "تعذر إضافة الصنف: اسم الصنف موجود مسبقاً في المخزن" }
     }
     fun adjustInventory(itemId: String, deltaText: String, note: String): String? {
         guard(Res.INVENTORY, Cap.EDIT)?.let { return it }
@@ -1570,12 +1668,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return if (ok) null else "رُفض الالتزام في المستودع أو نُفّذ مسبقاً"
     }
 
-    /** إثبات الاستلام الفعلي: المخزون لا يتغير إلا هنا وبإثبات موثق. */
-    fun receiveGoods(id: String, qtyText: String, proof: String): String? {
+    /** إثبات الاستلام الفعلي: المخزون لا يزيد إلا بالكمية المقبولة فعلياً، مع توثيق المرفوض والتالف والعجز. */
+    fun receiveGoods(
+        id: String,
+        qtyText: String,
+        proof: String,
+        rejectedQtyText: String = "0",
+        damagedQtyText: String = "0",
+        shortageNote: String = ""
+    ): String? {
         val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
         guard(Res.INVENTORY, Cap.RECEIVE, v.wellId)?.let { return it }
-        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
-        val outcome = VoucherExecution.receiveGoods(state.value, id, qty, proof, state.value.actor(), nowMillis())
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية مقبولة صحيحة"
+        val rejected = rejectedQtyText.trim().ifBlank { "0" }.toIntOrNull() ?: return "كمية مرفوضة غير صحيحة"
+        val damaged = damagedQtyText.trim().ifBlank { "0" }.toIntOrNull() ?: return "كمية تالفة غير صحيحة"
+        val outcome = VoucherExecution.receiveGoods(
+            state.value, id, qty, proof, state.value.actor(), nowMillis(), rejected, damaged, shortageNote
+        )
         if (outcome is ExecutionOutcome.Denied) return outcome.reason
         val next = (outcome as ExecutionOutcome.Success).state
         val ok = repo.transactGuarded(VoucherExecution.receiveKey(id), state.value.actor(),
@@ -2147,7 +2256,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                        val payments: Int, val purchaseDue: Long)
     fun summary(): Summary {
         val s = state.value
-        val vs = s.vouchers.filter { it.wellId == wellId }
+        val vs = s.vouchers.filter { it.wellId == wellId }.distinctBy { it.id }
+        val effectiveWaterOrAdmin = vs.filterNot { s.isConsolidatedIncrease(it) }
         val ps = s.payments.filter { it.wellId == wellId }
         val ex = s.expenses.filter { it.wellId == wellId }
         val pu = s.purchases.filter { it.wellId == wellId }
@@ -2156,14 +2266,234 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             pending = vs.count { it.status == VoucherStatus.PENDING },
             approved = vs.count { it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) },
             income = ps.filter { it.kind == PaymentKind.INITIAL || it.kind == PaymentKind.REMAINING || it.kind == PaymentKind.COLLECTION }.sumOf { it.amount },
-            dues = vs.sumOf { it.remaining },
+            dues = effectiveWaterOrAdmin.sumOf { it.remaining },
             expenses = ex.sumOf { it.paid } + pu.sumOf { it.paid },
-            pumped = vs.sumOf { it.pumpedQty },
-            delivered = vs.sumOf { it.deliveredQty },
+            pumped = effectiveWaterOrAdmin.sumOf { it.pumpedQty },
+            delivered = effectiveWaterOrAdmin.sumOf { it.deliveredQty },
             payments = ps.size,
             purchaseDue = pu.sumOf { it.remaining }
         )
     }
     fun boxBalance(): Long = boxBalanceOf(state.value, wellId)
 
+    /* ---------- بوابة المستفيد والأجهزة الموثوقة والتصنيف والملف الشخصي --------- */
+
+    fun calculateWaterOrderExact(
+        well: Well?,
+        qtyText: String,
+        durationMinutesText: String = "0",
+        litersText: String = "0"
+    ): Long {
+        if (well == null) return 0L
+        return calculateWaterOrderTotalExact(
+            well = well,
+            quantityUnits = parseDecimalSafe(qtyText),
+            durationMinutes = parseDecimalSafe(durationMinutesText),
+            liters = parseDecimalSafe(litersText)
+        )
+    }
+
+    fun submitBeneficiaryRegistration(
+        wellId: String,
+        name: String,
+        phone: String,
+        password: String,
+        address: String = "",
+        notes: String = ""
+    ): String? {
+        val outcome = BeneficiaryExecution.submitRegistration(
+            state.value, wellId, name, phone, password, address, notes, currentDeviceId, nowMillis()
+        )
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as BeneficiaryOutcome.Success).state }
+        return null
+    }
+
+    fun pendingBeneficiaryRegistrations() = state.value.beneficiaryRegistrations
+        .filter { it.wellId == wellId && it.status == RegistrationStatus.PENDING_APPROVAL }
+        .sortedByDescending { it.createdAt }
+
+    fun approveBeneficiaryRegistration(requestId: String): String? {
+        val wid = wellId ?: return "اختر البئر"
+        guard(Res.BENEFICIARY, Cap.APPROVE, wid)?.let { return it }
+        val outcome = BeneficiaryExecution.approveRegistration(state.value, requestId, state.value.actor(), nowMillis())
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        val ok = repo.transactGuarded("ben-reg-approve:$requestId", state.value.actor(), Res.BENEFICIARY, Cap.APPROVE, wid) {
+            (outcome as BeneficiaryOutcome.Success).state
+        }
+        return if (ok) null else "تعذر اعتماد طلب تسجيل المستفيد"
+    }
+
+    fun rejectBeneficiaryRegistration(requestId: String, reason: String): String? {
+        val wid = wellId ?: return "اختر البئر"
+        guard(Res.BENEFICIARY, Cap.REJECT, wid)?.let { return it }
+        val outcome = BeneficiaryExecution.rejectRegistration(state.value, requestId, state.value.actor(), reason, nowMillis())
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as BeneficiaryOutcome.Success).state }
+        return null
+    }
+
+    fun submitDeviceChangeRequest(reason: String, userIdOverride: String? = null): String? {
+        val targetUserId = userIdOverride ?: _blockedDeviceUserId.value ?: session?.userId ?: return "لا يوجد مستخدم محدد"
+        val outcome = BeneficiaryExecution.submitDeviceChangeRequest(
+            state.value, targetUserId, currentDeviceId, currentDeviceLabel, reason, nowMillis()
+        )
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as BeneficiaryOutcome.Success).state }
+        clearBlockedDevicePrompt()
+        return null
+    }
+
+    fun pendingDeviceChangeRequests(): List<DeviceChangeRequest> {
+        val st = state.value
+        val actorRole = role ?: return emptyList()
+        return st.deviceChangeRequests.filter { req ->
+            if (req.status != DeviceRequestStatus.PENDING) return@filter false
+            val targetIsBen = st.memberships.any {
+                it.userId == req.userId && (req.wellId.isBlank() || it.wellId == req.wellId) &&
+                    it.role == Role.BENEFICIARY && it.status == MembershipStatus.ACTIVE
+            }
+            when (actorRole) {
+                Role.TREASURER -> targetIsBen && req.wellId == wellId
+                Role.MANAGER -> !targetIsBen && (req.wellId == wellId || req.wellId.isBlank())
+                Role.DEVELOPER -> !targetIsBen
+                else -> false
+            }
+        }.sortedByDescending { it.createdAt }
+    }
+
+    fun trustedDevicesForUser(userId: String? = session?.userId) =
+        state.value.trustedDevices.filter { it.userId == userId }.sortedByDescending { it.boundAt }
+
+    fun deviceChangeRequestsForUser(userId: String? = session?.userId) =
+        state.value.deviceChangeRequests.filter { it.userId == userId }.sortedByDescending { it.createdAt }
+
+    fun reviewDeviceChangeRequest(requestId: String, approve: Boolean, note: String): String? {
+        val req = state.value.deviceChangeRequests.firstOrNull { it.id == requestId } ?: return "الطلب غير موجود"
+        val targetWell = req.wellId.ifBlank { null }
+        guard(Res.DEVICE_ACCESS, if (approve) Cap.APPROVE else Cap.REJECT, targetWell)?.let { return it }
+        val outcome = BeneficiaryExecution.reviewDeviceChangeRequest(
+            state.value, requestId, state.value.actor(), approve, note, nowMillis()
+        )
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        val next = (outcome as BeneficiaryOutcome.Success).state
+        return if (approve) {
+            val ok = repo.transactGuarded("device-approve:$requestId", state.value.actor(), Res.DEVICE_ACCESS, Cap.APPROVE, targetWell) { next }
+            if (ok) null else "تم اعتماد طلب تغيير الجهاز مسبقاً"
+        } else {
+            repo.mutate { next }
+            null
+        }
+    }
+
+    fun myBeneficiary(): Beneficiary? = beneficiaryForUser(state.value, session?.userId, wellId)
+
+    fun myWaterRequests(): List<WaterOrderRequest> = state.value.waterRequests
+        .filter { it.wellId == wellId && it.beneficiaryUserId == session?.userId }
+        .sortedByDescending { it.createdAt }
+
+    fun wellWaterRequests(): List<WaterOrderRequest> = state.value.waterRequests
+        .filter { it.wellId == wellId }
+        .sortedByDescending { it.createdAt }
+
+    fun pendingWaterRequests(): List<WaterOrderRequest> = wellWaterRequests()
+        .filter { it.status in setOf(WaterRequestStatus.SUBMITTED, WaterRequestStatus.UNDER_REVIEW, WaterRequestStatus.RETURNED_FOR_EDIT) }
+
+    fun submitBeneficiaryWaterRequest(
+        requestType: WaterRequestType,
+        linkedVoucherId: String?,
+        qtyDecimalInput: String,
+        durationMinutesText: String,
+        litersText: String,
+        paymentMethod: PaymentMethod,
+        notes: String,
+        saveAsDraft: Boolean = false
+    ): String? {
+        guard(Res.WATER_REQUEST, Cap.CREATE, wellId)?.let { return it }
+        val mins = durationMinutesText.trim().toLongOrNull() ?: 0L
+        val liters = litersText.trim().toLongOrNull() ?: 0L
+        val outcome = BeneficiaryExecution.createWaterOrderRequest(
+            state.value, state.value.actor(), requestType, linkedVoucherId,
+            qtyDecimalInput, mins, liters, paymentMethod, notes, nowMillis(), saveAsDraft
+        )
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as BeneficiaryOutcome.Success).state }
+        return null
+    }
+
+    fun editBeneficiaryWaterRequest(
+        requestId: String,
+        qtyDecimalInput: String,
+        durationMinutesText: String,
+        litersText: String,
+        paymentMethod: PaymentMethod,
+        notes: String,
+        submitNow: Boolean = true
+    ): String? {
+        guard(Res.WATER_REQUEST, Cap.EDIT, wellId)?.let { return it }
+        val mins = durationMinutesText.trim().toLongOrNull() ?: 0L
+        val liters = litersText.trim().toLongOrNull() ?: 0L
+        val outcome = BeneficiaryExecution.editWaterOrderRequest(
+            state.value, state.value.actor(), requestId, qtyDecimalInput, mins, liters,
+            paymentMethod, notes, submitNow, nowMillis()
+        )
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as BeneficiaryOutcome.Success).state }
+        return null
+    }
+
+    fun cancelBeneficiaryWaterRequest(requestId: String, reason: String = ""): String? {
+        guard(Res.WATER_REQUEST, Cap.ARCHIVE, wellId)?.let { return it }
+        val outcome = BeneficiaryExecution.cancelWaterOrderRequest(
+            state.value, state.value.actor(), requestId, reason, nowMillis()
+        )
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as BeneficiaryOutcome.Success).state }
+        return null
+    }
+
+    fun reviewBeneficiaryWaterRequest(requestId: String, action: WaterRequestStatus, reason: String): String? {
+        guard(Res.WATER_REQUEST, if (action == WaterRequestStatus.REJECTED) Cap.REJECT else Cap.EDIT, wellId)?.let { return it }
+        val outcome = BeneficiaryExecution.treasurerReturnOrRejectWaterRequest(
+            state.value, state.value.actor(), requestId, action, reason, nowMillis()
+        )
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        repo.mutate { (outcome as BeneficiaryOutcome.Success).state }
+        return null
+    }
+
+    fun approveBeneficiaryWaterRequest(requestId: String): String? {
+        val wid = wellId ?: return "اختر البئر"
+        guard(Res.WATER_REQUEST, Cap.APPROVE, wid)?.let { return it }
+        val outcome = BeneficiaryExecution.treasurerApproveWaterRequest(
+            state.value, state.value.actor(), requestId, nowMillis()
+        )
+        if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
+        val ok = repo.transactGuarded("water-req-approve:$requestId", state.value.actor(), Res.WATER_REQUEST, Cap.APPROVE, wid) {
+            (outcome as BeneficiaryOutcome.Success).state
+        }
+        return if (ok) {
+            _selectedVoucherId.value = (outcome as BeneficiaryOutcome.Success).entityId
+            null
+        } else "تعذر اعتماد الطلب أو تم اعتماده مسبقاً"
+    }
+
+    fun classifyVisibleVouchers(classification: VoucherClassification): List<Voucher> =
+        classifyVouchers(state.value, visibleVouchers(), classification)
+
+    fun voucherInventorySummary(): VoucherInventorySummary =
+        buildVoucherInventorySummary(state.value, visibleVouchers())
+
+    fun myProfileStatement(): UserProfileStatement =
+        BeneficiaryExecution.buildUserProfileStatement(state.value, session?.userId ?: "", role, wellId)
+
+    fun centralOperations(filter: OperationFilter = OperationFilter.ALL): List<CentralOperation> =
+        CentralOperations.operationsFor(state.value, role, session?.userId ?: "", wellId, filter)
+
+    fun centralOperationById(operationId: String): CentralOperation? =
+        centralOperations(OperationFilter.ALL).firstOrNull { it.operationId == operationId }
+
+    fun syncQueueItems(): List<SyncQueueItem> = state.value.syncQueue
+        .filter { role == Role.DEVELOPER || it.wellId == null || it.wellId == wellId }
+        .sortedByDescending { it.createdAt }
 }

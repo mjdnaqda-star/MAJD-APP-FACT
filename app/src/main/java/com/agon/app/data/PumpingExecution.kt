@@ -32,8 +32,8 @@ object PumpingExecution {
         val check = checkPumpingPermission(state, actor, voucher)
         if (check is PolicyResult.Denied) return PumpingOutcome.Denied(check.reason)
         val existing = state.pumpingSessions.filter { it.voucherId == voucher.id && it.wellId == voucher.wellId }
-        if (existing.any { it.status == "RUNNING" })
-            return PumpingOutcome.Denied("توجد عملية ضخ قيد التشغيل لهذا السند")
+        if (existing.any { it.status == "RUNNING" || it.status == "PAUSED" })
+            return PumpingOutcome.Denied("توجد عملية ضخ مفتوحة أو متوقفة مؤقتاً لهذا السند")
         if (voucher.pumpRemaining <= 0 || voucher.pumpingLocked)
             return PumpingOutcome.Denied("اكتملت كمية الضخ لهذا السند")
         val seq = existing.size + 1
@@ -45,15 +45,93 @@ object PumpingExecution {
                 it.copy(assignedOperatorId = actor.id, assignedOperatorName = actor.name)
             else it
         }
+        val sess = state.session
         val next = state.copy(
             vouchers = boundVouchers,
             pumpingSessions = state.pumpingSessions + session,
-            audit = state.audit + AuditEntry(pid(), actor.id, actor.name, "بدء عملية ضخ",
+            audit = state.audit + AuditEntry(
+                pid(), actor.id, actor.name, "بدء عملية ضخ",
                 voucher.type.label(), voucher.id, voucher.wellId, now,
                 "${voucher.number} · جلسة $seq · قراءة قبل ${tech.meterBefore.ifBlank { "-" }}",
-                actor.role?.name, "نجاح")
+                actor.role?.name, "نجاح",
+                previousStatus = "بانتظار التنفيذ", newStatus = "قيد الضخ",
+                deviceId = sess?.deviceId.orEmpty(), sessionId = sess?.sessionId.orEmpty()
+            )
         )
         return PumpingOutcome.Success(next, session.id, 0, voucher.pumpRemaining)
+    }
+
+    /** إيقاف مؤقت لجلسة ضخ جارية مع حفظ السبب دون إغلاق السند. */
+    fun pause(state: AppState, actor: Actor, sessionId: String, reason: String, now: Long): PumpingOutcome {
+        val session = state.pumpingSessions.firstOrNull { it.id == sessionId }
+            ?: return PumpingOutcome.Denied("جلسة الضخ غير موجودة")
+        if (session.status != "RUNNING") return PumpingOutcome.Denied("يمكن إيقاف جلسة قيد التشغيل فقط")
+        if (session.operatorId != actor.id) return PumpingOutcome.Denied("إيقاف الجلسة للمشغّل الذي بدأها فقط")
+        val v = state.vouchers.firstOrNull { it.id == session.voucherId && it.wellId == session.wellId }
+            ?: return PumpingOutcome.Denied("السند المرتبط غير موجود")
+        val check = requireCapability(state, actor, Res.PUMPING, Cap.EXECUTE, v.wellId)
+        if (check is PolicyResult.Denied) return PumpingOutcome.Denied(check.reason)
+        val cleanReason = reason.trim().ifBlank { "إيقاف مؤقت من المشغّل" }
+        val updatedSession = session.copy(
+            status = "PAUSED",
+            stopReason = cleanReason,
+            note = listOf(session.note, cleanReason).filter { it.isNotBlank() }.joinToString(" | ")
+        )
+        val sess = state.session
+        val next = state.copy(
+            pumpingSessions = state.pumpingSessions.map { if (it.id == sessionId) updatedSession else it },
+            vouchers = state.vouchers.map {
+                if (it.id == v.id) it.copy(
+                    auditTrail = it.auditTrail + VoucherAudit(
+                        VoucherAction.EXECUTED, actor.id, actor.name, actor.role, now, it.status, 0L,
+                        "إيقاف مؤقت لجلسة الضخ ${session.seq} · السبب: $cleanReason"
+                    )
+                ) else it
+            },
+            audit = state.audit + AuditEntry(
+                pid(), actor.id, actor.name, "إيقاف مؤقت للضخ",
+                v.type.label(), v.id, v.wellId, now,
+                "${v.number} · جلسة ${session.seq} · $cleanReason",
+                actor.role?.name, "نجاح",
+                previousStatus = "قيد الضخ", newStatus = "متوقف مؤقتاً",
+                deviceId = sess?.deviceId.orEmpty(), sessionId = sess?.sessionId.orEmpty()
+            )
+        )
+        return PumpingOutcome.Success(next, sessionId, 0, v.pumpRemaining)
+    }
+
+    /** استئناف جلسة ضخ متوقفة مؤقتاً. */
+    fun resume(state: AppState, actor: Actor, sessionId: String, now: Long): PumpingOutcome {
+        val session = state.pumpingSessions.firstOrNull { it.id == sessionId }
+            ?: return PumpingOutcome.Denied("جلسة الضخ غير موجودة")
+        if (session.status != "PAUSED") return PumpingOutcome.Denied("الجلسة ليست في حالة إيقاف مؤقت")
+        if (session.operatorId != actor.id) return PumpingOutcome.Denied("استئناف الجلسة للمشغّل الذي بدأها فقط")
+        val v = state.vouchers.firstOrNull { it.id == session.voucherId && it.wellId == session.wellId }
+            ?: return PumpingOutcome.Denied("السند المرتبط غير موجود")
+        val check = checkPumpingPermission(state, actor, v)
+        if (check is PolicyResult.Denied) return PumpingOutcome.Denied(check.reason)
+        val updatedSession = session.copy(status = "RUNNING")
+        val sess = state.session
+        val next = state.copy(
+            pumpingSessions = state.pumpingSessions.map { if (it.id == sessionId) updatedSession else it },
+            vouchers = state.vouchers.map {
+                if (it.id == v.id) it.copy(
+                    auditTrail = it.auditTrail + VoucherAudit(
+                        VoucherAction.EXECUTED, actor.id, actor.name, actor.role, now, it.status, 0L,
+                        "استئناف جلسة الضخ ${session.seq}"
+                    )
+                ) else it
+            },
+            audit = state.audit + AuditEntry(
+                pid(), actor.id, actor.name, "استئناف عملية الضخ",
+                v.type.label(), v.id, v.wellId, now,
+                "${v.number} · جلسة ${session.seq}",
+                actor.role?.name, "نجاح",
+                previousStatus = "متوقف مؤقتاً", newStatus = "قيد الضخ",
+                deviceId = sess?.deviceId.orEmpty(), sessionId = sess?.sessionId.orEmpty()
+            )
+        )
+        return PumpingOutcome.Success(next, sessionId, 0, v.pumpRemaining)
     }
 
     /**
@@ -64,7 +142,8 @@ object PumpingExecution {
                  tech: PumpingTechnical, now: Long): PumpingOutcome {
         val session = state.pumpingSessions.firstOrNull { it.id == sessionId }
             ?: return PumpingOutcome.Denied("جلسة الضخ غير موجودة")
-        if (session.status != "RUNNING") return PumpingOutcome.Denied("الجلسة منتهية بالفعل")
+        if (session.status != "RUNNING" && session.status != "PAUSED")
+            return PumpingOutcome.Denied("الجلسة منتهية بالفعل")
         if (session.operatorId != actor.id) return PumpingOutcome.Denied("إنهاء الجلسة للمشغّل الذي بدأها فقط")
         val v = state.vouchers.firstOrNull { it.id == session.voucherId && it.wellId == session.wellId }
             ?: return PumpingOutcome.Denied("السند المرتبط غير موجود")
@@ -74,6 +153,7 @@ object PumpingExecution {
         if (qty > v.pumpRemaining)
             return PumpingOutcome.Denied("الكمية المضخوخة أكبر من المتبقي (${v.pumpRemaining}) — يلزم تصحيح موثق")
 
+        val prevLabel = if (session.status == "PAUSED") "متوقف مؤقتاً" else "قيد الضخ"
         val newPumped = v.pumpedQty + qty
         val remaining = (v.requestedQty - newPumped).coerceAtLeast(0)
         val exhausted = remaining == 0
@@ -92,17 +172,21 @@ object PumpingExecution {
                 actor.role, now, v.status, 0L,
                 "ضخ ${if (exhausted) "كامل" else "جزئي"} · المنفذ $qty · المتبقي $remaining · ${tech.stopReason.ifBlank { "بدون توقف" }}")
         )
+        val sess = state.session
         val next = state.copy(
             pumpingSessions = state.pumpingSessions.map { if (it.id == sessionId) updatedSession else it },
             vouchers = state.vouchers.map { if (it.id == v.id) updatedVoucher else it },
             notifications = state.notifications + AppNotification(pid(), v.wellId,
-                listOf(Role.MANAGER.name, Role.ACCOUNTANT.name),
+                listOf(Role.MANAGER.name, Role.ACCOUNTANT.name, Role.BENEFICIARY.name),
                 if (exhausted) "اكتملت كمية الضخ" else "ضخ جزئي مسجّل",
                 "${v.number} · المنفذ $newPumped / ${v.requestedQty} · المتبقي $remaining", now, refId = v.id),
             audit = state.audit + AuditEntry(pid(), actor.id, actor.name, "تسجيل كمية مضخوخة",
                 v.type.label(), v.id, v.wellId, now,
                 "جلسة ${session.seq} · المنفذ $qty · الإجمالي $newPumped · المتبقي $remaining · ${v.energy.label()}",
-                actor.role?.name, "نجاح")
+                actor.role?.name, "نجاح",
+                previousStatus = prevLabel,
+                newStatus = if (exhausted) "مكتمل الضخ" else "ضخ جزئي",
+                deviceId = sess?.deviceId.orEmpty(), sessionId = sess?.sessionId.orEmpty())
         )
         return PumpingOutcome.Success(next, sessionId, qty, remaining)
     }

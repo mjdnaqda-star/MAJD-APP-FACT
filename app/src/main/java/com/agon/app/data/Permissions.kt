@@ -19,6 +19,8 @@ object Routes {
     const val ASSISTANT = "assistant"
     const val SETTINGS = "settings"
     const val MAINTENANCE = "maintenance"
+    const val MY_PROFILE = "myProfile"
+    const val OPERATIONS_HUB = "operationsHub"
     const val WELL_PICKER = "wellPicker"
     const val NO_MEMBERSHIP = "noMembership"
     const val DENIED = "denied"
@@ -37,7 +39,10 @@ enum class Perm {
     MANAGE_USERS_INVITES, CREATE_MANAGER_INVITE, VIEW_INVITES, CANCEL_INVITE,
     MANAGE_APP_PAGES, MANAGE_SYSTEM_SETTINGS, VIEW_SECURITY_AUDIT,
     VIEW_WATER_VOUCHERS, SHARE_WATER_VOUCHER, PRINT_WATER_VOUCHER,
-    VIEW_DELIVERIES, RECORD_DELIVERY
+    VIEW_DELIVERIES, RECORD_DELIVERY,
+    // صلاحيات المستفيد وبوابة الحساب الشخصي والأجهزة الموثوقة
+    VIEW_PROFILE, VIEW_OWN_STATEMENT, SUBMIT_WATER_REQUEST, CANCEL_WATER_REQUEST,
+    REVIEW_BENEFICIARY_REQUESTS, REQUEST_DEVICE_CHANGE, APPROVE_DEVICE_CHANGE
 }
 
 /** الصلاحيات الحصرية للمطوّر الأساسي — يُمنع منحها لأي مدير أو دور تشغيلي. */
@@ -99,56 +104,64 @@ fun Perm.label(): String = when (this) {
 
 val rolePermissions: Map<Role, Set<Perm>> = mapOf(
     Role.DEVELOPER to setOf(
-        Perm.VIEW_DASHBOARD, Perm.MANAGE_PLATFORM, Perm.MANAGE_WELLS, Perm.MANAGE_INVITES,
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.MANAGE_PLATFORM, Perm.MANAGE_WELLS, Perm.MANAGE_INVITES,
         Perm.MANAGE_USERS_INVITES, Perm.CREATE_MANAGER_INVITE, Perm.VIEW_INVITES, Perm.CANCEL_INVITE,
         Perm.MANAGE_APP_PAGES, Perm.MANAGE_SYSTEM_SETTINGS, Perm.VIEW_SECURITY_AUDIT,
         Perm.MANAGE_EMPLOYEES, Perm.VIEW_REPORTS, Perm.VIEW_AUDIT, Perm.MANAGE_SETTINGS,
-        Perm.RESET_APP, Perm.VIEW_NOTIFICATIONS
+        Perm.RESET_APP, Perm.VIEW_NOTIFICATIONS, Perm.APPROVE_DEVICE_CHANGE
     ),
     Role.MANAGER to setOf(
-        Perm.VIEW_DASHBOARD, Perm.MANAGE_WELLS, Perm.MANAGE_INVITES, Perm.VIEW_INVITES,
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.MANAGE_WELLS, Perm.MANAGE_INVITES, Perm.VIEW_INVITES,
         Perm.CANCEL_INVITE, Perm.MANAGE_EMPLOYEES,
         Perm.MANAGE_BENEFICIARIES, Perm.VIEW_BENEFICIARIES, Perm.VIEW_VOUCHERS,
         Perm.VIEW_WATER_VOUCHERS, Perm.SHARE_WATER_VOUCHER, Perm.PRINT_WATER_VOUCHER,
         Perm.VIEW_DELIVERIES, Perm.MANAGE_FINANCE, Perm.APPROVE_MANAGER,
         Perm.MANAGE_INVENTORY, Perm.VIEW_REPORTS, Perm.VIEW_AUDIT,
         Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS, Perm.ASSISTANT, Perm.MAINTENANCE,
-        Perm.ASSIGN_OPERATOR, Perm.CREATE_FINANCIAL_VOUCHER, Perm.APPROVE_FINANCIAL_VOUCHER
+        Perm.ASSIGN_OPERATOR, Perm.CREATE_FINANCIAL_VOUCHER, Perm.APPROVE_FINANCIAL_VOUCHER,
+        Perm.APPROVE_DEVICE_CHANGE
     ),
     Role.ACCOUNTANT to setOf(
-        Perm.VIEW_DASHBOARD, Perm.VIEW_BENEFICIARIES, Perm.VIEW_VOUCHERS,
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_BENEFICIARIES, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS,
         Perm.MANAGE_FINANCE, Perm.APPROVE_ACCOUNTANT,
         Perm.VIEW_REPORTS, Perm.VIEW_AUDIT, Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS, Perm.ASSISTANT,
         Perm.CREATE_FINANCIAL_VOUCHER, Perm.APPROVE_FINANCIAL_VOUCHER
     ),
     Role.TREASURER to setOf(
-        Perm.VIEW_DASHBOARD, Perm.VIEW_BENEFICIARIES, Perm.VIEW_VOUCHERS,
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_BENEFICIARIES, Perm.VIEW_VOUCHERS,
         Perm.CREATE_VOUCHER, Perm.APPROVE_VOUCHER,
         Perm.CREATE_WATER_VOUCHER, Perm.VIEW_WATER_VOUCHERS, Perm.APPROVE_WATER_VOUCHER,
         Perm.SHARE_WATER_VOUCHER, Perm.PRINT_WATER_VOUCHER,
         Perm.RECORD_PAYMENT, Perm.PAY_REMAINING, Perm.COLLECT,
         Perm.VIEW_DELIVERIES, Perm.MANAGE_FINANCE, Perm.DISBURSE,
-        Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS
+        Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS,
+        Perm.REVIEW_BENEFICIARY_REQUESTS, Perm.APPROVE_DEVICE_CHANGE
     ),
     Role.OPERATOR to setOf(
-        Perm.VIEW_DASHBOARD, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS, Perm.PUMP,
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS, Perm.PUMP,
         Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS, Perm.MAINTENANCE
     ),
     Role.DISTRIBUTOR to setOf(
-        Perm.VIEW_DASHBOARD, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS,
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS,
         Perm.SHARE_WATER_VOUCHER, Perm.PRINT_WATER_VOUCHER,
         Perm.VIEW_DELIVERIES, Perm.RECORD_DELIVERY, Perm.DELIVER,
         Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS
     ),
     Role.AUDITOR to setOf(
-        Perm.VIEW_DASHBOARD, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS,
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS,
         Perm.VIEW_BENEFICIARIES, Perm.VIEW_DELIVERIES,
         Perm.VIEW_REPORTS, Perm.VIEW_AUDIT, Perm.VIEW_SECURITY_AUDIT,
         Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS
     ),
     Role.STOREKEEPER to setOf(
-        Perm.VIEW_DASHBOARD, Perm.VIEW_VOUCHERS, Perm.RECEIVE_GOODS,
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_VOUCHERS, Perm.RECEIVE_GOODS,
         Perm.MANAGE_INVENTORY, Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS
+    ),
+    Role.BENEFICIARY to setOf(
+        Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_OWN_STATEMENT,
+        Perm.SUBMIT_WATER_REQUEST, Perm.CANCEL_WATER_REQUEST,
+        Perm.VIEW_WATER_VOUCHERS, Perm.SHARE_WATER_VOUCHER, Perm.PRINT_WATER_VOUCHER,
+        Perm.REQUEST_DEVICE_CHANGE, Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS
     )
 )
 
@@ -174,6 +187,8 @@ val allScreens = listOf(
     ScreenDef(Routes.NOTIFICATIONS, "الإشعارات", "عام", Perm.VIEW_NOTIFICATIONS, wellScoped = false),
     ScreenDef(Routes.AUDIT, "سجل التدقيق", "المنصة", Perm.VIEW_AUDIT, wellScoped = false),
     ScreenDef(Routes.ASSISTANT, "المساعد", "عام", Perm.ASSISTANT, wellScoped = false),
+    ScreenDef(Routes.MY_PROFILE, "ملفي وحساباتي", "عام", Perm.VIEW_PROFILE, wellScoped = false),
+    ScreenDef(Routes.OPERATIONS_HUB, "متابعة العمليات", "التشغيل", Perm.VIEW_DASHBOARD),
     ScreenDef(Routes.SETTINGS, "الإعدادات العامة", "عام", Perm.MANAGE_SETTINGS, wellScoped = false)
 )
 
@@ -182,43 +197,47 @@ fun screenDef(route: String) = allScreens.firstOrNull { it.route == route }
 val roleRoutes: Map<Role, Set<String>> = mapOf(
     Role.DEVELOPER to setOf(
         Routes.DASHBOARD, Routes.DEVELOPER, Routes.INVITES, Routes.WELLS,
-        Routes.EMPLOYEES, Routes.AUDIT, Routes.NOTIFICATIONS, Routes.SETTINGS
+        Routes.EMPLOYEES, Routes.AUDIT, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.MANAGER to setOf(
         Routes.DASHBOARD, Routes.BENEFICIARIES, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.EMPLOYEES, Routes.INVITES, Routes.PUMPING, Routes.DELIVERY,
+        Routes.OPERATIONS_HUB, Routes.EMPLOYEES, Routes.INVITES, Routes.PUMPING, Routes.DELIVERY,
         Routes.FINANCE, Routes.WELLS, Routes.MAINTENANCE, Routes.AUDIT,
-        Routes.NOTIFICATIONS, Routes.ASSISTANT, Routes.SETTINGS
+        Routes.NOTIFICATIONS, Routes.ASSISTANT, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.ACCOUNTANT to setOf(
-        Routes.DASHBOARD, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.AUDIT, Routes.NOTIFICATIONS, Routes.ASSISTANT, Routes.SETTINGS
+        Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
+        Routes.AUDIT, Routes.NOTIFICATIONS, Routes.ASSISTANT, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.TREASURER to setOf(
-        Routes.DASHBOARD, Routes.BENEFICIARIES, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.DELIVERY, Routes.NOTIFICATIONS, Routes.SETTINGS
+        Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.BENEFICIARIES, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
+        Routes.DELIVERY, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.OPERATOR to setOf(
-        Routes.DASHBOARD, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.PUMPING, Routes.MAINTENANCE, Routes.NOTIFICATIONS, Routes.SETTINGS
+        Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
+        Routes.PUMPING, Routes.MAINTENANCE, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.DISTRIBUTOR to setOf(
-        Routes.DASHBOARD, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.DELIVERY, Routes.NOTIFICATIONS, Routes.SETTINGS
+        Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
+        Routes.DELIVERY, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.AUDITOR to setOf(
-        Routes.DASHBOARD, Routes.BENEFICIARIES, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.DELIVERY, Routes.FINANCE, Routes.AUDIT, Routes.NOTIFICATIONS, Routes.SETTINGS
+        Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.BENEFICIARIES, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
+        Routes.DELIVERY, Routes.FINANCE, Routes.AUDIT, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.STOREKEEPER to setOf(
-        Routes.DASHBOARD, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.NOTIFICATIONS, Routes.SETTINGS
+        Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
+        Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+    ),
+    Role.BENEFICIARY to setOf(
+        Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
+        Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     )
 )
 
 /** شاشات المنصة الأساسية التي لا يمكن قفلها على المطوّر الأساسي. */
 val developerProtectedRoutes: Set<String> = setOf(
-    Routes.DEVELOPER, Routes.INVITES, Routes.WELLS, Routes.SETTINGS, Routes.AUDIT, Routes.DASHBOARD
+    Routes.DEVELOPER, Routes.INVITES, Routes.WELLS, Routes.SETTINGS, Routes.AUDIT, Routes.DASHBOARD, Routes.MY_PROFILE
 )
 
 /** التحقق من تفعيل الصفحة على مستوى النظام وعلى مستوى الدور المحدد. */
@@ -257,6 +276,8 @@ fun canOpen(state: AppState, route: String): Boolean {
     val viewResources = CentralPermissions.screenViewResources(route)
     if (viewResources.isNotEmpty() && viewResources.none { allowed(session.role, it, Cap.VIEW) }) return false
     if (session.role != Role.DEVELOPER) {
+        val user = state.users.firstOrNull { it.id == session.userId && it.active } ?: return false
+        if (user.sessionGeneration != session.sessionGeneration) return false
         val membership = state.memberships.firstOrNull {
             it.userId == session.userId && it.wellId == session.activeWellId &&
                 it.status == MembershipStatus.ACTIVE

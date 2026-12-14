@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -24,11 +25,16 @@ fun landingRoute(vm: AppViewModel): String =
 
 @Composable
 fun LoginScreen(vm: AppViewModel, onLoggedIn: () -> Unit) {
+    val s by vm.state.collectAsState()
+    val blockedUserId by vm.blockedDeviceUserId.collectAsState()
+    val blockedReason by vm.blockedDeviceReason.collectAsState()
     var loginId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var showInvite by remember { mutableStateOf(false) }
     var showRecover by remember { mutableStateOf(false) }
+    var showBenRegister by remember { mutableStateOf(false) }
+    var showDeviceChange by remember { mutableStateOf(false) }
 
     FormScreen("") {
         Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -47,19 +53,149 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: () -> Unit) {
             PrimaryButton("دخول إلى المنظومة", {
                 val e = vm.login(loginId, password)
                 if (e != null) error = e else { error = null; onLoggedIn() }
-            }, icon = Icons.Default.ArrowForward)
+            }, modifier = Modifier.testTag("btn_login_submit"), icon = Icons.Default.ArrowForward)
+        }
+        if (blockedUserId != null) {
+            AppCard(modifier = Modifier.testTag("card_blocked_device")) {
+                SectionTitle("الحساب مقيد بجهاز موثوق آخر", Icons.Default.Security)
+                Text(
+                    blockedReason ?: "هذا الحساب مرتبط بجهاز موثوق آخر ولا يمكن فتحه من هذا الجهاز قبل الموافقة على طلب تغيير الجهاز.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                InfoRow("معرّف الجهاز الحالي", "${vm.currentDeviceId.take(12)}…")
+                PrimaryButton(
+                    "تقديم طلب تغيير جهاز",
+                    { showDeviceChange = true },
+                    modifier = Modifier.testTag("btn_open_device_change"),
+                    icon = Icons.Default.PhoneAndroid
+                )
+            }
         }
         AppCard {
             SectionTitle("حساب جديد أو استعادة وصول", Icons.Default.AdminPanelSettings)
+            SecondaryButton(
+                "تسجيل مستفيد جديد (يرتبط ببئر واحد)",
+                { showBenRegister = true },
+                modifier = Modifier.testTag("btn_register_beneficiary"),
+                icon = Icons.Default.PersonAdd
+            )
             SecondaryButton("لدي رمز دعوة — قبول الدعوة", { showInvite = true }, icon = Icons.Default.QrCode)
             SecondaryButton("استعادة الوصول برمز دعوة سابق", { showRecover = true }, icon = Icons.Default.Refresh)
-            Text("الدعوات تُدار من حسابي المطوّر والمدير فقط، ويتم التحقق من الرمز والهاتف وصلاحيته قبل إنشاء أي حساب.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "تسجيل المستفيدين الجدد يمر باعتماد أمين الصندوق، ودعوات الموظفين والمديرين تُدار من المطوّر والمدير فقط.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 
     if (showInvite) InviteDialog(vm, onDismiss = { showInvite = false })
     if (showRecover) RecoverDialog(vm, onDismiss = { showRecover = false })
+    if (showBenRegister) BeneficiaryRegisterDialog(vm, s.wells, onDismiss = { showBenRegister = false })
+    if (showDeviceChange && blockedUserId != null) {
+        DeviceChangeRequestDialog(vm, blockedUserId!!, onDismiss = { showDeviceChange = false })
+    }
+}
+
+@Composable
+private fun BeneficiaryRegisterDialog(
+    vm: AppViewModel,
+    wells: List<com.agon.app.data.Well>,
+    onDismiss: () -> Unit
+) {
+    var selectedWellId by remember(wells) { mutableStateOf(wells.firstOrNull()?.id ?: "") }
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var done by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (done) "تم إرسال طلب التسجيل" else "تسجيل مستفيد جديد") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (done) {
+                    Text(
+                        "تم إرسال طلب تسجيلك إلى أمين الصندوق المختص بالبئر. لا يُفعّل الدخول قبل اعتماد الطلب.",
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else if (wells.isEmpty()) {
+                    Text(
+                        "لا توجد آبار مفعّلة في المنظومة بعد. لا يمكن التسجيل دون اختيار بئر صالح.",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    Text(
+                        "اختر البئر الذي ستتعامل معه فقط. لا يمكن ربط رقم الهاتف الواحد بأكثر من بئر.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    DropdownPicker(
+                        "اختر البئر",
+                        wells.map { it.id to "${it.name} (${it.code})" },
+                        selectedWellId,
+                        { selectedWellId = it }
+                    )
+                    AppTextField(name, { name = it }, "الاسم الكامل", icon = Icons.Default.Person)
+                    AppTextField(phone, { phone = it }, "رقم الهاتف (للدخول والمتابعة)", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
+                    AppTextField(password, { password = it }, "كلمة المرور (6 أحرف فأكثر)", icon = Icons.Default.Lock, password = true)
+                    AppTextField(address, { address = it }, "العنوان (اختياري)", icon = Icons.Default.Place)
+                    AppTextField(notes, { notes = it }, "ملاحظات (اختياري)")
+                    if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    PrimaryButton("إرسال طلب التسجيل", {
+                        val e = vm.submitBeneficiaryRegistration(selectedWellId, name, phone, password, address, notes)
+                        if (e != null) error = e else { error = null; done = true }
+                    }, modifier = Modifier.testTag("btn_submit_beneficiary_reg"), icon = Icons.Default.Check)
+                }
+            }
+        },
+        confirmButton = { if (done) Button(onClick = onDismiss) { Text("حسنًا") } },
+        dismissButton = { if (!done) TextButton(onClick = onDismiss) { Text("إغلاق") } }
+    )
+}
+
+@Composable
+private fun DeviceChangeRequestDialog(vm: AppViewModel, targetUserId: String, onDismiss: () -> Unit) {
+    var reason by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var done by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (done) "تم إرسال الطلب" else "طلب تغيير الجهاز الموثوق") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (done) {
+                    Text(
+                        "تم إرسال طلب تغيير الجهاز إلى الإدارة وأمين الصندوق للمراجعة والاعتماد. ستبقى جميع بياناتك وأرصدتك محفوظة.",
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Text(
+                        "سيتم ربط هذا الجهاز مؤقتاً بالطلب حتى يعتمده المدير أو أمين الصندوق أو المطوّر، وعندها يتوقف الجهاز القديم تلقائياً.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    InfoRow("الجهاز الحالي", "${vm.currentDeviceLabel} (${vm.currentDeviceId.take(10)}…)")
+                    AppTextField(reason, { reason = it }, "سبب تغيير الجهاز", maxLines = 3, singleLine = false)
+                    if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            if (done) {
+                Button(onClick = onDismiss) { Text("حسنًا") }
+            } else {
+                Button(onClick = {
+                    val e = vm.submitDeviceChangeRequest(reason, targetUserId)
+                    if (e != null) error = e else { error = null; done = true }
+                }) { Text("إرسال الطلب") }
+            }
+        },
+        dismissButton = { if (!done) TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
 }
 
 @Composable

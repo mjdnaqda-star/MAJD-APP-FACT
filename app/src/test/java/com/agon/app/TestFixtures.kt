@@ -21,7 +21,8 @@ fun seededTestState(): AppState {
         User("U-OPR", "موظف التشغيل", "0500000004", "0500000004", STAFF_PASSWORD_HASH, createdAt = 1L),
         User("U-DST", "الموزع", "0500000007", "0500000007", STAFF_PASSWORD_HASH, createdAt = 1L),
         User("U-AUD", "المدقق", "0500000005", "0500000005", STAFF_PASSWORD_HASH, createdAt = 1L),
-        User("U-STR", "أمين المخزن", "0500000006", "0500000006", STAFF_PASSWORD_HASH, createdAt = 1L)
+        User("U-STR", "أمين المخزن", "0500000006", "0500000006", STAFF_PASSWORD_HASH, createdAt = 1L),
+        User("U-BEN", "مستفيد الاختبار", "0500000008", "0500000008", STAFF_PASSWORD_HASH, createdAt = 1L)
     )
     val memberships = listOf(
         Membership("M-MGR", "U-MGR", ORG_ID, WELL_ID, Role.MANAGER, createdAt = 1L),
@@ -30,13 +31,18 @@ fun seededTestState(): AppState {
         Membership("M-OPR", "U-OPR", ORG_ID, WELL_ID, Role.OPERATOR, createdAt = 1L),
         Membership("M-DST", "U-DST", ORG_ID, WELL_ID, Role.DISTRIBUTOR, createdAt = 1L),
         Membership("M-AUD", "U-AUD", ORG_ID, WELL_ID, Role.AUDITOR, createdAt = 1L),
-        Membership("M-STR", "U-STR", ORG_ID, WELL_ID, Role.STOREKEEPER, createdAt = 1L)
+        Membership("M-STR", "U-STR", ORG_ID, WELL_ID, Role.STOREKEEPER, createdAt = 1L),
+        Membership("M-BEN", "U-BEN", ORG_ID, WELL_ID, Role.BENEFICIARY, createdAt = 1L)
+    )
+    val beneficiaries = listOf(
+        Beneficiary("B-BEN", WELL_ID, "مستفيد الاختبار", "0500000008", createdAt = 1L, userId = "U-BEN")
     )
     return initialState().copy(
         organizations = listOf(org),
         wells = listOf(well),
         users = users,
-        memberships = memberships
+        memberships = memberships,
+        beneficiaries = beneficiaries
     )
 }
 
@@ -49,4 +55,5 @@ fun testUserIdFor(role: Role): String = when (role) {
     Role.DISTRIBUTOR -> "U-DST"
     Role.AUDITOR -> "U-AUD"
     Role.STOREKEEPER -> "U-STR"
+    Role.BENEFICIARY -> "U-BEN"
 }

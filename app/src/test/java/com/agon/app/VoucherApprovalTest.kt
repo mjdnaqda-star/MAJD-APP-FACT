@@ -103,8 +103,9 @@ class VoucherApprovalTest {
             doc("E", VoucherType.WATER, TRS, Role.TREASURER, assigned = "U-OPR2", status = VoucherStatus.APPROVED)
         )
         assertEquals(listOf("A", "B"), vouchersVisibleTo(s, Role.OPERATOR, OPR, WID).map { it.id })
-        assertTrue(vouchersVisibleTo(s, Role.ACCOUNTANT, ACC, WID)
-            .all { it.type.category() == VoucherCategory.FINANCIAL_ADMIN })
+        val accVisible = vouchersVisibleTo(s, Role.ACCOUNTANT, ACC, WID)
+        assertEquals(listOf("A", "B", "D", "E"), accVisible.map { it.id })
+        assertTrue(accVisible.none { it.type.category() == VoucherCategory.WATER_SALE && it.status == VoucherStatus.PENDING })
     }
 
     @Test fun managerCreatedFinancialVoucherRequiresAccountantOnly() {

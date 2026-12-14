@@ -86,7 +86,9 @@ private fun PaymentsTab(vm: AppViewModel) {
     var amount by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
-    val vouchers = vm.visibleVouchers().filter { it.remaining > 0 && it.status != VoucherStatus.CANCELLED }
+    val vouchers = vm.visibleVouchers().filter {
+        it.remaining > 0 && it.status != VoucherStatus.CANCELLED && !vm.isConsolidatedIncrease(it)
+    }
     val purchases = vm.purchases().filter { it.remaining > 0 && (it.status == DocStatus.APPROVED || it.status == DocStatus.EXECUTED) }
     val expenses = vm.expenses().filter { it.remaining > 0 && (it.status == DocStatus.APPROVED || it.status == DocStatus.EXECUTED) }
     if (vm.allowed(Res.FUND, Cap.EXECUTE)) AppCard {
@@ -174,7 +176,8 @@ private fun PaymentsTab(vm: AppViewModel) {
         SectionTitle("القبض والإيداعات — المحصّل", Icons.Default.Paid)
         val receiptTargets = vm.visibleVouchers().filter {
             it.type.category() == VoucherCategory.WATER_SALE && it.remaining > 0 &&
-                it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+                it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+                !vm.isConsolidatedIncrease(it)
         }
         val rcpOptions: List<Pair<String?, String>> = listOf(null to "قبض عام (بدون سند)") +
             receiptTargets.map { it.id to "${it.number} · ${it.beneficiaryName} · متبقي ${formatMoney(it.remaining)}" }
@@ -230,6 +233,9 @@ private fun CrossVoucherCard(vm: AppViewModel, v: Voucher) {
     var showReceive by remember { mutableStateOf(false) }
     var receiveQty by remember { mutableStateOf("") }
     var receiveProof by remember { mutableStateOf("") }
+    var rejectedQtyText by remember { mutableStateOf("0") }
+    var damagedQtyText by remember { mutableStateOf("0") }
+    var shortageNote by remember { mutableStateOf("") }
     var showReject by remember { mutableStateOf(false) }
     var rejectText by remember { mutableStateOf("") }
     var showTrail by remember { mutableStateOf(false) }
@@ -252,7 +258,13 @@ private fun CrossVoucherCard(vm: AppViewModel, v: Voucher) {
         if (v.rejectReason.isNotBlank()) InfoRow("سبب الرفض", v.rejectReason)
         if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.VIEW)) SecondaryButton("عرض سجل التعديلات", { showTrail = true }, icon = Icons.Default.History)
         if (v.type == VoucherType.PURCHASE) {
-            InfoRow("الكمية المستلمة فعلياً", "${v.receivedQty} ${v.itemUnit}")
+            InfoRow("الكمية المستلمة / المقبولة فعلياً", "${v.receivedQty} ${v.itemUnit}")
+            if (v.rejectedQty > 0 || v.damagedQty > 0) {
+                InfoRow("المرفوض / التالف", "${v.rejectedQty} / ${v.damagedQty} ${v.itemUnit}")
+            }
+            if (v.shortageNote.isNotBlank()) {
+                InfoRow("ملاحظة العجز / التلف", v.shortageNote)
+            }
             InfoRow("المورد / الفاتورة", "${v.supplierName} · ${v.invoiceNumber.ifBlank { "-" }}")
         }
         if (vm.canApproveVoucher(v) && vm.allowed(Res.FINANCIAL_VOUCHER, Cap.APPROVE)) PrimaryButton(vm.approvalLabel(v),
@@ -291,12 +303,22 @@ private fun CrossVoucherCard(vm: AppViewModel, v: Voucher) {
     if (showReceive) AlertDialog(onDismissRequest = { showReceive = false },
         title = { Text("إثبات استلام البضاعة") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("الكمية المطلوبة: ${v.itemQty} ${v.itemUnit} — لا يُضاف المخزون إلا بعد هذا الإثبات.")
-                AppTextField(receiveQty, { receiveQty = it }, "الكمية المستلمة فعلياً", keyboardType = KeyboardType.Number)
+                Text("الكمية المطلوبة: ${v.itemQty} ${v.itemUnit} — يُضاف إلى المخزون الكمية المقبولة فعلياً فقط.")
+                AppTextField(receiveQty, { receiveQty = it }, "الكمية المقبولة المستلمة فعلياً", keyboardType = KeyboardType.Number)
+                AppTextField(rejectedQtyText, { rejectedQtyText = it }, "الكمية المرفوضة (اختياري)", keyboardType = KeyboardType.Number)
+                AppTextField(damagedQtyText, { damagedQtyText = it }, "الكمية التالفة (اختياري)", keyboardType = KeyboardType.Number)
+                AppTextField(shortageNote, { shortageNote = it }, "ملاحظة العجز أو التلف (اختياري)")
                 AppTextField(receiveProof, { receiveProof = it }, "رقم/مرفق إثبات الاستلام")
             }
         }, confirmButton = {
-            Button(onClick = { vm.showToast(vm.receiveGoods(v.id, receiveQty, receiveProof) ?: "تم الاستلام وتحديث المخزون"); showReceive = false }) { Text("تأكيد الاستلام") }
+            Button(onClick = {
+                val err = vm.receiveGoods(v.id, receiveQty, receiveProof, rejectedQtyText, damagedQtyText, shortageNote)
+                vm.showToast(err ?: "تم الاستلام وتحديث المخزون بالكمية المقبولة فقط")
+                if (err == null) {
+                    rejectedQtyText = "0"; damagedQtyText = "0"; shortageNote = ""
+                    showReceive = false
+                }
+            }) { Text("تأكيد الاستلام") }
         }, dismissButton = { TextButton(onClick = { showReceive = false }) { Text("إلغاء") } })
 }
 
@@ -686,6 +708,7 @@ private fun CollectionTab(vm: AppViewModel) {
 
 @Composable
 private fun AccountingTab(vm: AppViewModel) {
+    val s by vm.state.collectAsState()
     var entryKind by remember { mutableStateOf("إيراد") }
     var entryAmount by remember { mutableStateOf("") }
     var account by remember { mutableStateOf("") }
@@ -782,6 +805,32 @@ private fun AccountingTab(vm: AppViewModel) {
     }
     if (vm.buttonAllowed("اعتماد أو رفض طلب المدير")) fromManager.take(5).forEach { CrossVoucherCard(vm, it) }
 
+    val waterAccountingDocs = vm.waterVouchers().sortedByDescending { it.createdAt }
+    val waterCurrency = vm.currentWell?.currency ?: Currency.YER
+    val totalWaterReceivable = waterAccountingDocs.filterNot { vm.isConsolidatedIncrease(it) }.sumOf { it.remaining }
+    AppCard {
+        SectionTitle("سندات المياه والزيادات المعتمدة (متابعة الحسابات — بلا قبض تلقائي)", Icons.Default.WaterDrop)
+        InfoRow("عدد السندات المعتمدة", waterAccountingDocs.size.toString())
+        InfoRow("إجمالي المتبقي غير المحصّل", moneyWithCurrency(totalWaterReceivable, waterCurrency))
+        if (waterAccountingDocs.isEmpty()) {
+            Text("لا توجد سندات مياه أو زيادات معتمدة في هذا البئر حالياً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            waterAccountingDocs.take(8).forEach { wv ->
+                val net = (wv.amount - wv.discount).coerceAtLeast(0L)
+                AppCard {
+                    InfoRow(wv.number, "${wv.type.label()} · ${wv.beneficiaryName}")
+                    InfoRow("الكمية / الصافي", "${wv.requestedQty} ${wv.unit} · ${moneyWithCurrency(net, wv.currency)}")
+                    if (vm.isConsolidatedIncrease(wv)) {
+                        val baseNo = s.vouchers.firstOrNull { it.id == wv.linkedVoucherId }?.number ?: wv.linkedVoucherId ?: "-"
+                        InfoRow("مرتبط ومُرحّل للأصل", baseNo)
+                    } else {
+                        InfoRow("المحصّل فعلياً / المتبقي", "${moneyWithCurrency(wv.paidAmount, wv.currency)} / ${moneyWithCurrency(wv.remaining, wv.currency)}")
+                    }
+                }
+            }
+        }
+    }
+
     if (vm.buttonAllowed("مراجعة سند")) AppCard {
         SectionTitle("مراجعة السندات", Icons.Default.FactCheck)
         vm.financialVouchers().take(5).forEach { v ->
@@ -837,9 +886,13 @@ private fun ReportsTab(vm: AppViewModel) {
     var msg by remember { mutableStateOf<String?>(null) }
     val canViewFund = vm.allowed(Res.FUND, Cap.VIEW)
     if (canViewFund) {
+        val approvedWaterDocs = vm.waterVouchers()
+        val waterUncollected = approvedWaterDocs.filterNot { vm.isConsolidatedIncrease(it) }.sumOf { it.remaining }
         AppCard {
             SectionTitle("ملخص محسوب من السجلات الفعلية", Icons.Default.Summarize)
             InfoRow("السندات / المعلقة / المعتمدة", "${sum.vouchers} / ${sum.pending} / ${sum.approved}")
+            InfoRow("سندات المياه والزيادات المعتمدة", approvedWaterDocs.size.toString())
+            InfoRow("مستحقات مياه غير محصّلة", moneyWithCurrency(waterUncollected, currency))
             InfoRow("إجمالي التحصيل", moneyWithCurrency(sum.income, currency))
             InfoRow("المصروفات والمشتريات المدفوعة", moneyWithCurrency(sum.expenses, currency))
             InfoRow("رصيد الصندوق", moneyWithCurrency(vm.boxBalance(), currency))

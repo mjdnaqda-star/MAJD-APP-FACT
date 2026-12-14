@@ -1,23 +1,24 @@
 package com.agon.app.data
 
 import android.content.Context
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
-import kotlinx.coroutines.CoroutineScope
+import com.agon.app.data.local.AppPreferences
+import com.agon.app.data.local.DataStoreToRoomMigration
+import com.agon.app.data.local.FinanceRoomRepository
+import com.agon.app.data.local.MigrationOutcome
+import com.agon.app.data.local.OperationsRoomRepository
+import com.agon.app.data.local.PreferencesRepository
+import com.agon.app.data.local.RoomStateStore
+import com.agon.app.data.local.SyncQueueRoomRepository
+import com.agon.app.data.local.VoucherRoomRepository
+import com.agon.app.data.local.WaterDatabase
+import com.agon.app.data.local.WellRoomRepository
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-
-private val Context.waterDataStore: DataStore<Preferences> by preferencesDataStore(name = "water_system_v1")
 
 /** قيد على مستوى قاعدة البيانات: عدم حذف السجلات المالية المنفذة حذفاً نهائياً (قابل للاختبار). */
 fun financialRecordsPreserved(before: AppState, after: AppState): Boolean {
@@ -28,69 +29,134 @@ fun financialRecordsPreserved(before: AppState, after: AppState): Boolean {
     return true
 }
 
-class AppRepository(private val context: Context) {
-    private val stateKey = stringPreferencesKey("app_state")
+/**
+ * المستودع الرئيسي للتطبيق:
+ * - Room / SQLite هي قاعدة البيانات الأساسية لجميع السجلات المالية والتشغيلية وصف المزامنة.
+ * - DataStore مخصص حصراً للإعدادات والتفضيلات وحالة الجلسة وعلامة الترحيل.
+ * - كل التعديلات والمعاملات تُنفّذ ذرياً عبر Room withTransaction مع التراجع التلقائي عند الفشل أو خرق القيود.
+ */
+class AppRepository(
+    private val context: Context,
+    val database: WaterDatabase = WaterDatabase.getInstance(context)
+) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = Mutex()
+
+    val preferencesRepository = PreferencesRepository(context)
+    val roomStateStore = RoomStateStore(database)
+    val migrationManager = DataStoreToRoomMigration(database, preferencesRepository, roomStateStore)
+
+    val wellRepository = WellRoomRepository(database)
+    val voucherRepository = VoucherRoomRepository(database)
+    val financeRepository = FinanceRoomRepository(database)
+    val operationsRepository = OperationsRoomRepository(database)
+    val syncQueueRepository = SyncQueueRoomRepository(database)
+
     private val _state = MutableStateFlow(initialState())
-    val state: StateFlow<AppState> = _state
+    val state: StateFlow<AppState> = _state.asStateFlow()
 
-    suspend fun load() {
-        val raw = context.waterDataStore.data.first()[stateKey] ?: return
-        val loaded = runCatching { json.decodeFromString<AppState>(raw) }.getOrNull() ?: return
-        val features = defaultFeatures() + loaded.features
-        val devRoleFeatures = loaded.roleFeatures[Role.DEVELOPER.name].orEmpty() +
-            developerProtectedRoutes.associateWith { true }
-        val sanitizedRoleFeatures = loaded.roleFeatures + (Role.DEVELOPER.name to devRoleFeatures)
-        val validSession = if (loaded.session != null && isSessionExpired(loaded)) null else loaded.session
-        _state.value = loaded.copy(
-            session = validSession,
-            features = features,
-            roleFeatures = sanitizedRoleFeatures
-        )
-    }
+    private val _isReady = MutableStateFlow(false)
+    val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
-    private fun commit(next: AppState) {
-        _state.value = next
-        scope.launch {
-            mutex.withLock {
-                runCatching {
-                    context.waterDataStore.edit { it[stateKey] = json.encodeToString(AppState.serializer(), _state.value) }
-                }
-            }
-        }
-    }
+    private val _lastMigrationOutcome = MutableStateFlow<MigrationOutcome?>(null)
+    val lastMigrationOutcome: StateFlow<MigrationOutcome?> = _lastMigrationOutcome.asStateFlow()
+
+    private val _lastStorageError = MutableStateFlow<String?>(null)
+    val lastStorageError: StateFlow<String?> = _lastStorageError.asStateFlow()
 
     /** قفل يغطي دورة القراءة‑التعديل‑الكتابة كاملة لمنع فقدان التحديثات أو التنفيذ المزدوج. */
     private val stateLock = Any()
 
-    /** تعديل ذري للحالة مع حفظ فوري على القرص + قيد عدم حذف السجلات المنفذة. */
+    suspend fun load() {
+        withContext(Dispatchers.IO) {
+            val outcome = migrationManager.migrateIfNeeded()
+            _lastMigrationOutcome.value = outcome
+            loadFromStorageLocked()
+        }
+    }
+
+    suspend fun reloadFromDatabase() {
+        withContext(Dispatchers.IO) {
+            loadFromStorageLocked()
+        }
+    }
+
+    private suspend fun loadFromStorageLocked() {
+        val prefs = preferencesRepository.getPreferences()
+        val loaded = roomStateStore.loadState(prefs)
+        val features = defaultFeatures() + loaded.features
+        val devRoleFeatures = loaded.roleFeatures[Role.DEVELOPER.name].orEmpty() +
+            developerProtectedRoutes.associateWith { true }
+        val sanitizedRoleFeatures = loaded.roleFeatures + (Role.DEVELOPER.name to devRoleFeatures)
+        val sessionExpired = loaded.session != null && isSessionExpired(loaded)
+        val validSession = if (sessionExpired) null else loaded.session
+        if (sessionExpired) {
+            preferencesRepository.savePreferences(prefs.copy(session = null))
+        }
+        synchronized(stateLock) {
+            _state.value = loaded.copy(
+                session = validSession,
+                features = features,
+                roleFeatures = sanitizedRoleFeatures
+            )
+            _isReady.value = true
+        }
+    }
+
+    private fun AppState.toPreferences() = AppPreferences(
+        schemaVersion = schemaVersion,
+        session = session,
+        features = features,
+        roleFeatures = roleFeatures,
+        settings = settings,
+        isRemoteSyncConfigured = isRemoteSyncConfigured
+    )
+
+    private fun commit(previous: AppState, next: AppState, resetMode: Boolean = false): Boolean {
+        _lastStorageError.value = null
+        return runCatching {
+            runBlocking(Dispatchers.IO) {
+                roomStateStore.persistState(previous, next, resetMode = resetMode)
+                val prevPrefs = previous.toPreferences()
+                val nextPrefs = next.toPreferences()
+                if (resetMode || prevPrefs != nextPrefs) {
+                    preferencesRepository.savePreferences(nextPrefs)
+                }
+            }
+            _state.value = next
+            true
+        }.getOrElse { err ->
+            _lastStorageError.value = err.message ?: "خطأ في قاعدة البيانات"
+            false
+        }
+    }
+
+    /** تعديل ذري للحالة في Room SQLite + قيد عدم حذف السجلات المنفذة. */
     fun mutate(transform: (AppState) -> AppState): AppState = synchronized(stateLock) {
-        val next = transform(_state.value)
-        if (!financialRecordsPreserved(_state.value, next)) return@synchronized _state.value
-        commit(next)
-        next
+        val prev = _state.value
+        val next = transform(prev)
+        if (!financialRecordsPreserved(prev, next)) return@synchronized prev
+        if (commit(prev, next)) next else prev
     }
 
     /** المسار الوحيد الذي يسمح بإفراغ البيانات: إعادة الضبط الكاملة الموثقة بنسخة رجوع. */
     fun purge(transform: (AppState) -> AppState): AppState = synchronized(stateLock) {
-        val next = transform(_state.value)
-        commit(next)
-        next
+        val prev = _state.value
+        val next = transform(prev)
+        if (commit(prev, next, resetMode = true)) next else prev
     }
 
     /**
-     * معاملة ذرية once-only: فحص المفتاح والالتزام داخل نفس القفل،
-     * فيُمنع تكرار الخصم حتى مع استدعاءين متزامنين بنفس المعرّف.
+     * معاملة ذرية once-only في Room SQLite:
+     * فحص المفتاح وكتابته في جدول executed_transactions مع كافة الجداول داخل نفس المعاملة،
+     * فيُمنع تكرار الخصم أو التكرار عند التزامن أو خرق القيود الفريدة.
      */
     fun transact(key: String, transform: (AppState) -> AppState): Boolean = synchronized(stateLock) {
-        if (_state.value.executedTransactionIds.contains(key)) return@synchronized false
-        val candidate = transform(_state.value)
+        val prev = _state.value
+        if (prev.executedTransactionIds.contains(key)) return@synchronized false
+        val candidate = transform(prev)
         val next = if (key in candidate.executedTransactionIds) candidate
         else candidate.copy(executedTransactionIds = candidate.executedTransactionIds + key)
-        commit(next)
-        true
+        commit(prev, next)
     }
 
     /** إعادة التحقق من الصلاحية داخل المستودع قبل الالتزام — لا يُكتفى بمنطق الأعمال أو الواجهة. */
@@ -105,30 +171,30 @@ class AppRepository(private val context: Context) {
 
     /** التزام ذري لعمليات الدعوات مع حفظ سجل التدقيق حتى في حالات الرفض. */
     fun executeInvite(key: String? = null, runner: (AppState) -> InviteOutcome): String? = synchronized(stateLock) {
-        if (key != null && _state.value.executedTransactionIds.contains(key)) {
+        val prev = _state.value
+        if (key != null && prev.executedTransactionIds.contains(key)) {
             return@synchronized "تم تنفيذ هذه العملية مسبقاً"
         }
-        when (val outcome = runner(_state.value)) {
+        when (val outcome = runner(prev)) {
             is InviteOutcome.Denied -> {
-                commit(outcome.stateWithAudit)
+                commit(prev, outcome.stateWithAudit)
                 outcome.reason
             }
             is InviteOutcome.Success -> {
                 val next = if (key != null && key !in outcome.state.executedTransactionIds) {
                     outcome.state.copy(executedTransactionIds = outcome.state.executedTransactionIds + key)
                 } else outcome.state
-                commit(next)
-                null
+                if (commit(prev, next)) null
+                else _lastStorageError.value ?: "تعذر حفظ الدعوة في قاعدة البيانات"
             }
         }
     }
 
     fun snapshot(): String = json.encodeToString(AppState.serializer(), _state.value)
 
-    fun restore(raw: String): Boolean {
-        val loaded = runCatching { json.decodeFromString<AppState>(raw) }.getOrNull() ?: return false
-        _state.value = loaded.copy(features = defaultFeatures() + loaded.features)
-        scope.launch { mutex.withLock { context.waterDataStore.edit { it[stateKey] = raw } } }
-        return true
+    fun restore(raw: String): Boolean = synchronized(stateLock) {
+        val loaded = runCatching { json.decodeFromString<AppState>(raw) }.getOrNull() ?: return@synchronized false
+        val sanitized = loaded.copy(features = defaultFeatures() + loaded.features)
+        commit(_state.value, sanitized, resetMode = true)
     }
 }

@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -78,6 +79,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 StatRow(Triple("التحصيل", formatMoney(sum.income), Icons.Default.Paid),
                     Triple("الديون", formatMoney(sum.dues), Icons.Default.TrendingUp))
                 QuickGrid(vm, onNavigate, listOf(
+                    Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
                     Triple("المستفيدون", Routes.BENEFICIARIES, Icons.Default.People),
                     Triple("السندات المائية", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("التشغيل والمتابعة", Routes.PUMPING, Icons.Default.WaterDrop),
@@ -109,6 +111,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     InfoRow("أحداث مسجلة", vm.auditEntries().size.toString())
                     SecondaryButton("الاطلاع على سجل الإجراءات", { onNavigate(Routes.AUDIT) }, icon = Icons.Default.History)
                 }
+                DeviceChangeRequestsSection(vm)
                 SectionTitle("آخر السندات", Icons.Default.ListAlt)
                 val recent = vm.visibleVouchers().sortedByDescending { it.createdAt }.take(4)
                 if (recent.isEmpty()) EmptyState("لا توجد سندات مسجلة في هذا البئر حالياً.")
@@ -123,9 +126,13 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 }
             }
             Role.ACCOUNTANT -> {
+                val waterDocs = vm.waterVouchers()
+                val waterReceivables = waterDocs.filterNot { vm.isConsolidatedIncrease(it) }.sumOf { it.remaining }
                 AppCard {
                     SectionTitle("الحسابات والإيرادات", Icons.Default.AccountBalanceWallet)
                     InfoRow("رصيد الصندوق", moneyWithCurrency(vm.boxBalance(), currency))
+                    InfoRow("سندات المياه والزيادات المعتمدة", waterDocs.size.toString())
+                    InfoRow("مستحقات مياه غير محصّلة", moneyWithCurrency(waterReceivables, currency))
                     InfoRow("العملة المعتمدة", currency.code())
                 }
                 StatRow(Triple("الإيرادات", formatMoney(sum.income), Icons.Default.Paid),
@@ -133,18 +140,25 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 StatRow(Triple("المصروفات", formatMoney(sum.expenses), Icons.Default.Receipt),
                     Triple("مستحقات الموردين", formatMoney(sum.purchaseDue), Icons.Default.Factory))
                 QuickGrid(vm, onNavigate, listOf(
+                    Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
                     Triple("الحسابات والصندوق", Routes.FINANCE, Icons.Default.AccountBalanceWallet),
                     Triple("المصروفات والمشتريات", Routes.FINANCE, Icons.Default.ShoppingCart),
-                    Triple("سندات القبض والصرف", Routes.VOUCHERS, Icons.Default.Receipt),
+                    Triple("سندات المياه والمالية", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("التقارير المالية", Routes.AUDIT, Icons.Default.Summarize),
                     Triple("الإشعارات", Routes.NOTIFICATIONS, Icons.Default.Notifications),
                     Triple("الإعدادات", Routes.SETTINGS, Icons.Default.Settings)))
-                SectionTitle("مراجعة سندات القبض والصرف", Icons.Default.FactCheck)
-                val docs = vm.visibleVouchers().sortedByDescending { it.createdAt }.take(4)
-                if (docs.isEmpty()) EmptyState("لا توجد سندات مالية مسجلة.")
+                SectionTitle("أحدث السندات المالية وسندات المياه المعتمدة", Icons.Default.FactCheck)
+                val docs = vm.visibleVouchers().sortedByDescending { it.createdAt }.take(5)
+                if (docs.isEmpty()) EmptyState("لا توجد سندات معتمدة أو مالية مسجلة.")
                 docs.forEach { v -> AppCard {
                     InfoRow(v.number, v.status.label())
-                    InfoRow("النوع / الأثر", "${v.type.label()} · ${formatMoney(v.effectAmount)}")
+                    val detailLabel = if (v.type.category() == VoucherCategory.WATER_SALE) {
+                        val net = (v.amount - v.discount).coerceAtLeast(0L)
+                        "${v.type.label()} · صافي ${formatMoney(net)} · محصّل ${formatMoney(v.paidAmount)} · متبقي ${formatMoney(v.remaining)}"
+                    } else {
+                        "${v.type.label()} · ${formatMoney(v.effectAmount)}"
+                    }
+                    InfoRow("النوع / الأثر", detailLabel)
                     SecondaryButton("التفاصيل", { vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL) }, icon = Icons.Default.ArrowForward)
                 } }
             }
@@ -160,12 +174,16 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 StatRow(Triple("المتبقي غير المحصّل", formatMoney(sum.dues), Icons.Default.TrendingUp),
                     Triple("عمليات التسليم", sum.delivered.toString(), Icons.Default.LocalShipping))
                 QuickGrid(vm, onNavigate, listOf(
+                    Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
                     Triple("إنشاء واعتماد سند مياه", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("القبض والتحصيل", Routes.FINANCE, Icons.Default.Paid),
                     Triple("تنفيذ الصرف المعتمد", Routes.FINANCE, Icons.Default.ShoppingCart),
                     Triple("التوزيع والتسليم", Routes.DELIVERY, Icons.Default.LocalShipping),
                     Triple("مطابقة الصندوق", Routes.FINANCE, Icons.Default.AccountBalanceWallet),
+                    Triple("ملفي وحساباتي", Routes.MY_PROFILE, Icons.Default.AccountCircle),
                     Triple("الإعدادات", Routes.SETTINGS, Icons.Default.Settings)))
+                TreasurerRegistrationsAndRequestsSection(vm, currency)
+                DeviceChangeRequestsSection(vm)
                 SectionTitle("سجل عمليات الصندوق", Icons.Default.History)
                 val pays = s.payments.filter { it.wellId == vm.wellId }.sortedByDescending { it.createdAt }.take(4)
                 if (pays.isEmpty()) EmptyState("لا توجد حركات صندوق مسجلة.")
@@ -188,6 +206,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 StatRow(Triple("جلسات الضخ", sessions.size.toString(), Icons.Default.WaterDrop),
                     Triple("الكمية المضخوخة", sum.pumped.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
+                    Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
                     Triple("تسجيل الضخ الفعلي", Routes.PUMPING, Icons.Default.PlayArrow),
                     Triple("السندات المعتمدة", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("الأعطال والصيانة", Routes.MAINTENANCE, Icons.Default.Build),
@@ -221,26 +240,42 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             Role.DISTRIBUTOR -> {
                 val readyDelivery = vm.readyForDeliveryVouchers()
                 val wellDeliveries = s.deliveries.filter { it.wellId == vm.wellId }
+                val readyNowCount = readyDelivery.count { it.pumpedQty > it.deliveredQty }
+                val waitingPumpCount = readyDelivery.count { it.pumpedQty <= it.deliveredQty }
                 AppCard {
                     SectionTitle("لوحة التوزيع", Icons.Default.LocalShipping)
                     InfoRow("البئر", well?.name ?: "-")
-                    InfoRow("سندات جاهزة للتوزيع", readyDelivery.size.toString())
-                    InfoRow("الكمية المتبقية للتسليم", readyDelivery.sumOf { (it.pumpedQty - it.deliveredQty).coerceAtLeast(0) }.toString())
+                    InfoRow("سندات معتمدة للتوزيع", readyDelivery.size.toString())
+                    InfoRow("جاهز للتسليم الفعلي / بانتظار الضخ", "$readyNowCount / $waitingPumpCount")
+                    InfoRow("المضخوخ المتاح للتسليم", readyDelivery.sumOf { (it.pumpedQty - it.deliveredQty).coerceAtLeast(0) }.toString())
                 }
                 StatRow(Triple("دفعات التوزيع", wellDeliveries.size.toString(), Icons.Default.LocalShipping),
                     Triple("المسلّم", sum.delivered.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
+                    Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
                     Triple("التوزيع والتسليم", Routes.DELIVERY, Icons.Default.LocalShipping),
                     Triple("سندات المياه", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("الإشعارات", Routes.NOTIFICATIONS, Icons.Default.Notifications),
                     Triple("الإعدادات", Routes.SETTINGS, Icons.Default.Settings)))
-                SectionTitle("سندات جاهزة للتوزيع على دفعات", Icons.Default.ListAlt)
-                if (readyDelivery.isEmpty()) EmptyState("لا توجد سندات مضخوخة جاهزة للتوزيع حالياً.")
+                SectionTitle("سندات معتمدة جاهزة للتوزيع على دفعات", Icons.Default.ListAlt)
+                if (readyDelivery.isEmpty()) EmptyState("لا توجد سندات معتمدة للتوزيع في هذا البئر حالياً.")
                 readyDelivery.take(6).forEach { v ->
+                    val canDeliverNow = v.pumpedQty > v.deliveredQty
+                    val incs = vm.linkedIncreasesFor(v.id)
                     AppCard {
-                        InfoRow(v.number, v.beneficiaryName)
-                        InfoRow("مضخوخ / مسلّم / متبقي", "${v.pumpedQty} / ${v.deliveredQty} / ${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}")
-                        SecondaryButton("تسجيل دفعة تسليم", { onNavigate(Routes.DELIVERY) }, icon = Icons.Default.LocalShipping)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(v.number, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            StatusChip(if (canDeliverNow) "جاهز للتسليم الفعلي" else "معتمد · بانتظار الضخ", if (canDeliverNow) Success else Warning)
+                        }
+                        InfoRow("المستفيد", v.beneficiaryName)
+                        InfoRow("المطلوب / المضخوخ / المسلّم", "${v.requestedQty} / ${v.pumpedQty} / ${v.deliveredQty} ${v.unit}")
+                        if (incs.isNotEmpty()) {
+                            InfoRow("الزيادات المدمجة", incs.joinToString("، ") { "${it.number} (+${it.requestedQty})" })
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton("التفاصيل", { vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL) }, modifier = Modifier.weight(1f), icon = Icons.Default.Visibility)
+                            Button(onClick = { onNavigate(Routes.DELIVERY) }, modifier = Modifier.weight(1f)) { Text("التوزيع") }
+                        }
                     }
                 }
             }
@@ -255,6 +290,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 StatRow(Triple("المصروفات", formatMoney(sum.expenses), Icons.Default.ShoppingCart),
                     Triple("أصناف المخزون", vm.inventoryItems().size.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
+                    Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
                     Triple("عرض السندات وسجلها", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("مراجعة الصندوق والحسابات", Routes.FINANCE, Icons.Default.AccountBalanceWallet),
                     Triple("المخزون والجرد", Routes.FINANCE, Icons.Default.Inventory),
@@ -278,6 +314,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     }.toString())
                 }
                 QuickGrid(vm, onNavigate, listOf(
+                    Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
                     Triple("المخزون والاستلام", Routes.FINANCE, Icons.Default.Inventory),
                     Triple("سندات المشتريات", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("الإشعارات", Routes.NOTIFICATIONS, Icons.Default.Notifications),
@@ -291,6 +328,9 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 }
                 if (vm.stockMovements().isEmpty()) EmptyState("لا توجد حركات مخزون مسجلة.", Icons.Default.Inventory)
             }
+            Role.BENEFICIARY -> {
+                BeneficiaryPortalContent(vm, onNavigate)
+            }
             Role.DEVELOPER -> {
                 StatRow(Triple("المؤسسات", s.organizations.size.toString(), Icons.Default.Business),
                     Triple("الآبار", s.wells.size.toString(), Icons.Default.WaterDrop))
@@ -301,10 +341,375 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     Triple("الآبار والإعداد", Routes.WELLS, Icons.Default.WaterDrop),
                     Triple("الدعوات", Routes.INVITES, Icons.Default.QrCode),
                     Triple("سجل التدقيق", Routes.AUDIT, Icons.Default.History),
+                    Triple("ملفي وحساباتي", Routes.MY_PROFILE, Icons.Default.AccountCircle),
                     Triple("الإعدادات", Routes.SETTINGS, Icons.Default.Settings)))
+                DeviceChangeRequestsSection(vm)
             }
             else -> EmptyState("لا توجد لوحة مخصصة لهذا الحساب.")
         }
+    }
+}
+
+@Composable
+private fun DeviceChangeRequestsSection(vm: AppViewModel) {
+    val reqs = vm.pendingDeviceChangeRequests()
+    var rejectForId by remember { mutableStateOf<String?>(null) }
+    var rejectNote by remember { mutableStateOf("") }
+    if (reqs.isEmpty()) return
+    SectionTitle("طلبات تغيير الجهاز (${reqs.size})", Icons.Default.PhoneAndroid)
+    val st by vm.state.collectAsState()
+    reqs.forEach { req ->
+        val roleLabel = st.memberships.firstOrNull { it.userId == req.userId && (req.wellId.isBlank() || it.wellId == req.wellId) }?.role?.label() ?: "مستخدم"
+        AppCard(modifier = Modifier.testTag("card_device_req_${req.id}")) {
+            InfoRow("المستخدم", "${req.userName} ($roleLabel)")
+            InfoRow("السبب", req.reason)
+            InfoRow("الجهاز الجديد", "${req.newDeviceLabel} (${req.newDeviceId.take(10)}…)")
+            InfoRow("تاريخ الطلب", formatTime(req.createdAt))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        vm.showToast(vm.reviewDeviceChangeRequest(req.id, true, "تمت الموافقة") ?: "تم اعتماد الجهاز الجديد وإبطال القديم")
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("اعتماد الجهاز") }
+                OutlinedButton(
+                    onClick = { rejectForId = req.id; rejectNote = "" },
+                    modifier = Modifier.weight(1f)
+                ) { Text("رفض") }
+            }
+        }
+    }
+    if (rejectForId != null) {
+        AlertDialog(
+            onDismissRequest = { rejectForId = null },
+            title = { Text("رفض طلب تغيير الجهاز") },
+            text = { AppTextField(rejectNote, { rejectNote = it }, "سبب الرفض") },
+            confirmButton = {
+                Button(onClick = {
+                    val err = vm.reviewDeviceChangeRequest(rejectForId!!, false, rejectNote)
+                    vm.showToast(err ?: "تم رفض طلب تغيير الجهاز")
+                    if (err == null) rejectForId = null
+                }) { Text("تأكيد الرفض") }
+            },
+            dismissButton = { TextButton(onClick = { rejectForId = null }) { Text("إلغاء") } }
+        )
+    }
+}
+
+@Composable
+private fun TreasurerRegistrationsAndRequestsSection(vm: AppViewModel, currency: Currency) {
+    val pendingRegs = vm.pendingBeneficiaryRegistrations()
+    val pendingReqs = vm.pendingWaterRequests()
+    var rejectRegId by remember { mutableStateOf<String?>(null) }
+    var rejectRegReason by remember { mutableStateOf("") }
+    var reviewReqAction by remember { mutableStateOf<Pair<String, WaterRequestStatus>?>(null) }
+    var reviewReqReason by remember { mutableStateOf("") }
+
+    SectionTitle("طلبات تسجيل المستفيدين الجدد (${pendingRegs.size})", Icons.Default.PersonAdd)
+    if (pendingRegs.isEmpty()) {
+        EmptyState("لا توجد طلبات تسجيل مستفيدين بانتظار الاعتماد.", Icons.Default.PersonAdd)
+    } else {
+        pendingRegs.forEach { reg ->
+            AppCard(modifier = Modifier.testTag("card_reg_${reg.id}")) {
+                InfoRow("المتقدم", reg.name)
+                InfoRow("الهاتف", reg.phone)
+                if (reg.address.isNotBlank()) InfoRow("العنوان", reg.address)
+                InfoRow("تاريخ الطلب", formatTime(reg.createdAt))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { vm.showToast(vm.approveBeneficiaryRegistration(reg.id) ?: "تم اعتماد المستفيد وتفعيل دخوله") },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("اعتماد") }
+                    OutlinedButton(
+                        onClick = { rejectRegId = reg.id; rejectRegReason = "" },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("رفض") }
+                }
+            }
+        }
+    }
+
+    SectionTitle("طلبات المياه والزيادة من المستفيدين (${pendingReqs.size})", Icons.Default.WaterDrop)
+    if (pendingReqs.isEmpty()) {
+        EmptyState("لا توجد طلبات مياه أو زيادة بانتظار المراجعة.", Icons.Default.WaterDrop)
+    } else {
+        pendingReqs.forEach { req ->
+            AppCard(modifier = Modifier.testTag("card_water_req_${req.id}")) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${req.requestNumber} · ${req.requestType.label()}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    StatusChip(req.status.label(), Warning)
+                }
+                InfoRow("المستفيد", req.beneficiaryName)
+                InfoRow("الكمية / المدة", "${req.requestedQtyDecimal} ${req.unit} · ${req.durationMinutes} د")
+                InfoRow("القيمة المحسوبة آلياً", moneyWithCurrency(req.calculatedAmount, currency))
+                InfoRow("طريقة الدفع المقترحة", req.paymentMethod.label())
+                if (req.notes.isNotBlank()) InfoRow("ملاحظات", req.notes)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            vm.showToast(vm.approveBeneficiaryWaterRequest(req.id) ?: "تم اعتماد الطلب وتوليد السند تلقائياً")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("اعتماد وتوليد السند") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { reviewReqAction = req.id to WaterRequestStatus.RETURNED_FOR_EDIT; reviewReqReason = "" },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("إرجاع للتعديل") }
+                    OutlinedButton(
+                        onClick = { reviewReqAction = req.id to WaterRequestStatus.REJECTED; reviewReqReason = "" },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("رفض") }
+                }
+            }
+        }
+    }
+
+    if (rejectRegId != null) {
+        AlertDialog(
+            onDismissRequest = { rejectRegId = null },
+            title = { Text("رفض طلب تسجيل المستفيد") },
+            text = { AppTextField(rejectRegReason, { rejectRegReason = it }, "سبب الرفض (إلزامي)") },
+            confirmButton = {
+                Button(onClick = {
+                    val e = vm.rejectBeneficiaryRegistration(rejectRegId!!, rejectRegReason)
+                    vm.showToast(e ?: "تم رفض طلب التسجيل")
+                    if (e == null) rejectRegId = null
+                }) { Text("تأكيد الرفض") }
+            },
+            dismissButton = { TextButton(onClick = { rejectRegId = null }) { Text("إلغاء") } }
+        )
+    }
+
+    if (reviewReqAction != null) {
+        val (reqId, action) = reviewReqAction!!
+        AlertDialog(
+            onDismissRequest = { reviewReqAction = null },
+            title = { Text(if (action == WaterRequestStatus.REJECTED) "رفض طلب المياه" else "إرجاع الطلب للتعديل") },
+            text = { AppTextField(reviewReqReason, { reviewReqReason = it }, "الملاحظة / السبب (إلزامي)", maxLines = 3, singleLine = false) },
+            confirmButton = {
+                Button(onClick = {
+                    val e = vm.reviewBeneficiaryWaterRequest(reqId, action, reviewReqReason)
+                    vm.showToast(e ?: "تم تحديث حالة الطلب")
+                    if (e == null) reviewReqAction = null
+                }) { Text("تأكيد") }
+            },
+            dismissButton = { TextButton(onClick = { reviewReqAction = null }) { Text("إلغاء") } }
+        )
+    }
+}
+
+@Composable
+private fun BeneficiaryPortalContent(vm: AppViewModel, onNavigate: (String) -> Unit) {
+    val s by vm.state.collectAsState()
+    val well = vm.currentWell
+    val currency = well?.currency ?: Currency.YER
+    val stmt = remember(s, vm.session?.userId, vm.wellId) { vm.myProfileStatement() }
+    val myReqs = vm.myWaterRequests()
+    val myVouchers = vm.visibleVouchers().sortedByDescending { it.createdAt }
+    val approvedWaterVouchers = myVouchers.filter {
+        it.type == VoucherType.WATER &&
+            it.status in setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+    }
+
+    var reqType by remember { mutableStateOf(WaterRequestType.WATER) }
+    var linkedVoucherId by remember { mutableStateOf<String?>(null) }
+    var qtyText by remember { mutableStateOf("1") }
+    var minsText by remember { mutableStateOf("0") }
+    var litersText by remember { mutableStateOf("0") }
+    var method by remember { mutableStateOf(PaymentMethod.CASH) }
+    var notes by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf<String?>(null) }
+
+    var editingReq by remember { mutableStateOf<WaterOrderRequest?>(null) }
+    var editQty by remember { mutableStateOf("") }
+    var editMins by remember { mutableStateOf("") }
+    var editLiters by remember { mutableStateOf("") }
+    var editMethod by remember { mutableStateOf(PaymentMethod.CASH) }
+    var editNotes by remember { mutableStateOf("") }
+
+    AppCard {
+        SectionTitle("البئر والتسعيرة المعتمدة", Icons.Default.WaterDrop)
+        InfoRow("البئر المرتبط", well?.let { "${it.name} (${it.code})" } ?: "-")
+        InfoRow("طريقة البيع", well?.saleMethod?.label() ?: "-")
+        InfoRow("سعر الوحدة", "${formatMoney(well?.pricePerUnit ?: 0L)} / ${well?.unitName ?: "وحدة"} ${currency.code()}")
+        if ((well?.timePricePerUnit ?: 0L) > 0L) {
+            InfoRow("سعر الساعة", "${formatMoney(well?.timePricePerUnit ?: 0L)} / ساعة ${currency.code()}")
+        }
+        InfoRow("معاملات التحويل", "60 دقيقة = 1 ساعة · 1 وحدة = ${well?.conversionFactor ?: 1000} لتر")
+    }
+
+    AppCard {
+        SectionTitle("ملخص حسابي السريع", Icons.Default.AccountBalanceWallet)
+        InfoRow("إجمالي السندات المعتمدة", moneyWithCurrency(stmt.totalBilled, currency))
+        InfoRow("المدفوع فعلياً", moneyWithCurrency(stmt.totalPaid, currency), valueColor = Success)
+        InfoRow("المتبقي / المديونية", moneyWithCurrency(stmt.totalRemaining, currency), valueColor = if (stmt.totalRemaining > 0) Warning else Success)
+        SecondaryButton("فتح ملفي وكشف حسابي وسجل نشاطي", { onNavigate(Routes.MY_PROFILE) }, icon = Icons.Default.AccountCircle)
+    }
+
+    QuickGrid(vm, onNavigate, listOf(
+        Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
+        Triple("ملفي وحساباتي", Routes.MY_PROFILE, Icons.Default.AccountCircle),
+        Triple("سنداتي", Routes.VOUCHERS, Icons.Default.Receipt),
+        Triple("الإشعارات", Routes.NOTIFICATIONS, Icons.Default.Notifications),
+        Triple("الإعدادات", Routes.SETTINGS, Icons.Default.Settings)
+    ))
+
+    AppCard(modifier = Modifier.testTag("card_beneficiary_new_request")) {
+        SectionTitle("تقديم طلب مياه أو طلب زيادة", Icons.Default.Add)
+        ChipSelector(
+            WaterRequestType.entries.map { it.label() },
+            reqType.label(),
+            { lbl ->
+                reqType = WaterRequestType.entries.first { it.label() == lbl }
+                if (reqType == WaterRequestType.WATER) linkedVoucherId = null
+            }
+        )
+        if (reqType == WaterRequestType.INCREASE) {
+            if (approvedWaterVouchers.isEmpty()) {
+                Text("يلزم وجود سند مياه معتمد خاص بك أولاً لتقديم طلب زيادة.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            } else {
+                DropdownPicker(
+                    "السند الأصلي المطلوب زيادته",
+                    approvedWaterVouchers.map { it.id to "${it.number} · ${it.requestedQty} ${it.unit}" },
+                    linkedVoucherId,
+                    { linkedVoucherId = it }
+                )
+            }
+        }
+        AppTextField(qtyText, { qtyText = it }, "الكمية المطلوبة (يدعم الكسور مثل 0.5)", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Decimal)
+        AppTextField(minsText, { minsText = it }, "المدة بالدقائق (اختياري — 60 د = ساعة)", icon = Icons.Default.Timer, keyboardType = KeyboardType.Number)
+        AppTextField(litersText, { litersText = it }, "الكمية باللتر (اختياري — 1000 لتر = وحدة)", icon = Icons.Default.WaterDrop, keyboardType = KeyboardType.Number)
+        ChipSelector(PaymentMethod.entries.map { it.label() }, method.label(), { lbl -> method = PaymentMethod.entries.first { it.label() == lbl } })
+        AppTextField(notes, { notes = it }, "ملاحظات الطلب", maxLines = 2, singleLine = false)
+        val previewTotal = vm.calculateWaterOrderExact(well, qtyText, minsText, litersText)
+        InfoRow("الإجمالي المحسوب آلياً (غير قابل للتعديل)", moneyWithCurrency(previewTotal, currency), valueColor = MaterialTheme.colorScheme.primary)
+        if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton(
+                "إرسال الطلب لأمين الصندوق",
+                {
+                    val e = vm.submitBeneficiaryWaterRequest(reqType, linkedVoucherId, qtyText, minsText, litersText, method, notes, saveAsDraft = false)
+                    if (e != null) msg = e else {
+                        msg = null; notes = ""; qtyText = "1"; minsText = "0"; litersText = "0"
+                        vm.showToast("تم إرسال الطلب إلى أمين الصندوق")
+                    }
+                },
+                modifier = Modifier.weight(1f).testTag("btn_ben_submit_request"),
+                icon = Icons.Default.Send
+            )
+        }
+        SecondaryButton(
+            "حفظ كمسودة للتعديل لاحقاً",
+            {
+                val e = vm.submitBeneficiaryWaterRequest(reqType, linkedVoucherId, qtyText, minsText, litersText, method, notes, saveAsDraft = true)
+                if (e != null) msg = e else {
+                    msg = null; notes = ""
+                    vm.showToast("تم حفظ المسودة")
+                }
+            },
+            icon = Icons.Default.Edit
+        )
+    }
+
+    SectionTitle("طلباتي (${myReqs.size})", Icons.Default.Assignment)
+    if (myReqs.isEmpty()) {
+        EmptyState("لم تقدّم أي طلبات بعد.", Icons.Default.Assignment)
+    } else {
+        myReqs.forEach { req ->
+            val canEditOrCancel = req.status in setOf(
+                WaterRequestStatus.DRAFT,
+                WaterRequestStatus.SUBMITTED,
+                WaterRequestStatus.UNDER_REVIEW,
+                WaterRequestStatus.RETURNED_FOR_EDIT
+            )
+            AppCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${req.requestNumber} · ${req.requestType.label()}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    StatusChip(req.status.label(), when (req.status) {
+                        WaterRequestStatus.APPROVED -> Success
+                        WaterRequestStatus.REJECTED, WaterRequestStatus.CANCELLED_BEFORE_APPROVAL -> MaterialTheme.colorScheme.error
+                        else -> Warning
+                    })
+                }
+                InfoRow("الكمية / المدة", "${req.requestedQtyDecimal} ${req.unit} · ${req.durationMinutes} د")
+                InfoRow("الإجمالي المحسوب", moneyWithCurrency(req.calculatedAmount, currency))
+                if (req.returnOrRejectReason.isNotBlank()) InfoRow("ملاحظة / سبب", req.returnOrRejectReason)
+                if (req.generatedVoucherId != null) {
+                    SecondaryButton("عرض السند المولّد", { vm.selectVoucher(req.generatedVoucherId); onNavigate(Routes.VOUCHER_DETAIL) }, icon = Icons.Default.Receipt)
+                }
+                if (canEditOrCancel) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                editingReq = req
+                                editQty = req.requestedQtyDecimal
+                                editMins = req.durationMinutes.toString()
+                                editLiters = req.requestedLiters.toString()
+                                editMethod = req.paymentMethod
+                                editNotes = req.notes
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("تعديل") }
+                        OutlinedButton(
+                            onClick = {
+                                vm.showToast(vm.cancelBeneficiaryWaterRequest(req.id) ?: "تم إلغاء الطلب قبل الاعتماد")
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("إلغاء قبل الاعتماد") }
+                    }
+                }
+            }
+        }
+    }
+
+    SectionTitle("سنداتي وموقفي التنفيذي (${myVouchers.size})", Icons.Default.Receipt)
+    if (myVouchers.isEmpty()) {
+        EmptyState("لا توجد سندات صادرة لحسابك بعد.", Icons.Default.Receipt)
+    } else {
+        myVouchers.forEach { v ->
+            val vSessions = s.pumpingSessions.filter { it.voucherId == v.id && it.wellId == v.wellId }
+            val pumpState = v.pumpingWorkStatus(
+                hasRunningSession = vSessions.any { it.status == "RUNNING" },
+                hasPausedSession = vSessions.any { it.status == "PAUSED" }
+            )
+            AppCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(v.number, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    StatusChip(v.status.label(), Success)
+                }
+                InfoRow("حالة الضخ / التوزيع", "$pumpState · ${v.deliveryWorkStatus()}")
+                InfoRow("المبلغ / المدفوع / المتبقي", "${formatMoney(v.amount)} / ${formatMoney(v.paidAmount)} / ${formatMoney(v.remaining)}")
+                SecondaryButton("تفاصيل السند والطباعة", { vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL) }, icon = Icons.Default.Visibility)
+            }
+        }
+    }
+
+    if (editingReq != null) {
+        val req = editingReq!!
+        AlertDialog(
+            onDismissRequest = { editingReq = null },
+            title = { Text("تعديل الطلب قبل الاعتماد (${req.requestNumber})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppTextField(editQty, { editQty = it }, "الكمية (يدعم الكسور)", keyboardType = KeyboardType.Decimal)
+                    AppTextField(editMins, { editMins = it }, "المدة بالدقائق", keyboardType = KeyboardType.Number)
+                    AppTextField(editLiters, { editLiters = it }, "اللترات", keyboardType = KeyboardType.Number)
+                    ChipSelector(PaymentMethod.entries.map { it.label() }, editMethod.label(), { l -> editMethod = PaymentMethod.entries.first { it.label() == l } })
+                    AppTextField(editNotes, { editNotes = it }, "ملاحظات")
+                    InfoRow("الإجمالي المحدّث", moneyWithCurrency(vm.calculateWaterOrderExact(well, editQty, editMins, editLiters), currency))
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val e = vm.editBeneficiaryWaterRequest(req.id, editQty, editMins, editLiters, editMethod, editNotes, submitNow = true)
+                    vm.showToast(e ?: "تم تعديل الطلب وإعادة إرساله")
+                    if (e == null) editingReq = null
+                }) { Text("حفظ التعديل") }
+            },
+            dismissButton = { TextButton(onClick = { editingReq = null }) { Text("إلغاء") } }
+        )
     }
 }
 
@@ -344,11 +749,12 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             PrimaryButton("سجل التدقيق", { onNavigate(Routes.AUDIT) }, icon = Icons.Default.History)
             PrimaryButton("الإعدادات وإعادة الضبط", { onNavigate(Routes.SETTINGS) }, icon = Icons.Default.Settings)
         }
+        DeviceChangeRequestsSection(vm)
         var selectedRole by remember { mutableStateOf(Role.TREASURER) }
         AppCard {
             SectionTitle("التحكم في صفحات التطبيق حسب الدور", Icons.Default.AdminPanelSettings)
             Text("اختر الدور لتفعيل أو تعطيل صفحاته المسموحة. التعطيل يمنع الوصول من القائمة والمنطق الداخلي فوراً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            DropdownPicker("الدور المستهدف", operationalRoles.map { it to it.label() }, selectedRole, { selectedRole = it })
+            DropdownPicker("الدور المستهدف", (operationalRoles + Role.BENEFICIARY).map { it to it.label() }, selectedRole, { selectedRole = it })
             val roleMap = s.roleFeatures[selectedRole.name].orEmpty()
             val roleAllowedRoutes = roleRoutes[selectedRole].orEmpty()
             allScreens.filter { it.showInDrawer && it.route in roleAllowedRoutes }.forEach { def ->
@@ -526,6 +932,7 @@ fun WellsScreen(vm: AppViewModel) {
     var sale by remember { mutableStateOf(SaleMethod.QUANTITY) }
     var currency by remember { mutableStateOf(Currency.YER) }
     var price by remember { mutableStateOf("1000") }
+    var timePrice by remember { mutableStateOf("0") }
     var unit by remember { mutableStateOf("خزان") }
     var msg by remember { mutableStateOf<String?>(null) }
     var editWell by remember { mutableStateOf<Well?>(null) }
@@ -542,14 +949,16 @@ fun WellsScreen(vm: AppViewModel) {
             DropdownPicker("نوع الطاقة", EnergyType.entries.map { it to it.label() }, energy, { energy = it })
             DropdownPicker("طريقة البيع", SaleMethod.entries.map { it to it.label() }, sale, { sale = it })
             DropdownPicker("العملة", Currency.entries.map { it to it.code() }, currency, { currency = it })
-            AppTextField(price, { price = it }, "سعر الوحدة", icon = Icons.Default.Paid, keyboardType = KeyboardType.Decimal)
+            AppTextField(price, { price = it }, "سعر الوحدة (بالكمية)", icon = Icons.Default.Paid, keyboardType = KeyboardType.Decimal)
+            AppTextField(timePrice, { timePrice = it }, "سعر الساعة (للبيع بالوقت أو المختلط)", icon = Icons.Default.Timer, keyboardType = KeyboardType.Decimal)
             AppTextField(unit, { unit = it }, "وحدة الكمية", icon = Icons.Default.Inventory)
+            Text("القاعدة المعتمدة: 60 دقيقة = 1 ساعة، و1 وحدة = 1000 لتر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             if (!vm.buttonAllowed("حفظ البئر واعتماده")) {
                 Text("لا تملك صلاحية إنشاء بئر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else PrimaryButton("حفظ البئر واعتماده", {
-                val e = vm.createWell(name, code, orgId, location, managerName, managerPhone, energy, sale, currency, price, unit)
-                if (e != null) msg = e else { msg = null; name = ""; code = ""; vm.showToast("تم اعتماد البئر") }
+                val e = vm.createWell(name, code, orgId, location, managerName, managerPhone, energy, sale, currency, price, unit, timePrice)
+                if (e != null) msg = e else { msg = null; name = ""; code = ""; timePrice = "0"; vm.showToast("تم اعتماد البئر") }
             }, icon = Icons.Default.Check)
         }
         SectionTitle("الآبار (${wells.size})", Icons.Default.WaterDrop)
@@ -559,7 +968,10 @@ fun WellsScreen(vm: AppViewModel) {
                 InfoRow("الرمز", w.code)
                 InfoRow("المدير الثابت", w.managerName)
                 InfoRow("الطاقة / البيع", "${w.energy.label()} · ${w.saleMethod.label()}")
-                InfoRow("السعر", "${formatMoney(w.pricePerUnit)} / ${w.unitName} ${w.currency.code()}")
+                InfoRow("سعر الوحدة", "${formatMoney(w.pricePerUnit)} / ${w.unitName} ${w.currency.code()}")
+                if (w.timePricePerUnit > 0L) {
+                    InfoRow("سعر الساعة", "${formatMoney(w.timePricePerUnit)} / ساعة ${w.currency.code()}")
+                }
                 SecondaryButton("تعديل الإعدادات والبيانات الثابتة", { editWell = w }, icon = Icons.Default.Edit)
             }
         }
@@ -577,6 +989,7 @@ private fun WellEditDialog(vm: AppViewModel, well: Well, onDismiss: () -> Unit) 
     var sale by remember { mutableStateOf(well.saleMethod) }
     var currency by remember { mutableStateOf(well.currency) }
     var price by remember { mutableStateOf(formatMoney(well.pricePerUnit)) }
+    var timePrice by remember { mutableStateOf(formatMoney(well.timePricePerUnit)) }
     var unit by remember { mutableStateOf(well.unitName) }
     var msg by remember { mutableStateOf<String?>(null) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("تعديل بيانات البئر الثابتة") }, text = {
@@ -589,6 +1002,7 @@ private fun WellEditDialog(vm: AppViewModel, well: Well, onDismiss: () -> Unit) 
             DropdownPicker("البيع", SaleMethod.entries.map { it to it.label() }, sale, { sale = it })
             DropdownPicker("العملة", Currency.entries.map { it to it.code() }, currency, { currency = it })
             AppTextField(price, { price = it }, "سعر الوحدة", keyboardType = KeyboardType.Decimal)
+            AppTextField(timePrice, { timePrice = it }, "سعر الساعة (للزمني/المختلط)", keyboardType = KeyboardType.Decimal)
             AppTextField(unit, { unit = it }, "الوحدة")
             if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -596,7 +1010,7 @@ private fun WellEditDialog(vm: AppViewModel, well: Well, onDismiss: () -> Unit) 
         Button(onClick = {
             val updated = well.copy(name = name, managerName = managerName, managerPhone = managerPhone,
                 location = location, energy = energy, saleMethod = sale, currency = currency,
-                pricePerUnit = parseMoney(price), unitName = unit)
+                pricePerUnit = parseMoney(price), timePricePerUnit = parseMoney(timePrice), unitName = unit)
             val e = vm.updateWell(updated)
             if (e != null) msg = e else { vm.showToast("تم حفظ بيانات البئر والمدير"); onDismiss() }
         }) { Text("حفظ") }
@@ -943,10 +1357,13 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
     var managerName by remember(well?.id) { mutableStateOf(well?.managerName ?: "") }
     var managerPhone by remember(well?.id) { mutableStateOf(well?.managerPhone ?: "") }
     var price by remember(well?.id) { mutableStateOf(formatMoney(well?.pricePerUnit ?: 0L)) }
+    var timePrice by remember(well?.id) { mutableStateOf(formatMoney(well?.timePricePerUnit ?: 0L)) }
     var unit by remember(well?.id) { mutableStateOf(well?.unitName ?: "") }
     var energy by remember(well?.id) { mutableStateOf(well?.energy ?: EnergyType.DIESEL) }
     var sale by remember(well?.id) { mutableStateOf(well?.saleMethod ?: SaleMethod.QUANTITY) }
     var currency by remember(well?.id) { mutableStateOf(well?.currency ?: Currency.YER) }
+    var showDeviceReqDialog by remember { mutableStateOf(false) }
+    var deviceReqReason by remember { mutableStateOf("") }
     var newItem by remember { mutableStateOf("") }
     var listKind by remember { mutableStateOf("quantity") }
     var showReset by remember { mutableStateOf(false) }
@@ -1001,9 +1418,19 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 InfoRow("مهلة الجلسة الحالية", "${s.settings.sessionTimeoutMinutes} دقيقة")
             }
             if (vm.role != Role.DEVELOPER) {
+                val devices = vm.trustedDevicesForUser()
+                val devReqs = vm.deviceChangeRequestsForUser()
+                InfoRow("معرّف هذا الجهاز", "${vm.currentDeviceId.take(12)}… (${vm.currentDeviceLabel})")
+                InfoRow("الأجهزة الموثوقة النشطة", devices.count { it.active && it.trusted }.toString())
+                if (devReqs.isNotEmpty()) {
+                    InfoRow("آخر طلب تغيير جهاز", "${devReqs.first().status.label()} · ${formatTime(devReqs.first().createdAt)}")
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryButton("تغيير كلمة المرور", { oldPass = ""; newPass = ""; showPasswordDialog = true }, modifier = Modifier.weight(1f), icon = Icons.Default.Lock)
                     SecondaryButton("تعديل رقم الهاتف", { newPhone = vm.currentUser?.phone ?: ""; phonePass = ""; showPhoneDialog = true }, modifier = Modifier.weight(1f), icon = Icons.Default.Phone)
+                }
+                if (vm.allowed(Res.DEVICE_ACCESS, Cap.CREATE)) {
+                    SecondaryButton("تقديم طلب تغيير الجهاز الموثوق", { deviceReqReason = ""; showDeviceReqDialog = true }, icon = Icons.Default.PhoneAndroid)
                 }
             }
         }
@@ -1048,11 +1475,12 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 DropdownPicker("طريقة البيع", SaleMethod.entries.map { it to it.label() }, sale, { sale = it })
                 DropdownPicker("العملة", Currency.entries.map { it to it.code() }, currency, { currency = it })
                 AppTextField(price, { price = it }, "سعر الوحدة", icon = Icons.Default.Paid, keyboardType = KeyboardType.Decimal)
+                AppTextField(timePrice, { timePrice = it }, "سعر الساعة (للبيع بالوقت/المختلط)", icon = Icons.Default.Timer, keyboardType = KeyboardType.Decimal)
                 AppTextField(unit, { unit = it }, "وحدة الكمية", icon = Icons.Default.Inventory)
                 PrimaryButton("حفظ إعدادات البئر", {
                     val e = vm.updateWell(well.copy(managerName = managerName, managerPhone = managerPhone,
                         energy = energy, saleMethod = sale, currency = currency,
-                        pricePerUnit = parseMoney(price), unitName = unit))
+                        pricePerUnit = parseMoney(price), timePricePerUnit = parseMoney(timePrice), unitName = unit))
                     vm.showToast(e ?: "تم حفظ البيانات الثابتة")
                 }, icon = Icons.Default.Check)
             }
@@ -1080,7 +1508,7 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
         if (vm.role == Role.DEVELOPER) {
             AppCard {
                 SectionTitle("تفعيل وتعطيل صفحات كل دور", Icons.Default.AdminPanelSettings)
-                DropdownPicker("الدور", operationalRoles.map { it to it.label() }, roleForPages, { roleForPages = it })
+                DropdownPicker("الدور", (operationalRoles + Role.BENEFICIARY).map { it to it.label() }, roleForPages, { roleForPages = it })
                 val rMap = s.roleFeatures[roleForPages.name].orEmpty()
                 val allowedRoutes = roleRoutes[roleForPages].orEmpty()
                 allScreens.filter { it.showInDrawer && it.route in allowedRoutes }.forEach { def ->
@@ -1091,6 +1519,16 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                         })
                     }
                 }
+            }
+        }
+        AppCard {
+            val queue = vm.syncQueueItems()
+            SectionTitle("التخزين المحلي وقائمة المزامنة (Offline-First)", Icons.Default.Sync)
+            InfoRow("وضع التشغيل الحالي", if (s.isRemoteSyncConfigured) "مربوط بخادم مزامنة" else "تخزين محلي فقط (دون خادم سحابي مربوط)")
+            InfoRow("عمليات في قائمة الانتظار", queue.size.toString())
+            InfoRow("الحالة الفعلية", "جميع التعديلات محفوظة محلياً بأمان ولا تُدّعى مزامنة سحابية وهمية")
+            queue.take(5).forEach { q ->
+                InfoRow("${q.entityType} · ${q.action}", "${q.status.label()} · ${formatTime(q.createdAt)}")
             }
         }
         AppCard {
@@ -1129,6 +1567,25 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
             SecondaryButton("تسجيل الخروج", { vm.logout(); onLoggedOut() }, icon = Icons.Default.Logout)
         }
     }
+
+    if (showDeviceReqDialog) AlertDialog(
+        onDismissRequest = { showDeviceReqDialog = false },
+        title = { Text("طلب تغيير الجهاز الموثوق") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("عند اعتماد الطلب يتم إبطال الجهاز السابق تلقائياً مع حفظ كل السجلات.", style = MaterialTheme.typography.bodySmall)
+                AppTextField(deviceReqReason, { deviceReqReason = it }, "سبب تغيير الجهاز", maxLines = 3, singleLine = false)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val e = vm.submitDeviceChangeRequest(deviceReqReason)
+                vm.showToast(e ?: "تم إرسال طلب تغيير الجهاز")
+                if (e == null) showDeviceReqDialog = false
+            }) { Text("إرسال") }
+        },
+        dismissButton = { TextButton(onClick = { showDeviceReqDialog = false }) { Text("إلغاء") } }
+    )
 
     if (showPasswordDialog) AlertDialog(
         onDismissRequest = { showPasswordDialog = false },

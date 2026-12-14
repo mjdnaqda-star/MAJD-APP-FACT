@@ -198,7 +198,7 @@ class ProductionAuditRequirementsTest {
         assertEquals(0, afterPump2.vouchers.single().pumpRemaining)
         assertTrue(afterPump2.vouchers.single().pumpingLocked)
 
-        // الموزع يرى السندات التي تم ضخ كميات لها فقط ولا يعدل السند أو ينشئ سندات مياه
+        // الموزع يرى سندات المياه المعتمدة في البئر فقط ولا يعدل السند أو ينشئ سندات مياه
         val distState = afterPump2.copy(session = Session("U-DST", Role.DISTRIBUTOR, WELL_ID))
         assertEquals(listOf("V-DIST-1"), vouchersVisibleTo(distState, Role.DISTRIBUTOR, "U-DST", WELL_ID).map { it.id })
         assertTrue(allowed(Role.DISTRIBUTOR, Res.DELIVERY, Cap.CREATE))
