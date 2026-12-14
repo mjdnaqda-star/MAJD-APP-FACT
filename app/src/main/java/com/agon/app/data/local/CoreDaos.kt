@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -20,6 +21,12 @@ interface OrganizationDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: OrganizationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<OrganizationEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<OrganizationEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<OrganizationEntity>)
@@ -51,6 +58,12 @@ interface WellDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: WellEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<WellEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<WellEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<WellEntity>)
 
@@ -77,6 +90,12 @@ interface UserDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: UserEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<UserEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<UserEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<UserEntity>)
@@ -105,6 +124,12 @@ interface MembershipDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: MembershipEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<MembershipEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<MembershipEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<MembershipEntity>)
 
@@ -128,6 +153,12 @@ interface InvitationDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: InvitationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<InvitationEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<InvitationEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<InvitationEntity>)
@@ -156,6 +187,12 @@ interface BeneficiaryDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: BeneficiaryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<BeneficiaryEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<BeneficiaryEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<BeneficiaryEntity>)
 
@@ -179,6 +216,12 @@ interface BeneficiaryRegistrationDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: BeneficiaryRegistrationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<BeneficiaryRegistrationEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<BeneficiaryRegistrationEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<BeneficiaryRegistrationEntity>)
@@ -204,6 +247,12 @@ interface TrustedDeviceDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: TrustedDeviceEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<TrustedDeviceEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<TrustedDeviceEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<TrustedDeviceEntity>)
 
@@ -227,6 +276,12 @@ interface DeviceChangeRequestDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: DeviceChangeRequestEntity)
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<DeviceChangeRequestEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<DeviceChangeRequestEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<DeviceChangeRequestEntity>)

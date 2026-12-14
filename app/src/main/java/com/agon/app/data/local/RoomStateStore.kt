@@ -6,7 +6,8 @@ import com.agon.app.data.defaultFeatures
 
 /**
  * مخزن الحالة الموحد فوق Room / SQLite:
- * ينفّذ كل قراءة وكتابة وحذف وإعادة ضبط داخل معاملة SQLite ذرية واحدة مع احترام ترتيب المفاتيح الخارجية.
+ * ينفّذ كل قراءة وكتابة وحذف وإعادة ضبط داخل معاملة SQLite ذرية واحدة مع احترام ترتيب المفاتيح الخارجية
+ * وإنفاذ القيود الفريدة (ABORT عند أي تعارض لإلغاء المعاملة بالكامل).
  */
 class RoomStateStore(private val db: WaterDatabase) {
 
@@ -74,7 +75,7 @@ class RoomStateStore(private val db: WaterDatabase) {
     /**
      * حفظ كامل التعديلات داخل معاملة SQLite ذرية واحدة.
      * عند resetMode = true يتم تفريغ الجداول بترتيب عكسي وإعادة إدراج الحالة الجديدة بترتيب المفاتيح الخارجية.
-     * في التعديلات الاعتيادية يتم احتساب الفروقات وحذف المحذوفات عكسياً ثم إدراج/تحديث السجلات.
+     * في التعديلات الاعتيادية يتم احتساب الفروقات وحذف المحذوفات عكسياً ثم إدراج الجديد بـ ABORT وتحديث المعدّل بـ ABORT.
      * أي تعارض في قيد فريد أو مفتاح خارجي يُلغي المعاملة كلها تلقائياً (Rollback).
      */
     suspend fun persistState(previous: AppState?, next: AppState, resetMode: Boolean = false) {
@@ -142,61 +143,67 @@ class RoomStateStore(private val db: WaterDatabase) {
     }
 
     private suspend fun insertAllOperationalTablesInTopologicalOrder(state: AppState) {
-        if (state.organizations.isNotEmpty()) db.organizationDao().upsertAll(state.organizations.map { it.toEntity() })
-        if (state.users.isNotEmpty()) db.userDao().upsertAll(state.users.map { it.toEntity() })
-        if (state.wells.isNotEmpty()) db.wellDao().upsertAll(state.wells.map { it.toEntity() })
+        state.organizations.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.organizationDao().insertAllStrict(it) }
+        state.users.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.userDao().insertAllStrict(it) }
+        state.wells.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.wellDao().insertAllStrict(it) }
 
-        if (state.memberships.isNotEmpty()) db.membershipDao().upsertAll(state.memberships.map { it.toEntity() })
-        if (state.invitations.isNotEmpty()) db.invitationDao().upsertAll(state.invitations.map { it.toEntity() })
-        if (state.trustedDevices.isNotEmpty()) db.trustedDeviceDao().upsertAll(state.trustedDevices.map { it.toEntity() })
+        state.memberships.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.membershipDao().insertAllStrict(it) }
+        state.invitations.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.invitationDao().insertAllStrict(it) }
+        state.trustedDevices.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.trustedDeviceDao().insertAllStrict(it) }
 
-        if (state.beneficiaries.isNotEmpty()) db.beneficiaryDao().upsertAll(state.beneficiaries.map { it.toEntity() })
-        if (state.beneficiaryRegistrations.isNotEmpty()) db.beneficiaryRegistrationDao().upsertAll(state.beneficiaryRegistrations.map { it.toEntity() })
-        if (state.deviceChangeRequests.isNotEmpty()) db.deviceChangeRequestDao().upsertAll(state.deviceChangeRequests.map { it.toEntity() })
-        if (state.suppliers.isNotEmpty()) db.supplierDao().upsertAll(state.suppliers.map { it.toEntity() })
-        if (state.inventoryItems.isNotEmpty()) db.inventoryItemDao().upsertAll(state.inventoryItems.map { it.toEntity() })
-        if (state.shifts.isNotEmpty()) db.shiftDao().upsertAll(state.shifts.map { it.toEntity() })
-        if (state.equipmentStatuses.isNotEmpty()) db.equipmentStatusDao().upsertAll(state.equipmentStatuses.map { it.toEntity() })
-        if (state.operationReports.isNotEmpty()) db.operationReportDao().upsertAll(state.operationReports.map { it.toEntity() })
-        if (state.maintenanceRecords.isNotEmpty()) db.maintenanceRecordDao().upsertAll(state.maintenanceRecords.map { it.toEntity() })
-        if (state.invoices.isNotEmpty()) db.invoiceDao().upsertAll(state.invoices.map { it.toEntity() })
-        if (state.statements.isNotEmpty()) db.financialStatementDao().upsertAll(state.statements.map { it.toEntity() })
-        if (state.pettyCashFunds.isNotEmpty()) db.pettyCashFundDao().upsertAll(state.pettyCashFunds.map { it.toEntity() })
-        if (state.supplyOrders.isNotEmpty()) db.supplyOrderDao().upsertAll(state.supplyOrders.map { it.toEntity() })
+        state.beneficiaries.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.beneficiaryDao().insertAllStrict(it) }
+        state.beneficiaryRegistrations.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.beneficiaryRegistrationDao().insertAllStrict(it) }
+        state.deviceChangeRequests.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.deviceChangeRequestDao().insertAllStrict(it) }
+        state.suppliers.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.supplierDao().insertAllStrict(it) }
+        state.inventoryItems.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.inventoryItemDao().insertAllStrict(it) }
+        state.shifts.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.shiftDao().insertAllStrict(it) }
+        state.equipmentStatuses.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.equipmentStatusDao().insertAllStrict(it) }
+        state.operationReports.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.operationReportDao().insertAllStrict(it) }
+        state.maintenanceRecords.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.maintenanceRecordDao().insertAllStrict(it) }
+        state.invoices.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.invoiceDao().insertAllStrict(it) }
+        state.statements.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.financialStatementDao().insertAllStrict(it) }
+        state.pettyCashFunds.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.pettyCashFundDao().insertAllStrict(it) }
+        state.supplyOrders.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.supplyOrderDao().insertAllStrict(it) }
 
-        if (state.waterRequests.isNotEmpty()) db.waterOrderRequestDao().upsertAll(state.waterRequests.map { it.toEntity() })
-        if (state.vouchers.isNotEmpty()) db.voucherDao().upsertAll(state.vouchers.map { it.toEntity() })
-        if (state.expenses.isNotEmpty()) db.expenseDao().upsertAll(state.expenses.map { it.toEntity() })
-        if (state.purchases.isNotEmpty()) db.purchaseDao().upsertAll(state.purchases.map { it.toEntity() })
-        if (state.stockMovements.isNotEmpty()) db.stockMovementDao().upsertAll(state.stockMovements.map { it.toEntity() })
-        if (state.pettyCashRequests.isNotEmpty()) db.pettyCashRequestDao().upsertAll(state.pettyCashRequests.map { it.toEntity() })
-        if (state.pettyCashMovements.isNotEmpty()) db.pettyCashMovementDao().upsertAll(state.pettyCashMovements.map { it.toEntity() })
-        if (state.deposits.isNotEmpty()) db.depositRecordDao().upsertAll(state.deposits.map { it.toEntity() })
-        if (state.accountingEntries.isNotEmpty()) db.accountingEntryDao().upsertAll(state.accountingEntries.map { it.toEntity() })
+        state.waterRequests.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.waterOrderRequestDao().insertAllStrict(it) }
+        state.vouchers.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.voucherDao().insertAllStrict(it) }
+        state.expenses.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.expenseDao().insertAllStrict(it) }
+        state.purchases.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.purchaseDao().insertAllStrict(it) }
+        state.stockMovements.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.stockMovementDao().insertAllStrict(it) }
+        state.pettyCashRequests.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.pettyCashRequestDao().insertAllStrict(it) }
+        state.pettyCashMovements.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.pettyCashMovementDao().insertAllStrict(it) }
+        state.deposits.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.depositRecordDao().insertAllStrict(it) }
+        state.accountingEntries.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.accountingEntryDao().insertAllStrict(it) }
 
-        if (state.payments.isNotEmpty()) db.paymentDao().upsertAll(state.payments.map { it.toEntity() })
-        if (state.pumpingSessions.isNotEmpty()) db.pumpingSessionDao().upsertAll(state.pumpingSessions.map { it.toEntity() })
-        if (state.deliveries.isNotEmpty()) db.deliveryDao().upsertAll(state.deliveries.map { it.toEntity() })
-        if (state.meterReadings.isNotEmpty()) db.meterReadingDao().upsertAll(state.meterReadings.map { it.toEntity() })
+        state.payments.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.paymentDao().insertAllStrict(it) }
+        state.pumpingSessions.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.pumpingSessionDao().insertAllStrict(it) }
+        state.deliveries.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.deliveryDao().insertAllStrict(it) }
+        state.meterReadings.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.meterReadingDao().insertAllStrict(it) }
 
-        if (state.notifications.isNotEmpty()) db.notificationDao().upsertAll(state.notifications.map { it.toEntity() })
-        if (state.audit.isNotEmpty()) db.auditEntryDao().upsertAll(state.audit.map { it.toEntity() })
-        if (state.auditNotes.isNotEmpty()) db.auditNoteDao().upsertAll(state.auditNotes.map { it.toEntity() })
-        if (state.auditReports.isNotEmpty()) db.auditReportDao().upsertAll(state.auditReports.map { it.toEntity() })
+        state.notifications.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.notificationDao().insertAllStrict(it) }
+        state.audit.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.auditEntryDao().insertAllStrict(it) }
+        state.auditNotes.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.auditNoteDao().insertAllStrict(it) }
+        state.auditReports.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.auditReportDao().insertAllStrict(it) }
         if (state.executedTransactionIds.isNotEmpty()) {
             db.executedTransactionDao().insertIgnoreAll(
                 state.executedTransactionIds.distinct().map { ExecutedTransactionEntity(it) }
             )
         }
         if (state.counters.isNotEmpty()) {
-            db.counterDao().upsertAll(state.counters.map { CounterEntity(it.key, it.value) })
+            db.counterDao().insertAllStrict(state.counters.map { CounterEntity(it.key, it.value) })
         }
-        if (state.syncQueue.isNotEmpty()) db.syncQueueDao().upsertAll(state.syncQueue.map { it.toEntity() })
-        if (state.backups.isNotEmpty()) db.backupSnapshotDao().upsertAll(state.backups.map { it.toEntity() })
-        if (state.drafts.isNotEmpty()) db.draftDao().upsertAll(state.drafts.mapIndexed { i, d -> DraftEntity(i, d) })
+        state.syncQueue.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.syncQueueDao().insertAllStrict(it) }
+        state.backups.distinctBy { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.backupSnapshotDao().insertAllStrict(it) }
+        if (state.drafts.isNotEmpty()) db.draftDao().insertAllStrict(state.drafts.mapIndexed { i, d -> DraftEntity(i, d) })
     }
 
     private suspend fun applyDiffInTransaction(prev: AppState, next: AppState) {
+        applyDeletesInReverseOrder(prev, next)
+        applyCoreAndOpsChanges(prev, next)
+        applyFinanceAndAuditChanges(prev, next)
+    }
+
+    private suspend fun applyDeletesInReverseOrder(prev: AppState, next: AppState) {
         // 1. حذف السجلات المزالة بالترتيب العكسي للمفاتيح الخارجية
         diffRemovedIds(prev.backups, next.backups) { it.id }.takeIf { it.isNotEmpty() }?.let { db.backupSnapshotDao().deleteByIds(it) }
         diffRemovedIds(prev.syncQueue, next.syncQueue) { it.id }.takeIf { it.isNotEmpty() }?.let { db.syncQueueDao().deleteByIds(it) }
@@ -245,81 +252,111 @@ class RoomStateStore(private val db: WaterDatabase) {
         diffRemovedIds(prev.wells, next.wells) { it.id }.takeIf { it.isNotEmpty() }?.let { db.wellDao().deleteByIds(it) }
         diffRemovedIds(prev.users, next.users) { it.id }.takeIf { it.isNotEmpty() }?.let { db.userDao().deleteByIds(it) }
         diffRemovedIds(prev.organizations, next.organizations) { it.id }.takeIf { it.isNotEmpty() }?.let { db.organizationDao().deleteByIds(it) }
+    }
 
-        // 2. إدراج وتحديث العناصر المضافة أو المعدلة بترتيب المفاتيح الخارجية
-        diffChanged(prev.organizations, next.organizations) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.organizationDao().upsertAll(it) }
-        diffChanged(prev.users, next.users) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.userDao().upsertAll(it) }
-        diffChanged(prev.wells, next.wells) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.wellDao().upsertAll(it) }
+    private suspend fun applyCoreAndOpsChanges(prev: AppState, next: AppState) {
+        // 2. إدراج العناصر المضافة بـ INSERT OR ABORT وتحديث المعدلة بـ UPDATE OR ABORT بترتيب المفاتيح الخارجية
+        applyStrictChanges(prev.organizations, next.organizations, { it.id }, { it.toEntity() }, db.organizationDao()::insertAllStrict, db.organizationDao()::updateAllStrict)
+        applyStrictChanges(prev.users, next.users, { it.id }, { it.toEntity() }, db.userDao()::insertAllStrict, db.userDao()::updateAllStrict)
+        applyStrictChanges(prev.wells, next.wells, { it.id }, { it.toEntity() }, db.wellDao()::insertAllStrict, db.wellDao()::updateAllStrict)
 
-        diffChanged(prev.memberships, next.memberships) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.membershipDao().upsertAll(it) }
-        diffChanged(prev.invitations, next.invitations) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.invitationDao().upsertAll(it) }
-        diffChanged(prev.trustedDevices, next.trustedDevices) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.trustedDeviceDao().upsertAll(it) }
+        applyStrictChanges(prev.memberships, next.memberships, { it.id }, { it.toEntity() }, db.membershipDao()::insertAllStrict, db.membershipDao()::updateAllStrict)
+        applyStrictChanges(prev.invitations, next.invitations, { it.id }, { it.toEntity() }, db.invitationDao()::insertAllStrict, db.invitationDao()::updateAllStrict)
+        applyStrictChanges(prev.trustedDevices, next.trustedDevices, { it.id }, { it.toEntity() }, db.trustedDeviceDao()::insertAllStrict, db.trustedDeviceDao()::updateAllStrict)
 
-        diffChanged(prev.beneficiaries, next.beneficiaries) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.beneficiaryDao().upsertAll(it) }
-        diffChanged(prev.beneficiaryRegistrations, next.beneficiaryRegistrations) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.beneficiaryRegistrationDao().upsertAll(it) }
-        diffChanged(prev.deviceChangeRequests, next.deviceChangeRequests) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.deviceChangeRequestDao().upsertAll(it) }
-        diffChanged(prev.suppliers, next.suppliers) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.supplierDao().upsertAll(it) }
-        diffChanged(prev.inventoryItems, next.inventoryItems) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.inventoryItemDao().upsertAll(it) }
-        diffChanged(prev.shifts, next.shifts) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.shiftDao().upsertAll(it) }
-        diffChanged(prev.equipmentStatuses, next.equipmentStatuses) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.equipmentStatusDao().upsertAll(it) }
-        diffChanged(prev.operationReports, next.operationReports) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.operationReportDao().upsertAll(it) }
-        diffChanged(prev.maintenanceRecords, next.maintenanceRecords) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.maintenanceRecordDao().upsertAll(it) }
-        diffChanged(prev.invoices, next.invoices) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.invoiceDao().upsertAll(it) }
-        diffChanged(prev.statements, next.statements) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.financialStatementDao().upsertAll(it) }
-        diffChanged(prev.pettyCashFunds, next.pettyCashFunds) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.pettyCashFundDao().upsertAll(it) }
-        diffChanged(prev.supplyOrders, next.supplyOrders) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.supplyOrderDao().upsertAll(it) }
+        applyStrictChanges(prev.beneficiaries, next.beneficiaries, { it.id }, { it.toEntity() }, db.beneficiaryDao()::insertAllStrict, db.beneficiaryDao()::updateAllStrict)
+        applyStrictChanges(prev.beneficiaryRegistrations, next.beneficiaryRegistrations, { it.id }, { it.toEntity() }, db.beneficiaryRegistrationDao()::insertAllStrict, db.beneficiaryRegistrationDao()::updateAllStrict)
+        applyStrictChanges(prev.deviceChangeRequests, next.deviceChangeRequests, { it.id }, { it.toEntity() }, db.deviceChangeRequestDao()::insertAllStrict, db.deviceChangeRequestDao()::updateAllStrict)
+        applyStrictChanges(prev.suppliers, next.suppliers, { it.id }, { it.toEntity() }, db.supplierDao()::insertAllStrict, db.supplierDao()::updateAllStrict)
+        applyStrictChanges(prev.inventoryItems, next.inventoryItems, { it.id }, { it.toEntity() }, db.inventoryItemDao()::insertAllStrict, db.inventoryItemDao()::updateAllStrict)
+        applyStrictChanges(prev.shifts, next.shifts, { it.id }, { it.toEntity() }, db.shiftDao()::insertAllStrict, db.shiftDao()::updateAllStrict)
+        applyStrictChanges(prev.equipmentStatuses, next.equipmentStatuses, { it.id }, { it.toEntity() }, db.equipmentStatusDao()::insertAllStrict, db.equipmentStatusDao()::updateAllStrict)
+        applyStrictChanges(prev.operationReports, next.operationReports, { it.id }, { it.toEntity() }, db.operationReportDao()::insertAllStrict, db.operationReportDao()::updateAllStrict)
+        applyStrictChanges(prev.maintenanceRecords, next.maintenanceRecords, { it.id }, { it.toEntity() }, db.maintenanceRecordDao()::insertAllStrict, db.maintenanceRecordDao()::updateAllStrict)
+    }
 
-        diffChanged(prev.waterRequests, next.waterRequests) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.waterOrderRequestDao().upsertAll(it) }
-        diffChanged(prev.vouchers, next.vouchers) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.voucherDao().upsertAll(it) }
-        diffChanged(prev.expenses, next.expenses) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.expenseDao().upsertAll(it) }
-        diffChanged(prev.purchases, next.purchases) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.purchaseDao().upsertAll(it) }
-        diffChanged(prev.stockMovements, next.stockMovements) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.stockMovementDao().upsertAll(it) }
-        diffChanged(prev.pettyCashRequests, next.pettyCashRequests) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.pettyCashRequestDao().upsertAll(it) }
-        diffChanged(prev.pettyCashMovements, next.pettyCashMovements) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.pettyCashMovementDao().upsertAll(it) }
-        diffChanged(prev.deposits, next.deposits) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.depositRecordDao().upsertAll(it) }
-        diffChanged(prev.accountingEntries, next.accountingEntries) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.accountingEntryDao().upsertAll(it) }
+    private suspend fun applyFinanceAndAuditChanges(prev: AppState, next: AppState) {
+        applyStrictChanges(prev.invoices, next.invoices, { it.id }, { it.toEntity() }, db.invoiceDao()::insertAllStrict, db.invoiceDao()::updateAllStrict)
+        applyStrictChanges(prev.statements, next.statements, { it.id }, { it.toEntity() }, db.financialStatementDao()::insertAllStrict, db.financialStatementDao()::updateAllStrict)
+        applyStrictChanges(prev.pettyCashFunds, next.pettyCashFunds, { it.id }, { it.toEntity() }, db.pettyCashFundDao()::insertAllStrict, db.pettyCashFundDao()::updateAllStrict)
+        applyStrictChanges(prev.supplyOrders, next.supplyOrders, { it.id }, { it.toEntity() }, db.supplyOrderDao()::insertAllStrict, db.supplyOrderDao()::updateAllStrict)
 
-        diffChanged(prev.payments, next.payments) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.paymentDao().upsertAll(it) }
-        diffChanged(prev.pumpingSessions, next.pumpingSessions) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.pumpingSessionDao().upsertAll(it) }
-        diffChanged(prev.deliveries, next.deliveries) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.deliveryDao().upsertAll(it) }
-        diffChanged(prev.meterReadings, next.meterReadings) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.meterReadingDao().upsertAll(it) }
+        applyStrictChanges(prev.waterRequests, next.waterRequests, { it.id }, { it.toEntity() }, db.waterOrderRequestDao()::insertAllStrict, db.waterOrderRequestDao()::updateAllStrict)
+        applyStrictChanges(prev.vouchers, next.vouchers, { it.id }, { it.toEntity() }, db.voucherDao()::insertAllStrict, db.voucherDao()::updateAllStrict)
+        applyStrictChanges(prev.expenses, next.expenses, { it.id }, { it.toEntity() }, db.expenseDao()::insertAllStrict, db.expenseDao()::updateAllStrict)
+        applyStrictChanges(prev.purchases, next.purchases, { it.id }, { it.toEntity() }, db.purchaseDao()::insertAllStrict, db.purchaseDao()::updateAllStrict)
+        applyStrictChanges(prev.stockMovements, next.stockMovements, { it.id }, { it.toEntity() }, db.stockMovementDao()::insertAllStrict, db.stockMovementDao()::updateAllStrict)
+        applyStrictChanges(prev.pettyCashRequests, next.pettyCashRequests, { it.id }, { it.toEntity() }, db.pettyCashRequestDao()::insertAllStrict, db.pettyCashRequestDao()::updateAllStrict)
+        applyStrictChanges(prev.pettyCashMovements, next.pettyCashMovements, { it.id }, { it.toEntity() }, db.pettyCashMovementDao()::insertAllStrict, db.pettyCashMovementDao()::updateAllStrict)
+        applyStrictChanges(prev.deposits, next.deposits, { it.id }, { it.toEntity() }, db.depositRecordDao()::insertAllStrict, db.depositRecordDao()::updateAllStrict)
+        applyStrictChanges(prev.accountingEntries, next.accountingEntries, { it.id }, { it.toEntity() }, db.accountingEntryDao()::insertAllStrict, db.accountingEntryDao()::updateAllStrict)
 
-        diffChanged(prev.notifications, next.notifications) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.notificationDao().upsertAll(it) }
-        diffChanged(prev.audit, next.audit) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.auditEntryDao().upsertAll(it) }
-        diffChanged(prev.auditNotes, next.auditNotes) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.auditNoteDao().upsertAll(it) }
-        diffChanged(prev.auditReports, next.auditReports) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.auditReportDao().upsertAll(it) }
+        applyStrictChanges(prev.payments, next.payments, { it.id }, { it.toEntity() }, db.paymentDao()::insertAllStrict, db.paymentDao()::updateAllStrict)
+        applyStrictChanges(prev.pumpingSessions, next.pumpingSessions, { it.id }, { it.toEntity() }, db.pumpingSessionDao()::insertAllStrict, db.pumpingSessionDao()::updateAllStrict)
+        applyStrictChanges(prev.deliveries, next.deliveries, { it.id }, { it.toEntity() }, db.deliveryDao()::insertAllStrict, db.deliveryDao()::updateAllStrict)
+        applyStrictChanges(prev.meterReadings, next.meterReadings, { it.id }, { it.toEntity() }, db.meterReadingDao()::insertAllStrict, db.meterReadingDao()::updateAllStrict)
+
+        applyStrictChanges(prev.notifications, next.notifications, { it.id }, { it.toEntity() }, db.notificationDao()::insertAllStrict, db.notificationDao()::updateAllStrict)
+        applyStrictChanges(prev.audit, next.audit, { it.id }, { it.toEntity() }, db.auditEntryDao()::insertAllStrict, db.auditEntryDao()::updateAllStrict)
+        applyStrictChanges(prev.auditNotes, next.auditNotes, { it.id }, { it.toEntity() }, db.auditNoteDao()::insertAllStrict, db.auditNoteDao()::updateAllStrict)
+        applyStrictChanges(prev.auditReports, next.auditReports, { it.id }, { it.toEntity() }, db.auditReportDao()::insertAllStrict, db.auditReportDao()::updateAllStrict)
 
         val addedTxKeys = next.executedTransactionIds.distinct().filter { it !in prev.executedTransactionIds.toSet() }
         for (txKey in addedTxKeys) {
             db.executedTransactionDao().insertStrict(ExecutedTransactionEntity(txKey))
         }
 
-        val changedCounters = next.counters.entries
-            .filter { (k, v) -> prev.counters[k] != v }
+        val addedCounters = next.counters.entries
+            .filter { (k, _) -> k !in prev.counters }
             .map { CounterEntity(it.key, it.value) }
-        if (changedCounters.isNotEmpty()) db.counterDao().upsertAll(changedCounters)
+        if (addedCounters.isNotEmpty()) db.counterDao().insertAllStrict(addedCounters)
+        val updatedCounters = next.counters.entries
+            .filter { (k, v) -> k in prev.counters && prev.counters[k] != v }
+            .map { CounterEntity(it.key, it.value) }
+        if (updatedCounters.isNotEmpty()) db.counterDao().updateAllStrict(updatedCounters)
 
-        diffChanged(prev.syncQueue, next.syncQueue) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.syncQueueDao().upsertAll(it) }
-        diffChanged(prev.backups, next.backups) { it.id }.map { it.toEntity() }.takeIf { it.isNotEmpty() }?.let { db.backupSnapshotDao().upsertAll(it) }
+        applyStrictChanges(prev.syncQueue, next.syncQueue, { it.id }, { it.toEntity() }, db.syncQueueDao()::insertAllStrict, db.syncQueueDao()::updateAllStrict)
+        applyStrictChanges(prev.backups, next.backups, { it.id }, { it.toEntity() }, db.backupSnapshotDao()::insertAllStrict, db.backupSnapshotDao()::updateAllStrict)
 
         if (prev.drafts != next.drafts) {
             db.draftDao().deleteAll()
             if (next.drafts.isNotEmpty()) {
-                db.draftDao().upsertAll(next.drafts.mapIndexed { i, d -> DraftEntity(i, d) })
+                db.draftDao().insertAllStrict(next.drafts.mapIndexed { i, d -> DraftEntity(i, d) })
             }
         }
+    }
+
+    private suspend fun <D, E> applyStrictChanges(
+        prev: List<D>,
+        next: List<D>,
+        idOf: (D) -> String,
+        toEntity: (D) -> E,
+        insertAll: suspend (List<E>) -> Unit,
+        updateAll: suspend (List<E>) -> Unit
+    ) {
+        if (next.isEmpty()) return
+        if (prev.isEmpty()) {
+            insertAll(next.map(toEntity))
+            return
+        }
+        val prevById = prev.associateBy(idOf)
+        val added = ArrayList<E>()
+        val updated = ArrayList<E>()
+        for (item in next) {
+            val existing = prevById[idOf(item)]
+            if (existing == null) {
+                added.add(toEntity(item))
+            } else if (existing != item) {
+                updated.add(toEntity(item))
+            }
+        }
+        if (added.isNotEmpty()) insertAll(added)
+        if (updated.isNotEmpty()) updateAll(updated)
     }
 
     private inline fun <T> diffRemovedIds(prev: List<T>, next: List<T>, idOf: (T) -> String): List<String> {
         if (prev.isEmpty()) return emptyList()
         val nextIds = next.mapTo(HashSet(next.size)) { idOf(it) }
         return prev.mapNotNull { item -> val id = idOf(item); if (id !in nextIds) id else null }
-    }
-
-    private inline fun <T> diffChanged(prev: List<T>, next: List<T>, idOf: (T) -> String): List<T> {
-        if (next.isEmpty()) return emptyList()
-        if (prev.isEmpty()) return next
-        val prevById = prev.associateBy { idOf(it) }
-        return next.filter { item -> prevById[idOf(item)] != item }
     }
 }

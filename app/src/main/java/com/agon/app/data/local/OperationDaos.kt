@@ -25,6 +25,12 @@ interface WaterOrderRequestDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: WaterOrderRequestEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<WaterOrderRequestEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<WaterOrderRequestEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<WaterOrderRequestEntity>)
 
@@ -55,8 +61,14 @@ interface VoucherDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: VoucherEntity)
 
-    @Update
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<VoucherEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
     suspend fun update(item: VoucherEntity)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<VoucherEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<VoucherEntity>)
@@ -85,6 +97,12 @@ interface PumpingSessionDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: PumpingSessionEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<PumpingSessionEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<PumpingSessionEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<PumpingSessionEntity>)
 
@@ -112,6 +130,12 @@ interface DeliveryDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: DeliveryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<DeliveryEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<DeliveryEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<DeliveryEntity>)
 
@@ -136,6 +160,12 @@ interface MeterReadingDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: MeterReadingEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<MeterReadingEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<MeterReadingEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<MeterReadingEntity>)
 
@@ -156,6 +186,12 @@ interface EquipmentStatusDao {
 
     @Query("SELECT COUNT(*) FROM equipment_statuses")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<EquipmentStatusEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<EquipmentStatusEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<EquipmentStatusEntity>)
@@ -178,6 +214,12 @@ interface OperationReportDao {
     @Query("SELECT COUNT(*) FROM operation_reports")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<OperationReportEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<OperationReportEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<OperationReportEntity>)
 
@@ -199,6 +241,12 @@ interface MaintenanceRecordDao {
     @Query("SELECT COUNT(*) FROM maintenance_records")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<MaintenanceRecordEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<MaintenanceRecordEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<MaintenanceRecordEntity>)
 
@@ -219,6 +267,12 @@ interface ShiftDao {
 
     @Query("SELECT COUNT(*) FROM shifts")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<ShiftEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<ShiftEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<ShiftEntity>)

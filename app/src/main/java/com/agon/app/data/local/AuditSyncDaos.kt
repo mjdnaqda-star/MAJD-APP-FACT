@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import androidx.room.Upsert
 import com.agon.app.data.SyncItemStatus
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +19,12 @@ interface AppNotificationDao {
 
     @Query("SELECT COUNT(*) FROM notifications")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<AppNotificationEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<AppNotificationEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<AppNotificationEntity>)
@@ -40,6 +47,12 @@ interface AuditEntryDao {
     @Query("SELECT COUNT(*) FROM audit_entries")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<AuditEntryEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<AuditEntryEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<AuditEntryEntity>)
 
@@ -61,6 +74,12 @@ interface AuditNoteDao {
     @Query("SELECT COUNT(*) FROM audit_notes")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<AuditNoteEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<AuditNoteEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<AuditNoteEntity>)
 
@@ -81,6 +100,12 @@ interface AuditReportDao {
 
     @Query("SELECT COUNT(*) FROM audit_reports")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<AuditReportEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<AuditReportEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<AuditReportEntity>)
@@ -127,6 +152,12 @@ interface CounterDao {
     @Query("SELECT COUNT(*) FROM counters")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<CounterEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<CounterEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<CounterEntity>)
 
@@ -151,6 +182,12 @@ interface SyncQueueDao {
     @Query("SELECT COUNT(*) FROM sync_queue")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<SyncQueueEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<SyncQueueEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<SyncQueueEntity>)
 
@@ -172,6 +209,12 @@ interface BackupSnapshotDao {
     @Query("SELECT COUNT(*) FROM backups")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<BackupSnapshotEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<BackupSnapshotEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<BackupSnapshotEntity>)
 
@@ -189,6 +232,9 @@ interface DraftDao {
 
     @Query("SELECT COUNT(*) FROM drafts")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<DraftEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<DraftEntity>)

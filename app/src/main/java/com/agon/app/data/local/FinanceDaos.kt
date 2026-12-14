@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -17,6 +18,12 @@ interface SupplierDao {
 
     @Query("SELECT COUNT(*) FROM suppliers")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<SupplierEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<SupplierEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<SupplierEntity>)
@@ -39,6 +46,12 @@ interface InventoryItemDao {
     @Query("SELECT COUNT(*) FROM inventory_items")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<InventoryItemEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<InventoryItemEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<InventoryItemEntity>)
 
@@ -59,6 +72,12 @@ interface StockMovementDao {
 
     @Query("SELECT COUNT(*) FROM stock_movements")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<StockMovementEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<StockMovementEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<StockMovementEntity>)
@@ -84,6 +103,12 @@ interface ExpenseDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: ExpenseEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<ExpenseEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<ExpenseEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<ExpenseEntity>)
 
@@ -108,6 +133,12 @@ interface PurchaseDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: PurchaseEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<PurchaseEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<PurchaseEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<PurchaseEntity>)
 
@@ -129,6 +160,12 @@ interface SupplyOrderDao {
     @Query("SELECT COUNT(*) FROM supply_orders")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<SupplyOrderEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<SupplyOrderEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<SupplyOrderEntity>)
 
@@ -149,6 +186,12 @@ interface DepositRecordDao {
 
     @Query("SELECT COUNT(*) FROM deposits")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<DepositRecordEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<DepositRecordEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<DepositRecordEntity>)
@@ -180,6 +223,12 @@ interface PaymentDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertStrict(item: PaymentEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<PaymentEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<PaymentEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<PaymentEntity>)
 
@@ -200,6 +249,12 @@ interface AccountingEntryDao {
 
     @Query("SELECT COUNT(*) FROM accounting_entries")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<AccountingEntryEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<AccountingEntryEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<AccountingEntryEntity>)
@@ -222,6 +277,12 @@ interface InvoiceDao {
     @Query("SELECT COUNT(*) FROM invoices")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<InvoiceEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<InvoiceEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<InvoiceEntity>)
 
@@ -242,6 +303,12 @@ interface FinancialStatementDao {
 
     @Query("SELECT COUNT(*) FROM financial_statements")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<FinancialStatementEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<FinancialStatementEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<FinancialStatementEntity>)
@@ -264,6 +331,12 @@ interface PettyCashFundDao {
     @Query("SELECT COUNT(*) FROM petty_cash_funds")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<PettyCashFundEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<PettyCashFundEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<PettyCashFundEntity>)
 
@@ -285,6 +358,12 @@ interface PettyCashRequestDao {
     @Query("SELECT COUNT(*) FROM petty_cash_requests")
     suspend fun count(): Int
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<PettyCashRequestEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<PettyCashRequestEntity>)
+
     @Upsert
     suspend fun upsertAll(items: List<PettyCashRequestEntity>)
 
@@ -305,6 +384,12 @@ interface PettyCashMovementDao {
 
     @Query("SELECT COUNT(*) FROM petty_cash_movements")
     suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAllStrict(items: List<PettyCashMovementEntity>)
+
+    @Update(onConflict = OnConflictStrategy.ABORT)
+    suspend fun updateAllStrict(items: List<PettyCashMovementEntity>)
 
     @Upsert
     suspend fun upsertAll(items: List<PettyCashMovementEntity>)
