@@ -140,7 +140,13 @@ class AppRepository(
         isRemoteSyncConfigured = isRemoteSyncConfigured
     )
 
-    private fun commit(previous: AppState, next: AppState, resetMode: Boolean = false): Boolean {
+    /**
+     * يُستدعى بعد كل التزام محلي ناجح (عدا إعادة الضبط والاستعادة) لدفع الفروقات إلى المزامنة السحابية.
+     * يجب أن يكون سريعاً ولا يحجب؛ يُستدعى داخل قفل الحالة.
+     */
+    @Volatile var commitObserver: ((previous: AppState, next: AppState) -> Unit)? = null
+
+    private fun commit(previous: AppState, next: AppState, resetMode: Boolean = false, notify: Boolean = true): Boolean {
         _lastStorageError.value = null
         return runCatching {
             runBlocking(Dispatchers.IO) {
@@ -152,6 +158,7 @@ class AppRepository(
                 }
             }
             _state.value = next
+            if (notify && !resetMode) runCatching { commitObserver?.invoke(previous, next) }
             true
         }.getOrElse { err ->
             _lastStorageError.value = err.message ?: "خطأ في قاعدة البيانات"
@@ -165,6 +172,17 @@ class AppRepository(
         val next = transform(prev)
         if (!financialRecordsPreserved(prev, next)) return@synchronized prev
         if (commit(prev, next)) next else prev
+    }
+
+    /**
+     * تطبيق تغييرات قادمة من السحابة ذرياً على Room دون إعادة دفعها إلى السحابة.
+     * يعيد false عند فشل الالتزام (مثل قيد مفتاح خارجي لسجل لم يصل أصله بعد).
+     */
+    fun applyRemote(transform: (AppState) -> AppState): Boolean = synchronized(stateLock) {
+        val prev = _state.value
+        val next = transform(prev)
+        if (next === prev) return@synchronized true
+        commit(prev, next, notify = false)
     }
 
     /** المسار الوحيد الذي يسمح بإفراغ البيانات: إعادة الضبط الكاملة الموثقة بنسخة رجوع. */

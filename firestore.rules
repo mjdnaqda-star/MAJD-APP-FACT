@@ -1,0 +1,60 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function verified() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function wsPath(wsId) { return /databases/$(database)/documents/workspaces/$(wsId); }
+    function memberPath(wsId) { return /databases/$(database)/documents/workspaces/$(wsId)/members/$(myEmail()); }
+    function isOwner(wsId) { return verified() && exists(wsPath(wsId)) && get(wsPath(wsId)).data.ownerUid == request.auth.uid; }
+    function isMember(wsId) { return verified() && (isOwner(wsId) || exists(memberPath(wsId))); }
+    function isAdmin(wsId) {
+      return verified() && (isOwner(wsId)
+        || (exists(memberPath(wsId)) && get(memberPath(wsId)).data.role == 'admin'));
+    }
+
+    match /workspaces/{wsId} {
+      allow get: if isMember(wsId);
+      allow list: if false;
+      allow create: if verified()
+        && request.resource.data.keys().hasOnly(['ownerUid', 'ownerEmail', 'name', 'createdAt'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerEmail == myEmail()
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+
+      match /members/{memberEmail} {
+        allow get: if isAdmin(wsId) || (verified() && memberEmail == myEmail());
+        allow list: if isAdmin(wsId);
+        allow create, update: if isAdmin(wsId)
+          && memberEmail == memberEmail.lower()
+          && request.resource.data.keys().hasOnly(['email', 'role', 'addedBy', 'addedAt'])
+          && request.resource.data.email == memberEmail
+          && request.resource.data.role in ['admin', 'member']
+          && request.resource.data.addedBy == request.auth.uid
+          && request.resource.data.addedAt == request.time;
+        allow delete: if isAdmin(wsId) && memberEmail != myEmail();
+      }
+
+      match /data/{collection}/items/{docId} {
+        allow read: if isMember(wsId);
+        allow create, update: if isMember(wsId)
+          && request.resource.data.keys().hasOnly(['key', 'json', 'updatedAt', 'updatedBy', 'deviceId'])
+          && request.resource.data.key is string
+          && request.resource.data.key.size() <= 1500
+          && request.resource.data.json is string
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.deviceId is string;
+        // السجلات المالية والتدقيقية لا تُحذف من السحابة.
+        allow delete: if isMember(wsId)
+          && !(collection in ['vouchers', 'payments', 'audit', 'accountingEntries', 'executedTransactions', 'counters']);
+      }
+    }
+  }
+}
