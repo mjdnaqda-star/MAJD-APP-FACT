@@ -1532,12 +1532,13 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }
             }
         }
+        CloudSyncCard(vm)
         AppCard {
             val queue = vm.syncQueueItems()
             SectionTitle("التخزين المحلي وقائمة المزامنة (Offline-First)", Icons.Default.Sync)
-            InfoRow("وضع التشغيل الحالي", if (s.isRemoteSyncConfigured) "مربوط بخادم مزامنة" else "تخزين محلي فقط (دون خادم سحابي مربوط)")
+            InfoRow("وضع التشغيل الحالي", if (s.isRemoteSyncConfigured) "مربوط بـ Firebase Firestore" else "تخزين محلي فقط (دون خادم سحابي مربوط)")
             InfoRow("عمليات في قائمة الانتظار", queue.size.toString())
-            InfoRow("الحالة الفعلية", "جميع التعديلات محفوظة محلياً بأمان ولا تُدّعى مزامنة سحابية وهمية")
+            InfoRow("الحالة الفعلية", "جميع التعديلات تُحفظ محلياً أولاً ثم تُرفع إلى السحابة عند توفر الاتصال")
             queue.take(5).forEach { q ->
                 InfoRow("${q.entityType} · ${q.action}", "${q.status.label()} · ${formatTime(q.createdAt)}")
             }

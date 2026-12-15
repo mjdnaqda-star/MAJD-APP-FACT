@@ -2,14 +2,26 @@ name: Android CI - Build APK
 
 on:
   push:
-    branches: [ "main", "master" ]
-  pull_request:
-    branches: [ "main", "master" ]
+    branches: [ "**" ]
+    tags: [ "v*" ]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+      RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
 
     steps:
       - name: Checkout repository
@@ -39,11 +51,25 @@ jobs:
             "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           fi
 
-      - name: Prepare debug keystore
+      - name: Add Firebase config (google-services.json)
         run: |
-          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Firebase enabled for this build."
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON secret not set - APK will work offline only (no cloud sync)."
+          fi
+
+      - name: Prepare signing keystore
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "Using release keystore from secrets."
+          else
+            echo "::warning::RELEASE_KEYSTORE_BASE64 secret not set - using a temporary key. APKs from different runs cannot update each other."
+          fi
+          if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -61,11 +87,32 @@ jobs:
       - name: Run Unit Tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Build Debug and Release APKs
+        run: |
+          # Unset secrets arrive as empty strings; drop them so Gradle uses its debug-keystore fallback.
+          if [ -z "$RELEASE_STORE_FILE" ]; then
+            unset RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD
+          fi
+          ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
 
-      - name: Upload Debug APK
+      - name: Rename APKs
+        run: |
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/water-system-debug-$VERSION.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/water-system-$VERSION.apk"
+          ls -l dist
+
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: water-system-apk
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/water-system-v*.apk
+          generate_release_notes: true
