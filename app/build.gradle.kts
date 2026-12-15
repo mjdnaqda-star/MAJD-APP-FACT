@@ -28,11 +28,12 @@ android {
     }
 
     signingConfigs {
+        // في CI تأتي بيانات التوقيع من GitHub Secrets؛ محلياً يُستخدم debug.keystore.
         create("release") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            storeFile = file(System.getenv("RELEASE_STORE_FILE") ?: "${rootDir}/debug.keystore")
+            storePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: "android"
+            keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: "androiddebugkey"
+            keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: "android"
         }
         create("debugConfig") {
             storeFile = file("${rootDir}/debug.keystore")
