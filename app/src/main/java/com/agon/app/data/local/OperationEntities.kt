@@ -269,21 +269,25 @@ data class PumpingSessionEntity(
     val energyKwh: Long,
     val solarReading: String,
     val generatorHours: Long,
-    val reportSent: Boolean
+    val reportSent: Boolean,
+    val pausedAt: Long,
+    val resumedAt: Long,
+    val operatorRole: Role?,
+    val operationId: String
 )
 
 fun PumpingSession.toEntity() = PumpingSessionEntity(
     id, voucherId, wellId, seq, qty, energy, startTime, endTime, operatorName,
     meterBefore, meterAfter, note, createdAt, operatorId, status, stopReason,
     durationMinutes, energySource, fuelLiters, energyKwh, solarReading,
-    generatorHours, reportSent
+    generatorHours, reportSent, pausedAt, resumedAt, operatorRole, operationId
 )
 
 fun PumpingSessionEntity.toDomain() = PumpingSession(
     id, voucherId, wellId, seq, qty, energy, startTime, endTime, operatorName,
     meterBefore, meterAfter, note, createdAt, operatorId, status, stopReason,
     durationMinutes, energySource, fuelLiters, energyKwh, solarReading,
-    generatorHours, reportSent
+    generatorHours, reportSent, pausedAt, resumedAt, operatorRole, operationId
 )
 
 @Entity(

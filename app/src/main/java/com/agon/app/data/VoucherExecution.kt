@@ -242,7 +242,14 @@ object VoucherExecution {
                 },
                 "${v.number} · ${v.type.label()}$baseRef", now, refId = linkedBase?.id ?: v.id
             )
-        )
+        ).let { st ->
+            st.copy(
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    st, "Voucher", updated.id, "APPROVE", updated.wellId, now,
+                    sess?.deviceId.orEmpty(), key
+                )
+            )
+        }
         val next = propagateIncreaseToBase(rawNext, updated, actorId, actorName, actorRole, now)
         return ExecutionOutcome.Success(next, effect)
     }
@@ -268,7 +275,14 @@ object VoucherExecution {
                 v.type.label(), v.id, v.wellId, now,
                 "${v.number} · التوقيع الأول ${v.approverName} · الثاني ${actor.name}",
                 actor.role?.name, "نجاح")
-        )
+        ).let { st ->
+            st.copy(
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    st, "Voucher", v.id, "CO_APPROVE", v.wellId, now,
+                    state.session?.deviceId.orEmpty(), "co-approve:${v.id}"
+                )
+            )
+        }
         return ExecutionOutcome.Success(next, 0L)
     }
 
@@ -305,7 +319,14 @@ object VoucherExecution {
             executedTransactionIds = state.executedTransactionIds + key,
             audit = state.audit + AuditEntry(eid(), actor.id, actor.name, "تنفيذ صرف", v.type.label(),
                 v.id, v.wellId, now, "${v.number} · ${formatMoney(v.amount)}", actor.role?.name, "نجاح")
-        )
+        ).let { st ->
+            st.copy(
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    st, "Voucher", v.id, "DISBURSE", v.wellId, now,
+                    state.session?.deviceId.orEmpty(), key
+                )
+            )
+        }
         return ExecutionOutcome.Success(next, -v.amount)
     }
 
@@ -385,7 +406,14 @@ object VoucherExecution {
                 previousStatus = v.status.label(), newStatus = "تم الاستلام المخزني",
                 deviceId = sess?.deviceId.orEmpty(), sessionId = sess?.sessionId.orEmpty()
             )
-        )
+        ).let { st ->
+            st.copy(
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    st, "Voucher", v.id, "RECEIVE_GOODS", v.wellId, now,
+                    sess?.deviceId.orEmpty(), key
+                )
+            )
+        }
         return ExecutionOutcome.Success(next, 0L)
     }
 }
@@ -449,7 +477,14 @@ object DeliveryExecution {
                 eid(), actor.id, actor.name, "تسليم دفعة", "سند", voucherId, v.wellId, now,
                 "$deliveryNo · $qty ${v.unit}", actor.role?.name, "نجاح"
             )
-        )
+        ).let { st ->
+            st.copy(
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    st, "Delivery", deliveryId, "CREATE", v.wellId, now,
+                    state.session?.deviceId.orEmpty(), key
+                )
+            )
+        }
         return DeliveryOutcome.Success(next, deliveryId)
     }
 }

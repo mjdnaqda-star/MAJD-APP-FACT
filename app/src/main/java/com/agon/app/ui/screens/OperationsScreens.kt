@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -254,7 +255,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
 
 /* ============================ تفاصيل السند ================================ */
 @Composable
-fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit, onNavigate: (String) -> Unit = {}) {
     val s by vm.state.collectAsState()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -442,8 +443,23 @@ fun VoucherDetailScreen(vm: AppViewModel, onBack: () -> Unit) {
             SectionTitle("الضخ المرتبط بكمية السند", Icons.Default.WaterDrop)
             InfoRow("المطلوب / المنفذ / المتبقي", "${v.requestedQty} / ${v.pumpedQty} / ${v.pumpRemaining} ${v.unit}")
             InfoRow("الجلسات المسجلة", vm.pumpingSessions(v.id).size.toString())
-            if (v.pumpingLocked) StatusChip("كمية الضخ نفدت — العملية معتمدة ولا يمكن التحكم بها", Success)
-            vm.pumpingSessions(v.id).forEach { ps -> InfoRow("جلسة ${ps.seq} · ${ps.qty} ${v.unit}", formatTime(ps.createdAt)) }
+            if (v.pumpingLocked) StatusChip("كمية الضخ نفدت — العملية مكتملة ولا يمكن التحكم بها", Success)
+            vm.pumpingSessions(v.id).forEach { ps ->
+                InfoRow("جلسة ${ps.seq} · ${ps.qty} ${v.unit} · ${ps.statusLabelAr()}", formatTime(ps.createdAt))
+            }
+            if (vm.allowed(Res.PUMPING, Cap.EXECUTE, v.wellId) &&
+                v.type.category() == VoucherCategory.WATER_SALE &&
+                v.status == VoucherStatus.APPROVED &&
+                !vm.isConsolidatedIncrease(v) &&
+                !v.pumpingLocked && v.pumpRemaining > 0
+            ) {
+                PrimaryButton(
+                    "الضخ",
+                    { vm.selectPumpingVoucher(v.id); onNavigate(Routes.PUMPING) },
+                    modifier = Modifier.testTag("btn_detail_pump_${v.id}"),
+                    icon = Icons.Default.WaterDrop
+                )
+            }
         }
         AppCard {
             SectionTitle("التوزيع والتسليم", Icons.Default.LocalShipping)
@@ -659,6 +675,16 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     val pumpable = vm.pumpableVouchers()
     val running = vm.runningSessions()
     val locked = vm.visibleVouchers().filter { it.pumpingLocked }
+    val preselectedVoucherId by vm.selectedPumpingVoucherId.collectAsState()
+
+    LaunchedEffect(preselectedVoucherId, pumpable) {
+        val candidate = preselectedVoucherId?.takeIf { id -> pumpable.any { it.id == id } }
+        if (candidate != null && voucherId != candidate) {
+            voucherId = candidate
+            val target = vm.voucher(candidate)
+            if (target != null) qty = target.pumpRemaining.toString()
+        }
+    }
 
     FormScreen("الضخ والتشغيل", "نوع تشغيل البئر: ${energy.label()} — السندات المعتمدة تظهر مباشرة للتنفيذ على دفعات حتى الصفر") {
         if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -670,25 +696,35 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 AppCard {
                     InfoRow(v.number, v.beneficiaryName)
                     val vSessions = vm.pumpingSessions(v.id)
-                    val pStateLabel = v.pumpingWorkStatus(
-                        hasRunningSession = vSessions.any { it.status == "RUNNING" },
-                        hasPausedSession = vSessions.any { it.status == "PAUSED" }
-                    )
-                    InfoRow("حالة التشغيل", pStateLabel)
+                    val pStateLabel = when {
+                        v.pumpingLocked || v.pumpRemaining == 0 -> "مكتمل"
+                        vSessions.any { it.status == "RUNNING" } -> "قيد التنفيذ"
+                        vSessions.any { it.status == "PAUSED" } -> "متوقف مؤقتاً"
+                        v.pumpedQty > 0 -> "قيد التنفيذ (جزئي)"
+                        else -> "انتظار"
+                    }
+                    InfoRow("مرحلة الضخ", pStateLabel)
                     InfoRow("المطلوب / المنفذ / المتبقي", "${v.requestedQty} / ${v.pumpedQty} / ${v.pumpRemaining} ${v.unit}")
+                    InfoRow("المسلّم / المتاح للتسليم", "${v.deliveredQty} / ${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}")
                     val incs = vm.linkedIncreasesFor(v.id)
                     if (incs.isNotEmpty()) {
                         InfoRow("زيادات مدمجة", incs.joinToString("، ") { "${it.number} (+${it.requestedQty})" })
                     }
                     InfoRow("جلسات الضخ المسجلة", vSessions.size.toString())
-                    if (vm.buttonAllowed("عرض المهمة")) SecondaryButton("اختيار للضخ", {
+                    if (vm.buttonAllowed("اختيار للضخ")) SecondaryButton("اختيار للضخ", {
                         voucherId = v.id
+                        vm.selectPumpingVoucher(v.id)
                         qty = v.pumpRemaining.toString()
                         vm.showToast("تم اختيار ${v.number} — المتبقي ${v.pumpRemaining} ${v.unit}")
-                    }, icon = Icons.Default.PlayArrow)
+                    }, modifier = Modifier.testTag("btn_select_pump_${v.id}"), icon = Icons.Default.PlayArrow)
                     if (vm.buttonAllowed("عرض السند المرتبط")) SecondaryButton("عرض السند المرتبط", {
                         vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL)
                     }, icon = Icons.Default.Receipt)
+                    if (vm.canNavigate(Routes.DELIVERY) && v.pumpedQty > v.deliveredQty) {
+                        SecondaryButton("التوزيع والتسليم (${v.pumpedQty - v.deliveredQty} ${v.unit})", {
+                            onNavigate(Routes.DELIVERY)
+                        }, icon = Icons.Default.LocalShipping)
+                    }
                     if (vm.buttonAllowed("تسجيل الكمية المتبقية") && v.pumpRemaining > 0)
                         SecondaryButton("تسجيل الكمية المتبقية", { remainingFor = v.id; remainingNote = "" }, icon = Icons.Default.Inventory)
                 }
@@ -697,9 +733,13 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
 
         if (vm.buttonAllowed("بدء عملية الضخ") && running.isEmpty()) AppCard {
             SectionTitle("بدء عملية الضخ", Icons.Default.PlayArrow)
-            DropdownPicker("السند المعتمد الجاهز للضخ", pumpable.map { it.id to "${it.number} · ${it.beneficiaryName} · متبقي ${it.pumpRemaining} ${it.unit}" }, voucherId, { voucherId = it })
+            DropdownPicker("السند المعتمد الجاهز للضخ", pumpable.map { it.id to "${it.number} · ${it.beneficiaryName} · متبقي ${it.pumpRemaining} ${it.unit}" }, voucherId, {
+                voucherId = it
+                vm.selectPumpingVoucher(it)
+            })
             val selected = voucherId?.let { vm.voucher(it) }
             if (selected != null) {
+                InfoRow("حالة الضخ الحالية", selected.pumpingWorkStatus(false, false))
                 InfoRow("المطلوب / المنفذ / المتبقي", "${selected.requestedQty} / ${selected.pumpedQty} / ${selected.pumpRemaining} ${selected.unit}")
                 LaunchedEffect(selected.id) { if (qty.isBlank()) qty = selected.pumpRemaining.toString() }
             }
@@ -709,7 +749,7 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             PrimaryButton("بدء عملية الضخ", {
                 val e = vm.startPumping(voucherId ?: "", meterBefore, energySource)
                 if (e != null) msg = e else { msg = null; vm.showToast("بدأت عملية الضخ — سجّل الكمية عند الإيقاف") }
-            }, icon = Icons.Default.PlayArrow, enabled = voucherId != null)
+            }, modifier = Modifier.testTag("btn_start_pumping"), icon = Icons.Default.PlayArrow, enabled = voucherId != null)
             Text("لا يبدأ الضخ قبل اعتماد السند، ويمكن إيقاف الجلسة واستئناف دفعات إضافية حتى نفاذ الكمية.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -720,24 +760,41 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             val isPaused = session.status == "PAUSED"
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 SectionTitle("إدارة جلسة الضخ الجارية", Icons.Default.Pause)
-                StatusChip(if (isPaused) "متوقف مؤقتاً" else "قيد الضخ", if (isPaused) Warning else Success)
+                StatusChip(session.statusLabelAr(), if (isPaused) Warning else Success)
             }
             InfoRow("الجلسة / السند", "${session.seq} · ${v?.number ?: "-"}")
-            InfoRow("المتبقي قبل التنفيذ", "${v?.pumpRemaining ?: 0} ${v?.unit ?: ""}")
+            InfoRow("المنفّذ", "${session.operatorName} (${session.operatorRole?.label() ?: "-"})")
+            InfoRow("وقت بدء الضخ", formatTime(session.startTime))
+            if (session.pausedAt > 0L) InfoRow("وقت الإيقاف المؤقت", formatTime(session.pausedAt))
+            if (session.resumedAt > 0L) InfoRow("وقت استئناف الضخ", formatTime(session.resumedAt))
+            InfoRow("المطلوب / المنفذ سابقاً / المتبقي", "${v?.requestedQty ?: 0} / ${v?.pumpedQty ?: 0} / ${v?.pumpRemaining ?: 0} ${v?.unit ?: ""}")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!isPaused) {
                     SecondaryButton("إيقاف مؤقت للضخ", {
                         val e = vm.pausePumping(session.id, stopReason.ifBlank { "إيقاف مؤقت للضخ" })
                         if (e != null) msg = e else { msg = null; vm.showToast("تم إيقاف الجلسة مؤقتاً") }
-                    }, modifier = Modifier.weight(1f), icon = Icons.Default.Pause)
+                    }, modifier = Modifier.weight(1f).testTag("btn_pause_pumping"), icon = Icons.Default.Pause)
                 } else {
                     PrimaryButton("استئناف الضخ", {
                         val e = vm.resumePumping(session.id)
                         if (e != null) msg = e else { msg = null; vm.showToast("تم استئناف الضخ") }
-                    }, modifier = Modifier.weight(1f), icon = Icons.Default.PlayArrow)
+                    }, modifier = Modifier.weight(1f).testTag("btn_resume_pumping"), icon = Icons.Default.PlayArrow)
                 }
             }
-            AppTextField(qty, { qty = it }, "تسجيل الكمية المضخوخة فعلياً", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
+            AppTextField(qty, { qty = it }, "تسجيل الكمية المضخوخة فعلياً", modifier = Modifier.testTag("input_pump_qty"), icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
+            val enteredQty = qty.toIntOrNull()
+            if (v != null && enteredQty != null) {
+                val nextRemaining = v.pumpRemaining - enteredQty
+                if (enteredQty <= 0 || nextRemaining < 0) {
+                    Text(
+                        "تحذير: الكمية المدخلة تتجاوز المتبقي (${v.pumpRemaining} ${v.unit}) أو غير صالحة.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else {
+                    InfoRow("الكمية المتبقية بعد الحفظ", "$nextRemaining ${v.unit}")
+                }
+            }
             AppTextField(meterAfter, { meterAfter = it }, "تسجيل قراءة العداد بعد", icon = Icons.Default.ListAlt)
             if (vm.buttonAllowed("تسجيل سبب التوقف")) AppTextField(stopReason, { stopReason = it }, "تسجيل سبب التوقف")
             if (vm.buttonAllowed("تسجيل ساعات التشغيل")) AppTextField(duration, { duration = it }, "تسجيل ساعات التشغيل (بالدقائق)", keyboardType = KeyboardType.Number)
@@ -766,7 +823,7 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     duration = ""; fuel = ""; kwh = ""; solar = ""; generatorHours = ""
                     vm.showToast("سُجّلت الكمية المنفذة والمتبقية والقراءات")
                 }
-            }, icon = Icons.Default.Check)
+            }, modifier = Modifier.testTag("btn_complete_pumping"), icon = Icons.Default.Check)
         }
 
         // مسار الجلسة الواحدة (بدء + إنهاء في خطوة واحدة) للتوافق مع التشغيل السريع
@@ -820,14 +877,19 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             s.pumpingSessions.filter { it.wellId == vm.wellId }.sortedByDescending { it.createdAt }.take(12).forEach { ps ->
                 val v = s.vouchers.firstOrNull { it.id == ps.voucherId }
                 AppCard {
-                    InfoRow("جلسة ${ps.seq} · ${v?.number ?: "-"}", "${ps.qty} ${v?.unit ?: ""} · ${ps.status}")
+                    InfoRow("جلسة ${ps.seq} · ${v?.number ?: "-"}", "${ps.qty} ${v?.unit ?: ""} · ${ps.statusLabelAr()}")
                     InfoRow("القراءة قبل / بعد", "${ps.meterBefore.ifBlank { "-" }} / ${ps.meterAfter.ifBlank { "-" }}")
                     InfoRow("المصدر / ساعات التشغيل", "${ps.energy.label()} · ${ps.durationMinutes} دقيقة")
                     if (ps.energy == EnergyType.DIESEL || ps.energy == EnergyType.HYBRID) InfoRow("الوقود / ساعات المولد", "${formatMoney(ps.fuelLiters)} لتر · ${ps.generatorHours}")
                     if (ps.energy == EnergyType.GRID || ps.energy == EnergyType.HYBRID) InfoRow("الكهرباء", "${formatMoney(ps.energyKwh)} kWh")
                     if (ps.energy == EnergyType.SOLAR || ps.energy == EnergyType.HYBRID) InfoRow("قراءة الألواح", ps.solarReading.ifBlank { "-" })
-                    InfoRow("المشغّل / الوقت", "${ps.operatorName} · ${formatTime(ps.createdAt)}")
+                    InfoRow("المنفّذ / الدور", "${ps.operatorName} · ${ps.operatorRole?.label() ?: "-"}")
+                    InfoRow("البدء / الانتهاء", "${formatTime(ps.startTime)} / ${if (ps.endTime > 0L) formatTime(ps.endTime) else "-"}")
+                    if (ps.pausedAt > 0L || ps.resumedAt > 0L) {
+                        InfoRow("توقف مؤقت / استئناف", "${if (ps.pausedAt > 0L) formatTime(ps.pausedAt) else "-"} / ${if (ps.resumedAt > 0L) formatTime(ps.resumedAt) else "-"}")
+                    }
                     if (ps.stopReason.isNotBlank()) InfoRow("سبب التوقف", ps.stopReason)
+                    if (ps.note.isNotBlank()) InfoRow("ملاحظات", ps.note)
                 }
             }
         }
@@ -876,7 +938,7 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
 
 /* ========================== التسليم والتحصيل ============================== */
 @Composable
-fun DeliveryScreen(vm: AppViewModel) {
+fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
     val s by vm.state.collectAsState()
     var voucherId by remember { mutableStateOf<String?>(null) }
     var qty by remember { mutableStateOf("") }
@@ -893,6 +955,8 @@ fun DeliveryScreen(vm: AppViewModel) {
             } else {
                 candidates.forEach { cv ->
                     val canDeliverNow = cv.pumpedQty > cv.deliveredQty
+                    val canPumpNow = vm.allowed(Res.PUMPING, Cap.EXECUTE, cv.wellId) &&
+                        cv.status == VoucherStatus.APPROVED && !cv.pumpingLocked && cv.pumpRemaining > 0
                     val incs = vm.linkedIncreasesFor(cv.id)
                     AppCard {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -903,6 +967,12 @@ fun DeliveryScreen(vm: AppViewModel) {
                         InfoRow("المطلوب / المضخوخ / المسلّم", "${cv.requestedQty} / ${cv.pumpedQty} / ${cv.deliveredQty} ${cv.unit}")
                         if (incs.isNotEmpty()) {
                             InfoRow("زيادات مدمجة", incs.joinToString("، ") { "${it.number} (+${it.requestedQty})" })
+                        }
+                        if (canPumpNow) {
+                            SecondaryButton("الضخ", {
+                                vm.selectPumpingVoucher(cv.id)
+                                onNavigate(Routes.PUMPING)
+                            }, modifier = Modifier.testTag("btn_delivery_pump_${cv.id}"), icon = Icons.Default.WaterDrop)
                         }
                         if (canDeliverNow && vm.allowed(Res.DELIVERY, Cap.CREATE)) {
                             SecondaryButton("اختيار لتسجيل دفعة تسليم", {

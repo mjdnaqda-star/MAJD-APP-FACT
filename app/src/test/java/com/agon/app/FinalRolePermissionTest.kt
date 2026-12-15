@@ -256,7 +256,7 @@ class FinalRolePermissionTest {
             Role.ACCOUNTANT to setOf(Routes.DASHBOARD, Routes.FINANCE, Routes.VOUCHERS, Routes.AUDIT),
             Role.TREASURER to setOf(Routes.DASHBOARD, Routes.VOUCHERS, Routes.FINANCE, Routes.DELIVERY, Routes.BENEFICIARIES),
             Role.OPERATOR to setOf(Routes.DASHBOARD, Routes.VOUCHERS, Routes.PUMPING, Routes.MAINTENANCE),
-            Role.DISTRIBUTOR to setOf(Routes.DASHBOARD, Routes.VOUCHERS, Routes.DELIVERY),
+            Role.DISTRIBUTOR to setOf(Routes.DASHBOARD, Routes.VOUCHERS, Routes.PUMPING, Routes.DELIVERY),
             Role.AUDITOR to setOf(Routes.DASHBOARD, Routes.VOUCHERS, Routes.FINANCE, Routes.AUDIT)
         )
         expected.forEach { (role, mustShow) ->

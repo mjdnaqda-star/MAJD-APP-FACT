@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.agon.app.data.AppSettings
 import com.agon.app.data.Role
+import com.agon.app.data.SecurityManager
 import com.agon.app.data.Session
 import com.agon.app.data.defaultFeatures
 import com.agon.app.data.defaultRoleFeatures
@@ -26,6 +27,7 @@ val Context.waterPreferencesDataStore: DataStore<Preferences> by preferencesData
 
 /**
  * تفضيلات وإعدادات التطبيق في DataStore فقط — مفصولة تماماً عن السجلات المالية والتشغيلية في Room.
+ * الجلسة النشطة تُحفظ مشفّرة عبر AES-256-GCM ولا تُخزن كنص صريح.
  */
 data class AppPreferences(
     val schemaVersion: Int = 1,
@@ -45,6 +47,7 @@ class PreferencesRepository(private val context: Context) {
         val LEGACY_APP_STATE = stringPreferencesKey("app_state")
         val SCHEMA_VERSION = intPreferencesKey("pref_schema_version")
         val SESSION = stringPreferencesKey("pref_session_json")
+        val ENCRYPTED_SESSION = stringPreferencesKey("pref_encrypted_session")
         val FEATURES = stringPreferencesKey("pref_features_json")
         val ROLE_FEATURES = stringPreferencesKey("pref_role_features_json")
         val SETTINGS = stringPreferencesKey("pref_settings_json")
@@ -73,10 +76,12 @@ class PreferencesRepository(private val context: Context) {
         val mergedFeatures = defaultFeatures() + appPrefs.features
         context.waterPreferencesDataStore.edit { prefs ->
             prefs[Keys.SCHEMA_VERSION] = appPrefs.schemaVersion
+            prefs.remove(Keys.SESSION)
             if (appPrefs.session != null) {
-                prefs[Keys.SESSION] = json.encodeToString(Session.serializer(), appPrefs.session)
+                val raw = json.encodeToString(Session.serializer(), appPrefs.session)
+                prefs[Keys.ENCRYPTED_SESSION] = SecurityManager.encryptSessionPayload(context, raw)
             } else {
-                prefs.remove(Keys.SESSION)
+                prefs.remove(Keys.ENCRYPTED_SESSION)
             }
             prefs[Keys.FEATURES] = json.encodeToString(featuresSerializer, mergedFeatures)
             prefs[Keys.ROLE_FEATURES] = json.encodeToString(roleFeaturesSerializer, sanitizedRoleFeatures)
@@ -93,10 +98,12 @@ class PreferencesRepository(private val context: Context) {
         val mergedFeatures = defaultFeatures() + appPrefs.features
         context.waterPreferencesDataStore.edit { prefs ->
             prefs[Keys.SCHEMA_VERSION] = appPrefs.schemaVersion
+            prefs.remove(Keys.SESSION)
             if (appPrefs.session != null) {
-                prefs[Keys.SESSION] = json.encodeToString(Session.serializer(), appPrefs.session)
+                val raw = json.encodeToString(Session.serializer(), appPrefs.session)
+                prefs[Keys.ENCRYPTED_SESSION] = SecurityManager.encryptSessionPayload(context, raw)
             } else {
-                prefs.remove(Keys.SESSION)
+                prefs.remove(Keys.ENCRYPTED_SESSION)
             }
             prefs[Keys.FEATURES] = json.encodeToString(featuresSerializer, mergedFeatures)
             prefs[Keys.ROLE_FEATURES] = json.encodeToString(roleFeaturesSerializer, sanitizedRoleFeatures)
@@ -110,7 +117,11 @@ class PreferencesRepository(private val context: Context) {
 
     private fun decodePreferences(prefs: Preferences): AppPreferences {
         val schemaVersion = prefs[Keys.SCHEMA_VERSION] ?: 1
-        val session = prefs[Keys.SESSION]?.let {
+        val encryptedRaw = prefs[Keys.ENCRYPTED_SESSION]?.let {
+            SecurityManager.decryptSessionPayload(context, it)
+        }
+        val sessionJson = encryptedRaw ?: prefs[Keys.SESSION]
+        val session = sessionJson?.let {
             runCatching { json.decodeFromString(Session.serializer(), it) }.getOrNull()
         }
         val features = prefs[Keys.FEATURES]?.let {

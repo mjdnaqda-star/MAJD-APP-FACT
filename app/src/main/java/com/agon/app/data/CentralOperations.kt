@@ -141,8 +141,9 @@ data class CentralOperation(
         return when {
             nextResponsibleRole == role -> true
             role == Role.DISTRIBUTOR && isWaterSale && !isConsolidated &&
-                stage in setOf(OperationStage.PUMPING_ACTIVE, OperationStage.PUMPING_PAUSED, OperationStage.DELIVERING) &&
-                executedQty > deliveredQty -> true
+                (executedQty > deliveredQty ||
+                    (stage in setOf(OperationStage.TRANSFERRED_TO_PUMPING, OperationStage.PUMPING_ACTIVE, OperationStage.PUMPING_PAUSED) &&
+                        remainingQty > 0 && assignedOperatorId == null)) -> true
             role == Role.TREASURER && isWaterSale && !isConsolidated && remainingAmount > 0L &&
                 approvedAt > 0L -> true
             role == Role.TREASURER && isPurchase && stage == OperationStage.PURCHASE_AWAITING_RECEIPT &&
@@ -279,7 +280,7 @@ object CentralOperations {
                     title = "$psStatusLabel (جلسة ${ps.seq})",
                     actorId = ps.operatorId.ifBlank { v.assignedOperatorId.orEmpty() },
                     actorName = ps.operatorName,
-                    actorRole = Role.OPERATOR,
+                    actorRole = ps.operatorRole ?: Role.OPERATOR,
                     at = if (ps.endTime > 0L) ps.endTime else ps.startTime,
                     fromStage = "مضخوخ $beforeQ",
                     toStage = "مضخوخ $runningPumped / ${v.requestedQty}",
@@ -370,7 +371,7 @@ object CentralOperations {
                 OperationStage.REJECTED, OperationStage.CANCELLED, OperationStage.COMPLETED -> null
                 OperationStage.UNDER_REVIEW -> v.requiredApproverRole ?: approverRoleFor(v.type, v.creatorRole)
                 OperationStage.TRANSFERRED_TO_PUMPING, OperationStage.PUMPING_ACTIVE, OperationStage.PUMPING_PAUSED ->
-                    Role.OPERATOR
+                    sessions.lastOrNull()?.operatorRole ?: Role.OPERATOR
                 OperationStage.DELIVERING -> Role.DISTRIBUTOR
                 OperationStage.AWAITING_COLLECTION -> Role.TREASURER
                 OperationStage.EXPENSE_AWAITING_APPROVAL, OperationStage.PURCHASE_AWAITING_APPROVAL -> {

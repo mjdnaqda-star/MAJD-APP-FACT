@@ -76,8 +76,8 @@ class RoleScreenMapTest {
         val distMenu = allScreens.filter { it.showInDrawer && canOpen(distributor, it.route) }.map { it.route }
         assertTrue(Routes.DELIVERY in distMenu)
         assertTrue(Routes.VOUCHERS in distMenu)
+        assertTrue(Routes.PUMPING in distMenu)
         assertFalse(Routes.FINANCE in distMenu)
-        assertFalse(Routes.PUMPING in distMenu)
 
         val accountant = stateFor(Role.ACCOUNTANT)
         val accMenu = allScreens.filter { it.showInDrawer && canOpen(accountant, it.route) }.map { it.route }

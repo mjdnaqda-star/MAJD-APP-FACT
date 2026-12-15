@@ -239,12 +239,14 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             }
             Role.DISTRIBUTOR -> {
                 val readyDelivery = vm.readyForDeliveryVouchers()
+                val readyPump = vm.pumpableVouchers()
                 val wellDeliveries = s.deliveries.filter { it.wellId == vm.wellId }
                 val readyNowCount = readyDelivery.count { it.pumpedQty > it.deliveredQty }
                 val waitingPumpCount = readyDelivery.count { it.pumpedQty <= it.deliveredQty }
                 AppCard {
-                    SectionTitle("لوحة التوزيع", Icons.Default.LocalShipping)
+                    SectionTitle("لوحة التوزيع والضخ", Icons.Default.LocalShipping)
                     InfoRow("البئر", well?.name ?: "-")
+                    InfoRow("سندات جاهزة للضخ", readyPump.size.toString())
                     InfoRow("سندات معتمدة للتوزيع", readyDelivery.size.toString())
                     InfoRow("جاهز للتسليم الفعلي / بانتظار الضخ", "$readyNowCount / $waitingPumpCount")
                     InfoRow("المضخوخ المتاح للتسليم", readyDelivery.sumOf { (it.pumpedQty - it.deliveredQty).coerceAtLeast(0) }.toString())
@@ -253,14 +255,17 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     Triple("المسلّم", sum.delivered.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
+                    Triple("الضخ", Routes.PUMPING, Icons.Default.WaterDrop),
                     Triple("التوزيع والتسليم", Routes.DELIVERY, Icons.Default.LocalShipping),
                     Triple("سندات المياه", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("الإشعارات", Routes.NOTIFICATIONS, Icons.Default.Notifications),
                     Triple("الإعدادات", Routes.SETTINGS, Icons.Default.Settings)))
-                SectionTitle("سندات معتمدة جاهزة للتوزيع على دفعات", Icons.Default.ListAlt)
-                if (readyDelivery.isEmpty()) EmptyState("لا توجد سندات معتمدة للتوزيع في هذا البئر حالياً.")
+                SectionTitle("سندات معتمدة جاهزة للضخ والتوزيع", Icons.Default.ListAlt)
+                if (readyDelivery.isEmpty()) EmptyState("لا توجد سندات معتمدة للتشغيل والتوزيع في هذا البئر حالياً.")
                 readyDelivery.take(6).forEach { v ->
                     val canDeliverNow = v.pumpedQty > v.deliveredQty
+                    val canPumpNow = vm.allowed(Res.PUMPING, Cap.EXECUTE, v.wellId) &&
+                        v.status == VoucherStatus.APPROVED && !v.pumpingLocked && v.pumpRemaining > 0
                     val incs = vm.linkedIncreasesFor(v.id)
                     AppCard {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -274,6 +279,12 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SecondaryButton("التفاصيل", { vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL) }, modifier = Modifier.weight(1f), icon = Icons.Default.Visibility)
+                            if (canPumpNow) {
+                                Button(
+                                    onClick = { vm.selectPumpingVoucher(v.id); onNavigate(Routes.PUMPING) },
+                                    modifier = Modifier.weight(1f).testTag("btn_dist_pump_${v.id}")
+                                ) { Text("الضخ") }
+                            }
                             Button(onClick = { onNavigate(Routes.DELIVERY) }, modifier = Modifier.weight(1f)) { Text("التوزيع") }
                         }
                     }

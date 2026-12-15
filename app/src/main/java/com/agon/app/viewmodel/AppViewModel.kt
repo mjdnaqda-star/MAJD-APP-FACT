@@ -11,8 +11,10 @@ import kotlinx.coroutines.launch
 import java.security.SecureRandom
 import java.util.UUID
 
-class AppViewModel(app: Application) : AndroidViewModel(app) {
-    private val repo = AppRepository(app.applicationContext)
+class AppViewModel @JvmOverloads constructor(
+    app: Application,
+    private val repo: AppRepository = AppRepository(app.applicationContext)
+) : AndroidViewModel(app) {
     val state: StateFlow<AppState> = repo.state
     val isStorageReady: StateFlow<Boolean> = repo.isReady
     private val secureRandom = SecureRandom()
@@ -20,8 +22,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
     private val _selectedVoucherId = MutableStateFlow<String?>(null)
+    private val _selectedPumpingVoucherId = MutableStateFlow<String?>(null)
     private val _runningSessionId = MutableStateFlow<String?>(null)
     val selectedVoucherId: StateFlow<String?> = _selectedVoucherId.asStateFlow()
+    val selectedPumpingVoucherId: StateFlow<String?> = _selectedPumpingVoucherId.asStateFlow()
     private val _diagnostics = MutableStateFlow<List<String>>(emptyList())
     val diagnostics: StateFlow<List<String>> = _diagnostics.asStateFlow()
     private val _blockedDeviceUserId = MutableStateFlow<String?>(null)
@@ -32,11 +36,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val currentDeviceId: String by lazy { SecurityManager.getOrCreateDeviceToken(app.applicationContext) }
     val currentDeviceLabel: String by lazy { SecurityManager.deviceLabel() }
 
-    init { viewModelScope.launch { repo.load() } }
+    init {
+        if (!repo.isReady.value) {
+            viewModelScope.launch { repo.load() }
+        }
+    }
 
     fun showToast(msg: String?) { _toast.value = msg }
     fun clearToast() { _toast.value = null }
     fun selectVoucher(id: String?) { _selectedVoucherId.value = id }
+    fun selectPumpingVoucher(id: String?) { _selectedPumpingVoucherId.value = id }
 
     /* ----------------------------- الجلسة والصلاحيات ---------------------------- */
     val session: Session? get() = state.value.session
@@ -112,6 +121,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ) {
                 repo.mutate { st -> st.copy(session = null) }
                 _selectedVoucherId.value = null
+                _selectedPumpingVoucherId.value = null
                 _toast.value = "تم إنهاء الجلسة تلقائياً لعدم تطابق الجهاز الموثوق"
                 return
             }
@@ -125,6 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ))
             }
             _selectedVoucherId.value = null
+            _selectedPumpingVoucherId.value = null
             _toast.value = "انتهت مهلة الجلسة — يرجى تسجيل الدخول مجدداً"
             return
         }
@@ -207,7 +218,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             )
         }
-        return repo.lastStorageError.value?.let { "تعذر حفظ البئر: رمز البئر مكرر أو مرتبط بمؤسسة غير صالحة" }
+        return repo.lastStorageError.value?.let { "تعذر حفظ جلسة الدخول: تعارض في بيانات المستخدم أو الجهاز" }
     }
 
     private fun expire(s: AppState): AppState {
@@ -222,6 +233,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             s.copy(session = null, audit = s.audit + audit("تسجيل خروج", "الجلسة", session?.userId ?: "-", well = null))
         }
         _selectedVoucherId.value = null
+        _selectedPumpingVoucherId.value = null
     }
 
     fun membershipsForSession() = state.value.memberships.filter {
@@ -273,7 +285,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 notifications = s.notifications + notify("بئر جديد", well.name, listOf(Role.DEVELOPER, Role.MANAGER), well.id)
             )
         }
-        return repo.lastStorageError.value?.let { "تعذر حفظ السند: رقم السند مكرر أو البيانات غير صالحة" }
+        return repo.lastStorageError.value?.let { "تعذر حفظ البئر: رمز البئر مكرر أو مرتبط بمؤسسة غير صالحة" }
     }
 
     fun updateWell(well: Well): String? {
@@ -423,17 +435,100 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
-    /** استعادة الوصول: يجب أن يطابق رمز دعوة مقبول سابقًا لنفس الهاتف. */
+    /** استعادة الوصول برمز الدعوة: التحقق من رمز دعوة مقبول سابقاً مع حفظ معرّف المستخدم وسجلاته. */
     fun recoverAccess(phoneRaw: String, codeRaw: String, newPassword: String): String? {
         val phone = phoneRaw.trim(); val code = codeRaw.trim().uppercase()
-        val user = state.value.users.firstOrNull { it.phone == phone || it.loginId == phone } ?: return "لا يوجد حساب بهذا الرقم"
+        val user = state.value.users.firstOrNull { it.phone == phone || it.loginId == phone }
+            ?: return "لا يوجد حساب بهذا الرقم"
+        if (!user.active) return "الحساب موقوف — راجع الإدارة"
         val inv = state.value.invitations.firstOrNull { it.code.equals(code, ignoreCase = true) }
             ?: return "رمز الدعوة السابق غير صحيح"
         if (inv.phone != phone) return "الرمز غير مرتبط بهذا الرقم"
         if (inv.status != InviteStatus.ACCEPTED) return "الرمز غير مقبول أو ملغى"
         if (newPassword.length < 6) return "كلمة المرور 6 أحرف على الأقل"
-        repo.mutate { s -> s.copy(users = s.users.map { if (it.id == user.id) it.copy(passwordHash = hashPassword(newPassword)) else it }, audit = s.audit + AuditEntry(uid("A"), user.id, user.name, "استعادة الوصول", "حساب", user.id, inv.wellId, nowMillis(), "تحقق برمز دعوة مقبول")) }
-        return null
+        val now = nowMillis()
+        repo.mutate { s ->
+            s.copy(
+                users = s.users.map { if (it.id == user.id) it.copy(passwordHash = hashPassword(newPassword)) else it },
+                audit = s.audit + AuditEntry(
+                    uid("A"), user.id, user.name, "استعادة الوصول", "حساب", user.id, inv.wellId, now,
+                    "تحقق برمز دعوة مقبول", deviceId = currentDeviceId
+                )
+            ).let { st ->
+                st.copy(
+                    syncQueue = BeneficiaryExecution.appendSyncItem(
+                        st, "User", user.id, "RECOVER_PASSWORD", inv.wellId, now,
+                        currentDeviceId, "recover:${user.id}:$now"
+                    )
+                )
+            }
+        }
+        return repo.lastStorageError.value
+    }
+
+    /**
+     * استعادة الحساب وإعادة تعيين كلمة المرور عبر الجهاز الموثوق ورمز البئر دون إنشاء مستخدم مكرر.
+     * يحافظ على معرّف المستخدم (User.id) وكل سجلاته وعضوياته وأرصدته كما هي.
+     */
+    fun recoverPasswordOnTrustedDevice(phoneRaw: String, wellCodeRaw: String, newPassword: String): String? {
+        val phone = phoneRaw.trim()
+        val wellCode = wellCodeRaw.trim()
+        if (phone.isBlank() || wellCode.isBlank()) return "أدخل رقم الهاتف ورمز البئر المرتبط بالحساب"
+        if (newPassword.length < 6) return "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل"
+        val user = state.value.users.firstOrNull { it.phone == phone || it.loginId == phone }
+            ?: return "لا يوجد حساب مسجل بهذا الرقم"
+        if (!user.active) return "الحساب موقوف — راجع الإدارة"
+        val activeMemberships = state.value.memberships.filter {
+            it.userId == user.id && it.status == MembershipStatus.ACTIVE
+        }
+        if (activeMemberships.isEmpty()) return "الحساب لا يملك عضوية فعالة في أي بئر"
+        val matchedWell = activeMemberships.mapNotNull { m ->
+            state.value.wells.firstOrNull {
+                it.id == m.wellId && (
+                    it.code.equals(wellCode, ignoreCase = true) ||
+                        it.id.equals(wellCode, ignoreCase = true) ||
+                        it.name.equals(wellCode, ignoreCase = true)
+                    )
+            }
+        }.firstOrNull() ?: return "رمز البئر لا يطابق البئر المرتبط بالحساب"
+
+        val activeDevices = state.value.trustedDevices.filter { it.userId == user.id && it.active && it.trusted }
+        val trustedHere = currentDeviceId.isNotBlank() && activeDevices.any { it.deviceId == currentDeviceId }
+        val now = nowMillis()
+        if (!trustedHere) {
+            repo.mutate { st ->
+                st.copy(
+                    audit = st.audit + AuditEntry(
+                        uid("A"), user.id, user.name, "محاولة استعادة حساب من جهاز غير موثوق",
+                        "الأمان", user.id, matchedWell.id, now,
+                        "الجهاز: ${currentDeviceId.take(10)}", null, "مرفوض",
+                        deviceId = currentDeviceId
+                    )
+                )
+            }
+            return "لا يمكن إعادة تعيين كلمة المرور إلا من الجهاز الموثوق المسجل للحساب — استخدم طلب تغيير الجهاز أو رمز الدعوة"
+        }
+
+        repo.mutate { s ->
+            s.copy(
+                users = s.users.map { if (it.id == user.id) it.copy(passwordHash = hashPassword(newPassword)) else it },
+                audit = s.audit + AuditEntry(
+                    uid("A"), user.id, user.name, "استعادة الحساب وإعادة تعيين كلمة المرور",
+                    "حساب", user.id, matchedWell.id, now,
+                    "تحقق عبر الجهاز الموثوق والبئر ${matchedWell.code}",
+                    activeMemberships.firstOrNull { it.wellId == matchedWell.id }?.role?.name,
+                    "نجاح", deviceId = currentDeviceId
+                )
+            ).let { st ->
+                st.copy(
+                    syncQueue = BeneficiaryExecution.appendSyncItem(
+                        st, "User", user.id, "RECOVER_PASSWORD", matchedWell.id, now,
+                        currentDeviceId, "recover-device:${user.id}:$now"
+                    )
+                )
+            }
+        }
+        return repo.lastStorageError.value
     }
 
     /* ------------------------------- المستفيدون ------------------------------- */
@@ -730,7 +825,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     "$no · ${moneyWithCurrency(amount, well.currency)} · بلا قبض نقدي · المعتمد المطلوب ${reqRole?.label() ?: "-"}", wid)
             )
         }
-        return null
+        return repo.lastStorageError.value?.let { "تعذر حفظ السند: رقم السند مكرر أو البيانات غير صالحة" }
     }
 
     /** السندات المالية والإدارية: إنشاء موحّد مع تحديد المعتمد الإلزامي. */
@@ -934,7 +1029,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val next = (outcome as PumpingOutcome.Success).state
         val ok = repo.transactGuarded(PumpingExecution.completeKey(outcome.sessionId), actor,
             Res.PUMPING, Cap.EXECUTE, v.wellId) { next }
-        return if (ok) null else "رُفض تسجيل الجلسة أو سُجّلت مسبقاً"
+        return if (ok) null else repo.lastStorageError.value ?: "رُفض تسجيل الجلسة أو سُجّلت مسبقاً"
     }
 
     /** بدء عملية ضخ مستقلة (تُنهى لاحقاً بـ completePumping). */
@@ -947,8 +1042,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val outcome = PumpingExecution.start(state.value, actor, v,
             PumpingTechnical(meterBefore = meterBefore, energySource = energySource), nowMillis())
         if (outcome is PumpingOutcome.Denied) return outcome.reason
-        _runningSessionId.value = (outcome as PumpingOutcome.Success).sessionId
-        repo.mutate { outcome.state }
+        val success = outcome as PumpingOutcome.Success
+        repo.mutate { success.state }
+        repo.lastStorageError.value?.let { return it }
+        _runningSessionId.value = success.sessionId
         return null
     }
 
@@ -957,7 +1054,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val outcome = PumpingExecution.pause(state.value, state.value.actor(), sessionId, reason, nowMillis())
         if (outcome is PumpingOutcome.Denied) return outcome.reason
         repo.mutate { (outcome as PumpingOutcome.Success).state }
-        return null
+        return repo.lastStorageError.value
     }
 
     fun resumePumping(sessionId: String): String? {
@@ -965,7 +1062,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val outcome = PumpingExecution.resume(state.value, state.value.actor(), sessionId, nowMillis())
         if (outcome is PumpingOutcome.Denied) return outcome.reason
         repo.mutate { (outcome as PumpingOutcome.Success).state }
-        return null
+        return repo.lastStorageError.value
     }
 
     /** إنهاء الجلسة: الكمية المنفذة فقط + المتبقي + القراءات + سبب التوقف + بيانات الطاقة. */
@@ -985,7 +1082,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val ok = repo.transactGuarded(PumpingExecution.completeKey(sessionId), actor,
             Res.PUMPING, Cap.EXECUTE, wellId) { next }
         if (ok) _runningSessionId.value = null
-        return if (ok) null else "رُفض الإنهاء أو أُنهيت الجلسة مسبقاً"
+        return if (ok) null else repo.lastStorageError.value ?: "رُفض الإنهاء أو أُنهيت الجلسة مسبقاً"
     }
 
     val runningSessionId: StateFlow<String?> = _runningSessionId

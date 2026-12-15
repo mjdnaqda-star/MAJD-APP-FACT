@@ -421,8 +421,18 @@ fun parseDecimalSafe(input: String): BigDecimal = try {
     val stopReason: String = "", val durationMinutes: Long = 0L,
     val energySource: String = "", val fuelLiters: Long = 0L,
     val energyKwh: Long = 0L, val solarReading: String = "",
-    val generatorHours: Long = 0L, val reportSent: Boolean = false
-)
+    val generatorHours: Long = 0L, val reportSent: Boolean = false,
+    val pausedAt: Long = 0L, val resumedAt: Long = 0L,
+    val operatorRole: Role? = null, val operationId: String = ""
+) {
+    fun statusLabelAr(): String = when (status) {
+        "RUNNING" -> "قيد التنفيذ"
+        "PAUSED" -> "متوقف مؤقتاً"
+        "COMPLETED" -> "مكتمل"
+        "STOPPED" -> "توقف جزئي"
+        else -> "انتظار"
+    }
+}
 
 /** حالة المعدات والمضخات والمحركات. */
 @Serializable data class EquipmentStatus(

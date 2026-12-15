@@ -81,7 +81,12 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: () -> Unit) {
                 icon = Icons.Default.PersonAdd
             )
             SecondaryButton("لدي رمز دعوة — قبول الدعوة", { showInvite = true }, icon = Icons.Default.QrCode)
-            SecondaryButton("استعادة الوصول برمز دعوة سابق", { showRecover = true }, icon = Icons.Default.Refresh)
+            SecondaryButton(
+                "استعادة الحساب وإعادة تعيين كلمة المرور",
+                { showRecover = true },
+                modifier = Modifier.testTag("btn_open_recover"),
+                icon = Icons.Default.Refresh
+            )
             Text(
                 "تسجيل المستفيدين الجدد يمر باعتماد أمين الصندوق، ودعوات الموظفين والمديرين تُدار من المطوّر والمدير فقط.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -238,26 +243,69 @@ private fun InviteDialog(vm: AppViewModel, onDismiss: () -> Unit) {
 
 @Composable
 private fun RecoverDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    val trustedLabel = "الجهاز الموثوق والبئر"
+    val inviteLabel = "رمز دعوة سابق"
+    var mode by remember { mutableStateOf(trustedLabel) }
     var phone by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var wellCode by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var done by remember { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("استعادة الوصول الآمنة") },
+        onDismissRequest = onDismiss, title = { Text("استعادة الحساب وإعادة تعيين كلمة المرور") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (done) Text("تم تعيين كلمة مرور جديدة بعد التحقق من رمز الدعوة المقبول.", color = MaterialTheme.colorScheme.primary)
-                else {
-                    Text("يُقبل فقط رمز دعوة مقبول سابقًا ومرتبط بنفس رقم الهاتف.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    AppTextField(phone, { phone = it }, "رقم الهاتف المسجل", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
-                    AppTextField(code, { code = it }, "رمز الدعوة السابق", icon = Icons.Default.Key)
-                    AppTextField(password, { password = it }, "كلمة المرور الجديدة", icon = Icons.Default.Lock, password = true)
-                    if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    PrimaryButton("التحقق وتحديث كلمة المرور", {
-                        val e = vm.recoverAccess(phone, code, password)
-                        if (e != null) error = e else { error = null; done = true }
-                    }, icon = Icons.Default.Refresh)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (done) {
+                    Text(
+                        "تم التحقق وإعادة تعيين كلمة المرور مع الحفاظ على الحساب وجميع السجلات المرتبطة به.",
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    ChipSelector(
+                        listOf(trustedLabel, inviteLabel),
+                        mode,
+                        { mode = it; error = null }
+                    )
+                    if (mode == trustedLabel) {
+                        Text(
+                            "تُقبل الاستعادة فقط من نفس الجهاز الموثوق المرتبط بالحساب وبعد مطابقة الهاتف ورمز البئر.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        AppTextField(phone, { phone = it }, "رقم الهاتف المسجل", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
+                        AppTextField(wellCode, { wellCode = it }, "رمز البئر", icon = Icons.Default.WaterDrop)
+                        AppTextField(password, { password = it }, "كلمة المرور الجديدة (6 أحرف فأكثر)", icon = Icons.Default.Lock, password = true)
+                        if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        PrimaryButton(
+                            "التحقق وإعادة تعيين كلمة المرور",
+                            {
+                                val e = vm.recoverPasswordOnTrustedDevice(phone, wellCode, password)
+                                if (e != null) error = e else { error = null; done = true }
+                            },
+                            modifier = Modifier.testTag("btn_recover_trusted_submit"),
+                            icon = Icons.Default.Refresh
+                        )
+                    } else {
+                        Text(
+                            "يُقبل فقط رمز دعوة مقبول سابقًا ومرتبط بنفس رقم الهاتف.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        AppTextField(phone, { phone = it }, "رقم الهاتف المسجل", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
+                        AppTextField(code, { code = it }, "رمز الدعوة السابق", icon = Icons.Default.Key)
+                        AppTextField(password, { password = it }, "كلمة المرور الجديدة", icon = Icons.Default.Lock, password = true)
+                        if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        PrimaryButton(
+                            "التحقق وتحديث كلمة المرور",
+                            {
+                                val e = vm.recoverAccess(phone, code, password)
+                                if (e != null) error = e else { error = null; done = true }
+                            },
+                            modifier = Modifier.testTag("btn_recover_invite_submit"),
+                            icon = Icons.Default.Refresh
+                        )
+                    }
                 }
             }
         },

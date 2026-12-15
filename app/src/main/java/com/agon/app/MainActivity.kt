@@ -224,9 +224,9 @@ fun RootApp(vm: AppViewModel) {
                 guarded(Routes.WELLS, vm, { go(Routes.DASHBOARD) }) { WellsScreen(vm) }
                 guarded(Routes.BENEFICIARIES, vm, { go(Routes.DASHBOARD) }) { BeneficiariesScreen(vm) }
                 guarded(Routes.VOUCHERS, vm, { go(Routes.DASHBOARD) }) { VouchersScreen(vm) { go(it) } }
-                guarded(Routes.VOUCHER_DETAIL, vm, { go(Routes.DASHBOARD) }) { VoucherDetailScreen(vm) { go(Routes.VOUCHERS) } }
+                guarded(Routes.VOUCHER_DETAIL, vm, { go(Routes.DASHBOARD) }) { VoucherDetailScreen(vm, { go(Routes.VOUCHERS) }) { go(it) } }
                 guarded(Routes.PUMPING, vm, { go(Routes.DASHBOARD) }) { PumpingScreen(vm) { go(it) } }
-                guarded(Routes.DELIVERY, vm, { go(Routes.DASHBOARD) }) { DeliveryScreen(vm) }
+                guarded(Routes.DELIVERY, vm, { go(Routes.DASHBOARD) }) { DeliveryScreen(vm) { go(it) } }
                 guarded(Routes.FINANCE, vm, { go(Routes.DASHBOARD) }) { FinanceScreen(vm) }
                 guarded(Routes.EMPLOYEES, vm, { go(Routes.DASHBOARD) }) { EmployeesScreen(vm) }
                 guarded(Routes.MAINTENANCE, vm, { go(Routes.DASHBOARD) }) { MaintenanceScreen(vm) }

@@ -5,6 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
@@ -51,7 +52,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BackupSnapshotEntity::class,
         DraftEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(RoomConverters::class)
@@ -112,6 +113,15 @@ abstract class WaterDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pumping_sessions ADD COLUMN pausedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE pumping_sessions ADD COLUMN resumedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE pumping_sessions ADD COLUMN operatorRole TEXT")
+                db.execSQL("ALTER TABLE pumping_sessions ADD COLUMN operationId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): WaterDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDiskDatabase(context.applicationContext).also { INSTANCE = it }
@@ -119,12 +129,14 @@ abstract class WaterDatabase : RoomDatabase() {
 
         fun buildDiskDatabase(context: Context, name: String = DB_NAME): WaterDatabase =
             Room.databaseBuilder(context.applicationContext, WaterDatabase::class.java, name)
+                .addMigrations(MIGRATION_1_2)
                 .addCallback(foreignKeyCallback)
                 .build()
 
         fun buildInMemoryDatabase(context: Context): WaterDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, WaterDatabase::class.java)
                 .allowMainThreadQueries()
+                .addMigrations(MIGRATION_1_2)
                 .addCallback(foreignKeyCallback)
                 .build()
     }

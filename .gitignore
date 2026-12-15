@@ -1,0 +1,19 @@
+# Gradle & Build outputs
+.gradle/
+build/
+*/build/
+.kotlin/
+.build-outputs/
+captures/
+
+# Local environment & generated keystores (keep debug.keystore.base64 for CI)
+local.properties
+debug.keystore
+*.jks
+*.keystore
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

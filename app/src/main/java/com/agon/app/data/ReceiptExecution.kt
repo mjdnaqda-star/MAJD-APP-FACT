@@ -61,7 +61,14 @@ object ReceiptExecution {
                 "سند قبض", receiptNo, wellId, now,
                 "المقبوض ${formatMoney(amount)} · المتبقي ${formatMoney(remaining)}",
                 actor.role?.name, "نجاح")
-        )
+        ).let { st ->
+            st.copy(
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    st, "Payment", pay.id, "RECEIPT", wellId, now,
+                    state.session?.deviceId.orEmpty(), key
+                )
+            )
+        }
         return ReceiptOutcome.Success(next, remaining)
     }
 }

@@ -81,18 +81,47 @@ class AppRepository(
     }
 
     private suspend fun loadFromStorageLocked() {
-        val prefs = preferencesRepository.getPreferences()
-        val loaded = roomStateStore.loadState(prefs)
-        val features = defaultFeatures() + loaded.features
-        val devRoleFeatures = loaded.roleFeatures[Role.DEVELOPER.name].orEmpty() +
-            developerProtectedRoutes.associateWith { true }
-        val sanitizedRoleFeatures = loaded.roleFeatures + (Role.DEVELOPER.name to devRoleFeatures)
-        val sessionExpired = loaded.session != null && isSessionExpired(loaded)
-        val validSession = if (sessionExpired) null else loaded.session
-        if (sessionExpired) {
-            preferencesRepository.savePreferences(prefs.copy(session = null))
-        }
         synchronized(stateLock) {
+            val prefs = runBlocking(Dispatchers.IO) { preferencesRepository.getPreferences() }
+            val loaded = runBlocking(Dispatchers.IO) { roomStateStore.loadState(prefs) }
+            val features = defaultFeatures() + loaded.features
+            val devRoleFeatures = loaded.roleFeatures[Role.DEVELOPER.name].orEmpty() +
+                developerProtectedRoutes.associateWith { true }
+            val sanitizedRoleFeatures = loaded.roleFeatures + (Role.DEVELOPER.name to devRoleFeatures)
+            val candidate = loaded.session
+            val sessionValid = when {
+                candidate == null -> false
+                isSessionExpired(loaded) -> false
+                candidate.role == Role.DEVELOPER -> true
+                else -> {
+                    val user = loaded.users.firstOrNull { it.id == candidate.userId && it.active }
+                    val activeDev = loaded.trustedDevices.firstOrNull {
+                        it.userId == candidate.userId && it.active && it.trusted
+                    }
+                    val deviceMatches = activeDev == null || candidate.deviceId.isBlank() ||
+                        activeDev.deviceId == candidate.deviceId
+                    val wellId = candidate.activeWellId
+                    val membershipValid = when {
+                        wellId == null -> true
+                        wellId.startsWith("PENDING") -> loaded.memberships.any {
+                            it.userId == candidate.userId && it.wellId == wellId &&
+                                it.status == MembershipStatus.ACTIVE
+                        }
+                        else -> loaded.memberships.any {
+                            it.userId == candidate.userId && it.wellId == wellId &&
+                                it.role == candidate.role && it.status == MembershipStatus.ACTIVE
+                        }
+                    }
+                    user != null && user.sessionGeneration == candidate.sessionGeneration &&
+                        deviceMatches && membershipValid
+                }
+            }
+            val validSession = if (sessionValid) candidate else null
+            if (candidate != null && !sessionValid) {
+                runBlocking(Dispatchers.IO) {
+                    preferencesRepository.savePreferences(prefs.copy(session = null))
+                }
+            }
             _state.value = loaded.copy(
                 session = validSession,
                 features = features,

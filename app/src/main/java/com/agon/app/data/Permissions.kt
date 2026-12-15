@@ -144,7 +144,7 @@ val rolePermissions: Map<Role, Set<Perm>> = mapOf(
     Role.DISTRIBUTOR to setOf(
         Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS,
         Perm.SHARE_WATER_VOUCHER, Perm.PRINT_WATER_VOUCHER,
-        Perm.VIEW_DELIVERIES, Perm.RECORD_DELIVERY, Perm.DELIVER,
+        Perm.PUMP, Perm.VIEW_DELIVERIES, Perm.RECORD_DELIVERY, Perm.DELIVER,
         Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS
     ),
     Role.AUDITOR to setOf(
@@ -219,7 +219,7 @@ val roleRoutes: Map<Role, Set<String>> = mapOf(
     ),
     Role.DISTRIBUTOR to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.DELIVERY, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.PUMPING, Routes.DELIVERY, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.AUDITOR to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.BENEFICIARIES, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
