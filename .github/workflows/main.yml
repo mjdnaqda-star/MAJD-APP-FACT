@@ -67,6 +67,7 @@ jobs:
           import sys
 
           expected_pkg = "com.aistudio.watersystem.mjdwtr"
+          expected_project_id = "water-management-mizan-2026"
           target_path = "app/google-services.json"
           secret_val = os.environ.get("GOOGLE_SERVICES_JSON_SECRET", "").strip()
           gh_output = os.environ.get("GITHUB_OUTPUT", "")
@@ -85,49 +86,74 @@ jobs:
                           return True
               return False
 
+          def validate_google_services(data, source_label):
+              if not isinstance(data, dict):
+                  print(f"::error::{source_label} must contain a JSON object.")
+                  sys.exit(1)
+              project_id = data.get("project_info", {}).get("project_id")
+              if project_id != expected_project_id:
+                  print(f"::error::{source_label} has project_id '{project_id}', expected '{expected_project_id}'.")
+                  sys.exit(1)
+              clients = data.get("client", [])
+              packages = [
+                  c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                  for c in clients
+                  if isinstance(c, dict)
+              ]
+              if expected_pkg not in packages:
+                  print(f"::error::{source_label} does not contain Android client for '{expected_pkg}'. Found: {packages}")
+                  sys.exit(1)
+
           created_from_secret = False
-          if secret_val:
+
+          # الأولوية 1: استخدام app/google-services.json الموجود في المستودع إذا كان صالحاً ومطابقاً
+          if os.path.isfile(target_path):
               try:
-                  json.loads(secret_val)
+                  with open(target_path, "r", encoding="utf-8") as fh:
+                      data = json.load(fh)
+              except Exception as exc:
+                  print(f"::error::Existing {target_path} is not valid JSON ({type(exc).__name__}).")
+                  sys.exit(1)
+              validate_google_services(data, target_path)
+              print(f"Using existing {target_path} from repository (project_id='{expected_project_id}', package_name='{expected_pkg}').")
+
+          # الأولوية 2: إنشاء app/google-services.json من السر GOOGLE_SERVICES_JSON عند غياب الملف
+          elif secret_val:
+              data = None
+              raw_json = None
+              try:
+                  data = json.loads(secret_val)
                   raw_json = secret_val
-              except json.JSONDecodeError:
+              except Exception:
                   try:
                       decoded = base64.b64decode(secret_val, validate=True).decode("utf-8")
-                      json.loads(decoded)
+                      data = json.loads(decoded)
                       raw_json = decoded
                   except Exception as exc:
-                      print(f"::error::GOOGLE_SERVICES_JSON secret is neither valid JSON nor valid base64 JSON: {exc}")
+                      print(f"::error::GOOGLE_SERVICES_JSON secret is neither valid JSON nor valid base64-encoded JSON ({type(exc).__name__}).")
                       sys.exit(1)
+              validate_google_services(data, "GOOGLE_SERVICES_JSON secret")
               with open(target_path, "w", encoding="utf-8") as fh:
                   fh.write(raw_json)
               os.chmod(target_path, 0o600)
               created_from_secret = True
-              print("Prepared app/google-services.json from GOOGLE_SERVICES_JSON secret (content suppressed).")
-          elif os.path.isfile(target_path):
-              print("Using existing app/google-services.json tracked in repository.")
+              print(f"Prepared {target_path} from GOOGLE_SERVICES_JSON secret (content suppressed; project_id='{expected_project_id}', package_name='{expected_pkg}').")
+
+          # الأولوية 3: فشل صريح وواضح عند غياب المصدرين مع وجود إعدادات Firebase
           else:
               write_output("created_from_secret", "false")
               if has_firebase_plugin():
-                  print("::error::Firebase/Google Services plugin is configured in Gradle, but neither GOOGLE_SERVICES_JSON secret nor app/google-services.json is present.")
+                  print(
+                      "::error::Firebase/Google Services is configured in Gradle, but neither app/google-services.json "
+                      "nor the GOOGLE_SERVICES_JSON GitHub Actions secret is present. "
+                      "Action required: add GOOGLE_SERVICES_JSON in GitHub Repository -> Settings -> Secrets and variables -> Actions, "
+                      "or commit a valid app/google-services.json (project_id='water-management-mizan-2026', package='com.aistudio.watersystem.mjdwtr') to main."
+                  )
                   sys.exit(1)
               print("::notice::No Firebase plugin or app/google-services.json is configured in this repository; running local Room/SQLite build.")
               sys.exit(0)
 
-          with open(target_path, "r", encoding="utf-8") as fh:
-              data = json.load(fh)
-
-          clients = data.get("client", [])
-          packages = [
-              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
-              for c in clients
-              if isinstance(c, dict)
-          ]
-          if expected_pkg not in packages:
-              print(f"::error::app/google-services.json does not contain package_name '{expected_pkg}'. Found: {packages}")
-              sys.exit(1)
-
           write_output("created_from_secret", "true" if created_from_secret else "false")
-          print(f"Verified app/google-services.json JSON structure and package_name '{expected_pkg}'.")
           PY
 
       - name: Prepare debug keystore
