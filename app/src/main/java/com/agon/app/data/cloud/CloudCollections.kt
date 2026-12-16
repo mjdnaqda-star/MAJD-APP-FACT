@@ -55,9 +55,10 @@ class CloudCollection<T>(
         result.forEachIndexed { i, item -> index[keyOf(item)] = i }
         var changed = false
         val upsertedKeys = HashSet<String>()
-        for (raw in upserts.values) {
+        for ((expectedKey, raw) in upserts) {
             val remote = runCatching { json.decodeFromString(serializer, raw) }.getOrNull() ?: continue
             val key = keyOf(remote)
+            if (key != expectedKey) continue
             upsertedKeys += key
             val i = index[key]
             if (i == null) {

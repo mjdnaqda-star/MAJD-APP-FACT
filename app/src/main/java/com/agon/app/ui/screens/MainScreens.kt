@@ -1532,12 +1532,28 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }
             }
         }
+        CloudSyncCard(vm)
         AppCard {
             val queue = vm.syncQueueItems()
+            val cloud by vm.cloudStatus.collectAsState()
             SectionTitle("التخزين المحلي وقائمة المزامنة (Offline-First)", Icons.Default.Sync)
-            InfoRow("وضع التشغيل الحالي", if (s.isRemoteSyncConfigured) "مربوط بخادم مزامنة" else "تخزين محلي فقط (دون خادم سحابي مربوط)")
+            val modeLabel = when (cloud.phase) {
+                com.agon.app.data.cloud.CloudPhase.ONLINE -> "متصل بـ Firebase Firestore (متزامن)"
+                com.agon.app.data.cloud.CloudPhase.CONNECTING -> "جارٍ الاتصال بـ Firebase Firestore..."
+                com.agon.app.data.cloud.CloudPhase.ERROR -> "مربوط بـ Firebase Firestore (متوقف بسبب خطأ)"
+                com.agon.app.data.cloud.CloudPhase.SIGNED_OUT,
+                com.agon.app.data.cloud.CloudPhase.NEEDS_VERIFICATION,
+                com.agon.app.data.cloud.CloudPhase.NO_WORKSPACE -> "Firebase مهيأ (بانتظار إكمال ربط الحساب/المساحة)"
+                com.agon.app.data.cloud.CloudPhase.NOT_CONFIGURED -> "تخزين محلي فقط (Firebase غير مهيأ)"
+            }
+            val actualStatus = when (cloud.phase) {
+                com.agon.app.data.cloud.CloudPhase.ONLINE -> "تم تأكيد مزامنة السجلات مع الخادم، وكل تعديل جديد يُحفظ محلياً أولاً"
+                com.agon.app.data.cloud.CloudPhase.NOT_CONFIGURED -> "جميع التعديلات محفوظة محلياً بأمان ولا تُدّعى مزامنة سحابية قبل التهيئة"
+                else -> "جميع التعديلات محفوظة محلياً بأمان في قائمة الانتظار وستُرفع عند اكتمال الاتصال والتأكيد"
+            }
+            InfoRow("وضع التشغيل الحالي", modeLabel)
             InfoRow("عمليات في قائمة الانتظار", queue.size.toString())
-            InfoRow("الحالة الفعلية", "جميع التعديلات محفوظة محلياً بأمان ولا تُدّعى مزامنة سحابية وهمية")
+            InfoRow("الحالة الفعلية", actualStatus)
             queue.take(5).forEach { q ->
                 InfoRow("${q.entityType} · ${q.action}", "${q.status.label()} · ${formatTime(q.createdAt)}")
             }

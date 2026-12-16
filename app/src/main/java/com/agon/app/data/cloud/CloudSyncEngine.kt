@@ -103,8 +103,13 @@ class CloudSyncEngine(
 
     /** يُستدعى مرة واحدة من ViewModel: يربط مراقب الالتزامات ويستأنف المزامنة إن كانت مهيأة. */
     suspend fun init() {
-        if (!isAvailable) return
         repo.isReady.first { it }
+        if (!isAvailable) {
+            if (repo.state.value.isRemoteSyncConfigured) {
+                repo.applyRemote { it.copy(isRemoteSyncConfigured = false) }
+            }
+            return
+        }
         repo.commitObserver = { prev, next -> worker.execute { onLocalCommit(prev, next) } }
         auth().addAuthStateListener { worker.execute { refreshAuthPhase() } }
         worker.execute { _status.update { it.copy(workspaceId = workspaceId, pendingLocalChanges = dirty.size) } }

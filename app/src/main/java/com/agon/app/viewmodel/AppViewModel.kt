@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.agon.app.data.*
+import com.agon.app.data.cloud.CloudSyncEngine
+import com.agon.app.data.cloud.CloudSyncStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,11 +38,34 @@ class AppViewModel @JvmOverloads constructor(
     val currentDeviceId: String by lazy { SecurityManager.getOrCreateDeviceToken(app.applicationContext) }
     val currentDeviceLabel: String by lazy { SecurityManager.deviceLabel() }
 
+    private val cloud = CloudSyncEngine(app.applicationContext, repo) { currentDeviceId }
+    val cloudStatus: StateFlow<CloudSyncStatus> = cloud.status
+
     init {
         if (!repo.isReady.value) {
             viewModelScope.launch { repo.load() }
         }
+        viewModelScope.launch { cloud.init() }
     }
+
+    override fun onCleared() {
+        cloud.shutdown()
+        super.onCleared()
+    }
+
+    private fun cloudAction(onDone: (String?) -> Unit, block: suspend CloudSyncEngine.() -> String?) {
+        viewModelScope.launch { onDone(runCatching { cloud.block() }.getOrElse { it.message ?: "خطأ غير متوقع" }) }
+    }
+
+    fun cloudSignIn(email: String, password: String, onDone: (String?) -> Unit) = cloudAction(onDone) { signIn(email, password) }
+    fun cloudRegister(email: String, password: String, onDone: (String?) -> Unit) = cloudAction(onDone) { register(email, password) }
+    fun cloudResendVerification(onDone: (String?) -> Unit) = cloudAction(onDone) { resendVerification() }
+    fun cloudCheckVerification(onDone: (String?) -> Unit) = cloudAction(onDone) { checkVerification() }
+    fun cloudSignOut(onDone: (String?) -> Unit) = cloudAction(onDone) { signOut() }
+    fun cloudCreateWorkspace(name: String, onDone: (String?) -> Unit) = cloudAction(onDone) { createWorkspace(name) }
+    fun cloudJoinWorkspace(id: String, onDone: (String?) -> Unit) = cloudAction(onDone) { joinWorkspace(id) }
+    fun cloudAddMember(email: String, admin: Boolean, onDone: (String?) -> Unit) = cloudAction(onDone) { addMember(email, admin) }
+    fun cloudRemoveMember(email: String, onDone: (String?) -> Unit) = cloudAction(onDone) { removeMember(email) }
 
     fun showToast(msg: String?) { _toast.value = msg }
     fun clearToast() { _toast.value = null }
