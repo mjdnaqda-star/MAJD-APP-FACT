@@ -193,6 +193,7 @@ private fun BeneficiaryRegisterDialog(
     wells: List<com.agon.app.data.Well>,
     onDismiss: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
     var selectedWellId by remember(wells) { mutableStateOf(wells.firstOrNull()?.id ?: "") }
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
@@ -201,6 +202,12 @@ private fun BeneficiaryRegisterDialog(
     var notes by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var done by remember { mutableStateOf(false) }
+
+    fun submitReg() {
+        focusManager.clearFocus()
+        val e = vm.submitBeneficiaryRegistration(selectedWellId, name, phone, password, address, notes)
+        if (e != null) error = e else { error = null; done = true }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -229,16 +236,13 @@ private fun BeneficiaryRegisterDialog(
                         selectedWellId,
                         { selectedWellId = it }
                     )
-                    AppTextField(name, { name = it }, "الاسم الكامل", icon = Icons.Default.Person)
-                    AppTextField(phone, { phone = it }, "رقم الهاتف (للدخول والمتابعة)", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
-                    AppTextField(password, { password = it }, "كلمة المرور (6 أحرف فأكثر)", icon = Icons.Default.Lock, password = true)
-                    AppTextField(address, { address = it }, "العنوان (اختياري)", icon = Icons.Default.Place)
-                    AppTextField(notes, { notes = it }, "ملاحظات (اختياري)")
+                    AppTextField(name, { name = it }, "الاسم الكامل", icon = Icons.Default.Person, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
+                    AppTextField(phone, { phone = it }, "رقم الهاتف (للدخول والمتابعة)", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                    AppTextField(password, { password = it }, "كلمة المرور (6 أحرف فأكثر)", icon = Icons.Default.Lock, password = true, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                    AppTextField(address, { address = it }, "العنوان (اختياري)", icon = Icons.Default.Place, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
+                    AppTextField(notes, { notes = it }, "ملاحظات (اختياري)", imeAction = ImeAction.Done, onImeAction = { submitReg() })
                     if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    PrimaryButton("إرسال طلب التسجيل", {
-                        val e = vm.submitBeneficiaryRegistration(selectedWellId, name, phone, password, address, notes)
-                        if (e != null) error = e else { error = null; done = true }
-                    }, modifier = Modifier.testTag("btn_submit_beneficiary_reg"), icon = Icons.Default.Check)
+                    PrimaryButton("إرسال طلب التسجيل", { submitReg() }, modifier = Modifier.testTag("btn_submit_beneficiary_reg"), icon = Icons.Default.Check)
                 }
             }
         },
@@ -290,12 +294,20 @@ private fun DeviceChangeRequestDialog(vm: AppViewModel, targetUserId: String, on
 
 @Composable
 private fun InviteDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    val focusManager = LocalFocusManager.current
     var code by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var done by remember { mutableStateOf(false) }
+
+    fun submitAccept() {
+        focusManager.clearFocus()
+        val e = vm.acceptInvite(code, phone, name, password)
+        if (e != null) error = e else { error = null; done = true }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (done) "تم إنشاء الحساب" else "قبول دعوة انضمام") },
@@ -305,16 +317,14 @@ private fun InviteDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                     Text("تم التحقق من الرمز ومطابقة الهاتف وإنشاء العضوية. يمكنك الآن تسجيل الدخول.", color = MaterialTheme.colorScheme.primary)
                 } else {
                     Text("مطابقة الرمز مع رقم الهاتف المحدد، واستخدام مرة واحدة فقط.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    AppTextField(code, { code = it }, "رمز الدعوة (INV-…)", icon = Icons.Default.Key)
-                    AppTextField(phone, { phone = it }, "رقم الهاتف المرتبط بالدعوة", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
-                    AppTextField(name, { name = it }, "الاسم الكامل", icon = Icons.Default.Person)
-                    AppTextField(password, { password = it }, "تعيين كلمة مرور", icon = Icons.Default.Lock, password = true)
+                    AppTextField(code, { code = it }, "رمز الدعوة (INV-…)", icon = Icons.Default.Key, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                    AppTextField(phone, { phone = it }, "رقم الهاتف المرتبط بالدعوة", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                    AppTextField(name, { name = it }, "الاسم الكامل", icon = Icons.Default.Person, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
+                    AppTextField(password, { password = it }, "تعيين كلمة مرور", icon = Icons.Default.Lock, password = true, imeAction = ImeAction.Done, onImeAction = { submitAccept() }, autoCorrect = false)
                     if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    PrimaryButton("قبول الدعوة وإنشاء الحساب", {
-                        val e = vm.acceptInvite(code, phone, name, password)
-                        if (e != null) error = e else { error = null; done = true }
-                    }, icon = Icons.Default.Check)
+                    PrimaryButton("قبول الدعوة وإنشاء الحساب", { submitAccept() }, modifier = Modifier.testTag("btn_accept_invite"), icon = Icons.Default.Check)
                     SecondaryButton("رفض الدعوة", {
+                        focusManager.clearFocus()
                         val e = vm.rejectInvite(code, phone)
                         if (e != null) error = e else onDismiss()
                     }, icon = Icons.Default.Close)
@@ -328,6 +338,7 @@ private fun InviteDialog(vm: AppViewModel, onDismiss: () -> Unit) {
 
 @Composable
 private fun RecoverDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    val focusManager = LocalFocusManager.current
     val trustedLabel = "الجهاز الموثوق والبئر"
     val inviteLabel = "رمز دعوة سابق"
     var mode by remember { mutableStateOf(trustedLabel) }
@@ -337,6 +348,19 @@ private fun RecoverDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var done by remember { mutableStateOf(false) }
+
+    fun submitTrusted() {
+        focusManager.clearFocus()
+        val e = vm.recoverPasswordOnTrustedDevice(phone, wellCode, password)
+        if (e != null) error = e else { error = null; done = true }
+    }
+
+    fun submitInviteRecover() {
+        focusManager.clearFocus()
+        val e = vm.recoverAccess(phone, code, password)
+        if (e != null) error = e else { error = null; done = true }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text("استعادة الحساب وإعادة تعيين كلمة المرور") },
         text = {
@@ -358,16 +382,13 @@ private fun RecoverDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        AppTextField(phone, { phone = it }, "رقم الهاتف المسجل", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
-                        AppTextField(wellCode, { wellCode = it }, "رمز البئر", icon = Icons.Default.WaterDrop)
-                        AppTextField(password, { password = it }, "كلمة المرور الجديدة (6 أحرف فأكثر)", icon = Icons.Default.Lock, password = true)
+                        AppTextField(phone, { phone = it }, "رقم الهاتف المسجل", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                        AppTextField(wellCode, { wellCode = it }, "رمز البئر", icon = Icons.Default.WaterDrop, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                        AppTextField(password, { password = it }, "كلمة المرور الجديدة (6 أحرف فأكثر)", icon = Icons.Default.Lock, password = true, imeAction = ImeAction.Done, onImeAction = { submitTrusted() }, autoCorrect = false)
                         if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         PrimaryButton(
                             "التحقق وإعادة تعيين كلمة المرور",
-                            {
-                                val e = vm.recoverPasswordOnTrustedDevice(phone, wellCode, password)
-                                if (e != null) error = e else { error = null; done = true }
-                            },
+                            { submitTrusted() },
                             modifier = Modifier.testTag("btn_recover_trusted_submit"),
                             icon = Icons.Default.Refresh
                         )
@@ -377,16 +398,13 @@ private fun RecoverDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        AppTextField(phone, { phone = it }, "رقم الهاتف المسجل", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
-                        AppTextField(code, { code = it }, "رمز الدعوة السابق", icon = Icons.Default.Key)
-                        AppTextField(password, { password = it }, "كلمة المرور الجديدة", icon = Icons.Default.Lock, password = true)
+                        AppTextField(phone, { phone = it }, "رقم الهاتف المسجل", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                        AppTextField(code, { code = it }, "رمز الدعوة السابق", icon = Icons.Default.Key, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                        AppTextField(password, { password = it }, "كلمة المرور الجديدة", icon = Icons.Default.Lock, password = true, imeAction = ImeAction.Done, onImeAction = { submitInviteRecover() }, autoCorrect = false)
                         if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         PrimaryButton(
                             "التحقق وتحديث كلمة المرور",
-                            {
-                                val e = vm.recoverAccess(phone, code, password)
-                                if (e != null) error = e else { error = null; done = true }
-                            },
+                            { submitInviteRecover() },
                             modifier = Modifier.testTag("btn_recover_invite_submit"),
                             icon = Icons.Default.Refresh
                         )

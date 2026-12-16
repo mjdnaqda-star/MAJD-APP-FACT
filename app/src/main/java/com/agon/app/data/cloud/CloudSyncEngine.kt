@@ -3,12 +3,14 @@ package com.agon.app.data.cloud
 import android.content.Context
 import com.agon.app.data.AppRepository
 import com.agon.app.data.AppState
+import com.agon.app.data.SecurityManager
 import com.agon.app.data.SyncItemStatus
 import com.agon.app.data.nowMillis
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
@@ -495,7 +497,7 @@ class CloudSyncEngine(
         if (!isAvailable) "لم يتم إعداد Firebase بعد: أضف ملف google-services.json إلى مجلد app ثم أعد البناء" else block()
 
     private fun validateCredentials(email: String, password: String): Pair<String, String>? {
-        val e = email.trim().lowercase()
+        val e = SecurityManager.sanitizeLoginId(email).lowercase()
         if (!EMAIL.matches(e) || password.length < 6) return null
         return e to password
     }
@@ -506,6 +508,14 @@ class CloudSyncEngine(
         is FirebaseAuthUserCollisionException -> "هذا البريد مسجل مسبقاً — استخدم تسجيل الدخول"
         is FirebaseAuthInvalidUserException -> "الحساب السحابي غير موجود أو معطّل"
         is FirebaseAuthInvalidCredentialsException -> "البريد أو كلمة المرور غير صحيحة"
+        is FirebaseAuthException -> when (t.errorCode) {
+            "ERROR_OPERATION_NOT_ALLOWED" ->
+                "الدخول بالبريد وكلمة المرور غير مفعّل في Firebase Console لهذا المشروع. افتح Firebase Console ← Authentication ← Sign-in method ثم فعّل Email/Password."
+            "ERROR_INVALID_EMAIL" -> "صيغة البريد الإلكتروني غير صحيحة"
+            "ERROR_USER_DISABLED" -> "هذا الحساب السحابي معطّل في Firebase"
+            "ERROR_TOO_MANY_REQUESTS" -> "تم إرسال محاولات كثيرة — انتظر قليلاً ثم أعد المحاولة"
+            else -> t.message ?: "تعذر الاتصال بخدمة الحسابات"
+        }
         else -> t.message ?: "تعذر الاتصال بخدمة الحسابات"
     }
 

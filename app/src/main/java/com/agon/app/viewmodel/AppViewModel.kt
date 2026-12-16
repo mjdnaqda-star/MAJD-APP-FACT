@@ -244,12 +244,14 @@ class AppViewModel @JvmOverloads constructor(
             }
             return null
         }
-        if (loginId == BuildConfig.DEV_LOGIN) {
+        if (loginId.equals(BuildConfig.DEV_LOGIN, ignoreCase = true)) {
             return "كلمة مرور المطوّر غير صحيحة"
         }
-        val user = state.value.users.firstOrNull { it.loginId == loginId || it.phone == loginId }
+        val user = state.value.users.firstOrNull { SecurityManager.loginMatches(it, loginIdRaw) }
         if (user == null) {
-            val pendingReg = state.value.beneficiaryRegistrations.firstOrNull { it.phone == loginId }
+            val pendingReg = state.value.beneficiaryRegistrations.firstOrNull {
+                SecurityManager.phoneMatches(it.phone, loginIdRaw)
+            }
             return when (pendingReg?.status) {
                 RegistrationStatus.PENDING_APPROVAL -> "طلب تسجيلك كمستفيد بانتظار اعتماد أمين الصندوق"
                 RegistrationStatus.REJECTED -> "تم رفض طلب التسجيل: ${pendingReg.rejectionReason}"
@@ -351,10 +353,13 @@ class AppViewModel @JvmOverloads constructor(
         if (price <= 0 && timePrice <= 0) return "أدخل سعرًا صحيحًا"
         val pendingAuth = state.value.memberships.firstOrNull { it.userId == session?.userId && it.wellId.startsWith("PENDING") }
         val effectiveOrgId = pendingAuth?.orgId ?: orgId
+        val cleanManagerPhone = managerPhone.trim().let {
+            if (it.isBlank()) "" else SecurityManager.normalizePhone(it)
+        }
         val well = Well(
             id = uid("W"), orgId = effectiveOrgId, name = name.trim(), code = code.ifBlank { uid("WC") },
             location = location, managerName = managerName.ifBlank { currentWell?.managerName ?: "مدير البئر" },
-            managerPhone = managerPhone, energy = energy, saleMethod = saleMethod, currency = currency,
+            managerPhone = cleanManagerPhone, energy = energy, saleMethod = saleMethod, currency = currency,
             pricePerUnit = if (price > 0) price else timePrice, unitName = unit.ifBlank { "خزان" }, createdAt = nowMillis(),
             timePricePerUnit = timePrice
         )
@@ -492,9 +497,14 @@ class AppViewModel @JvmOverloads constructor(
 
     /** التحقق الصحيح من رمز الدعوة عند التسجيل: ذري، مرة واحدة، ومقيد بالهاتف والمؤسسة والبئر والدور. */
     fun acceptInvite(codeRaw: String, phoneRaw: String, name: String, password: String): String? {
+        if (!repo.isReady.value) {
+            runBlocking(Dispatchers.IO) { repo.ensureLoaded() }
+        }
         val now = nowMillis()
-        val code = codeRaw.trim().uppercase()
-        val existingId = state.value.invitations.firstOrNull { it.code.equals(code, ignoreCase = true) }?.id
+        val code = SecurityManager.sanitizeInviteCode(codeRaw)
+        val existingId = state.value.invitations.firstOrNull {
+            SecurityManager.sanitizeInviteCode(it.code) == code
+        }?.id
         return repo.executeInvite(key = existingId?.let { "invite-accept:$it" }) { st ->
             InviteExecution.acceptInvite(
                 state = st,
@@ -512,9 +522,15 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun rejectInvite(codeRaw: String, phoneRaw: String): String? {
-        val code = codeRaw.trim().uppercase(); val phone = phoneRaw.trim()
-        val inv = state.value.invitations.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: return "رمز الدعوة غير صحيح"
-        if (inv.phone != phone) return "رقم الهاتف لا يطابق الدعوة"
+        if (!repo.isReady.value) {
+            runBlocking(Dispatchers.IO) { repo.ensureLoaded() }
+        }
+        val code = SecurityManager.sanitizeInviteCode(codeRaw)
+        val phone = SecurityManager.normalizePhone(phoneRaw)
+        val inv = state.value.invitations.firstOrNull {
+            SecurityManager.sanitizeInviteCode(it.code) == code
+        } ?: return "رمز الدعوة غير صحيح"
+        if (!SecurityManager.phoneMatches(inv.phone, phone)) return "رقم الهاتف لا يطابق الدعوة"
         if (inv.status != InviteStatus.PENDING) return "الدعوة غير معلقة"
         repo.mutate { s -> s.copy(invitations = s.invitations.map { if (it.id == inv.id) it.copy(status = InviteStatus.REJECTED, attempts = it.attempts + "رفض: $phone") else it }, audit = s.audit + AuditEntry(uid("A"), "-", phone, "رفض دعوة", "دعوة", inv.id, inv.wellId, nowMillis(), inv.code)) }
         return null
@@ -522,13 +538,18 @@ class AppViewModel @JvmOverloads constructor(
 
     /** استعادة الوصول برمز الدعوة: التحقق من رمز دعوة مقبول سابقاً مع حفظ معرّف المستخدم وسجلاته. */
     fun recoverAccess(phoneRaw: String, codeRaw: String, newPassword: String): String? {
-        val phone = phoneRaw.trim(); val code = codeRaw.trim().uppercase()
-        val user = state.value.users.firstOrNull { it.phone == phone || it.loginId == phone }
+        if (!repo.isReady.value) {
+            runBlocking(Dispatchers.IO) { repo.ensureLoaded() }
+        }
+        val phone = SecurityManager.normalizePhone(phoneRaw)
+        val code = SecurityManager.sanitizeInviteCode(codeRaw)
+        val user = state.value.users.firstOrNull { SecurityManager.loginMatches(it, phoneRaw) }
             ?: return "لا يوجد حساب بهذا الرقم"
         if (!user.active) return "الحساب موقوف — راجع الإدارة"
-        val inv = state.value.invitations.firstOrNull { it.code.equals(code, ignoreCase = true) }
-            ?: return "رمز الدعوة السابق غير صحيح"
-        if (inv.phone != phone) return "الرمز غير مرتبط بهذا الرقم"
+        val inv = state.value.invitations.firstOrNull {
+            SecurityManager.sanitizeInviteCode(it.code) == code
+        } ?: return "رمز الدعوة السابق غير صحيح"
+        if (!SecurityManager.phoneMatches(inv.phone, phone)) return "الرمز غير مرتبط بهذا الرقم"
         if (inv.status != InviteStatus.ACCEPTED) return "الرمز غير مقبول أو ملغى"
         if (newPassword.length < 6) return "كلمة المرور 6 أحرف على الأقل"
         val now = nowMillis()
@@ -556,11 +577,14 @@ class AppViewModel @JvmOverloads constructor(
      * يحافظ على معرّف المستخدم (User.id) وكل سجلاته وعضوياته وأرصدته كما هي.
      */
     fun recoverPasswordOnTrustedDevice(phoneRaw: String, wellCodeRaw: String, newPassword: String): String? {
-        val phone = phoneRaw.trim()
-        val wellCode = wellCodeRaw.trim()
+        if (!repo.isReady.value) {
+            runBlocking(Dispatchers.IO) { repo.ensureLoaded() }
+        }
+        val phone = SecurityManager.normalizePhone(phoneRaw)
+        val wellCode = SecurityManager.sanitizeLoginId(wellCodeRaw)
         if (phone.isBlank() || wellCode.isBlank()) return "أدخل رقم الهاتف ورمز البئر المرتبط بالحساب"
         if (newPassword.length < 6) return "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل"
-        val user = state.value.users.firstOrNull { it.phone == phone || it.loginId == phone }
+        val user = state.value.users.firstOrNull { SecurityManager.loginMatches(it, phoneRaw) }
             ?: return "لا يوجد حساب مسجل بهذا الرقم"
         if (!user.active) return "الحساب موقوف — راجع الإدارة"
         val activeMemberships = state.value.memberships.filter {
@@ -570,9 +594,9 @@ class AppViewModel @JvmOverloads constructor(
         val matchedWell = activeMemberships.mapNotNull { m ->
             state.value.wells.firstOrNull {
                 it.id == m.wellId && (
-                    it.code.equals(wellCode, ignoreCase = true) ||
+                    SecurityManager.sanitizeLoginId(it.code).equals(wellCode, ignoreCase = true) ||
                         it.id.equals(wellCode, ignoreCase = true) ||
-                        it.name.equals(wellCode, ignoreCase = true)
+                        SecurityManager.sanitizeLoginId(it.name).equals(wellCode, ignoreCase = true)
                     )
             }
         }.firstOrNull() ?: return "رمز البئر لا يطابق البئر المرتبط بالحساب"
@@ -1612,11 +1636,14 @@ class AppViewModel @JvmOverloads constructor(
     fun updatePhoneNumber(newPhoneRaw: String, currentPassword: String): String? {
         val sess = session ?: return "لا توجد جلسة نشطة"
         if (sess.role == Role.DEVELOPER) return "رقم المطوّر الأساسي مُدار عبر إعدادات المنصة"
-        val newPhone = newPhoneRaw.trim()
+        val newPhone = SecurityManager.normalizePhone(newPhoneRaw)
         if (newPhone.length < 7) return "أدخل رقم هاتف صحيحاً"
         val user = state.value.users.firstOrNull { it.id == sess.userId } ?: return "الحساب غير موجود"
         if (user.passwordHash != hashPassword(currentPassword)) return "كلمة المرور غير صحيحة لتأكيد التعديل"
-        if (state.value.users.any { it.id != user.id && (it.phone == newPhone || it.loginId == newPhone) }) {
+        if (state.value.users.any {
+                it.id != user.id && (SecurityManager.phoneMatches(it.phone, newPhone) || SecurityManager.phoneMatches(it.loginId, newPhone))
+            }
+        ) {
             return "رقم الهاتف مستخدم في حساب آخر"
         }
         repo.mutate { s ->
@@ -1625,7 +1652,7 @@ class AppViewModel @JvmOverloads constructor(
                 audit = s.audit + audit("تحديث رقم الهاتف", "حساب", user.id, "${user.phone} ← $newPhone", sess.activeWellId)
             )
         }
-        return null
+        return repo.lastStorageError.value
     }
 
     fun toggleFeature(route: String, enabled: Boolean) {
@@ -2483,12 +2510,15 @@ class AppViewModel @JvmOverloads constructor(
         address: String = "",
         notes: String = ""
     ): String? {
+        if (!repo.isReady.value) {
+            runBlocking(Dispatchers.IO) { repo.ensureLoaded() }
+        }
         val outcome = BeneficiaryExecution.submitRegistration(
             state.value, wellId, name, phone, password, address, notes, currentDeviceId, nowMillis()
         )
         if (outcome is BeneficiaryOutcome.Denied) return outcome.reason
         repo.mutate { (outcome as BeneficiaryOutcome.Success).state }
-        return null
+        return repo.lastStorageError.value
     }
 
     fun pendingBeneficiaryRegistrations() = state.value.beneficiaryRegistrations

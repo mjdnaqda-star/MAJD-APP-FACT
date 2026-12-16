@@ -40,13 +40,86 @@ object SecurityManager {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    /** تنظيف معرف الدخول من علامات الاتجاه الخفية والمسافات الطرفية دون المساس بكلمة المرور. */
+    /** إزالة علامات الاتجاه الخفية وتحويل الأرقام العربية/الفارسية إلى أرقام لاتينية دون المساس بكلمة المرور. */
+    fun normalizeDigits(raw: String): String {
+        val stripped = raw.replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF\\u00AD]"), "")
+        val sb = StringBuilder(stripped.length)
+        for (ch in stripped) {
+            when (ch) {
+                in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
+                in '۰'..'۹' -> sb.append(('0'.code + (ch.code - '۰'.code)).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    /** تنظيف معرف الدخول من علامات الاتجاه الخفية والمسافات الطرفية مع توحيد الأرقام. */
     fun sanitizeLoginId(raw: String): String =
-        raw.replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF\\u00AD]"), "").trim()
+        normalizeDigits(raw).trim()
+
+    /** توحيد رمز الدعوة من العلامات الخفية والمسافات والشرطات غير القياسية. */
+    fun sanitizeInviteCode(raw: String): String =
+        normalizeDigits(raw)
+            .replace(Regex("[\\u2010-\\u2015\\u2212]"), "-")
+            .replace(Regex("\\s+"), "")
+            .uppercase()
+
+    /** توحيد أرقام الهواتف بإزالة المسافات والفواصل وتحويل الأرقام العربية إلى لاتينية. */
+    fun normalizePhone(raw: String): String =
+        normalizeDigits(raw).trim().replace(Regex("[\\s\\-().]+"), "")
+
+    /** الصيغ المكافئة لرقم الهاتف (مع/بدون 0 بادئ أو +967 / 00967) عند تطابق الأرقام. */
+    fun phoneVariants(raw: String): Set<String> {
+        val base = normalizePhone(raw)
+        if (base.isBlank()) return emptySet()
+        val digitsOnly = base.removePrefix("+")
+        val variants = linkedSetOf(base, digitsOnly)
+        if (digitsOnly.all { it.isDigit() }) {
+            val withoutIntl = when {
+                digitsOnly.startsWith("00967") && digitsOnly.length > 5 -> digitsOnly.removePrefix("00967")
+                digitsOnly.startsWith("967") && digitsOnly.length >= 12 -> digitsOnly.removePrefix("967")
+                else -> digitsOnly
+            }
+            val core = withoutIntl.trimStart('0')
+            if (core.length >= 6) {
+                variants += withoutIntl
+                variants += core
+                variants += "0$core"
+                variants += "+967$core"
+                variants += "00967$core"
+            }
+        }
+        return variants
+    }
+
+    /** مطابقة رقم الهاتف مع مراعاة الأرقام العربية والمسافات والصفر البادئ ومفتاح الدولة. */
+    fun phoneMatches(stored: String, candidate: String): Boolean {
+        val a = normalizePhone(stored)
+        val b = normalizePhone(candidate)
+        if (a.isBlank() || b.isBlank()) return false
+        if (a.equals(b, ignoreCase = true)) return true
+        val va = phoneVariants(a)
+        val vb = phoneVariants(b)
+        return va.any { it in vb }
+    }
+
+    /** مطابقة معرف الدخول أو رقم الهاتف لحساب مستخدم (بأثر رجعي للسجلات المحفوظة أيضاً). */
+    fun loginMatches(user: User, inputRaw: String): Boolean {
+        val cleanInput = sanitizeLoginId(inputRaw)
+        if (cleanInput.isBlank()) return false
+        val cleanLogin = sanitizeLoginId(user.loginId)
+        val cleanPhone = sanitizeLoginId(user.phone)
+        if (cleanLogin.equals(cleanInput, ignoreCase = true) || cleanPhone.equals(cleanInput, ignoreCase = true)) {
+            return true
+        }
+        return phoneMatches(user.phone, cleanInput) || phoneMatches(user.loginId, cleanInput)
+    }
 
     /** نفس دالة التحقق التي يستدعيها AppViewModel.login(). */
     fun verifyPreconfiguredDeveloper(loginId: String, password: String): Boolean =
-        sanitizeLoginId(loginId) == BuildConfig.DEV_LOGIN && hash(password) == BuildConfig.DEV_PASSWORD_HASH
+        sanitizeLoginId(loginId).equals(BuildConfig.DEV_LOGIN, ignoreCase = true) &&
+            hash(password) == BuildConfig.DEV_PASSWORD_HASH
 
     fun newSessionId(): String = "SID-" + UUID.randomUUID().toString().replace("-", "").take(12).uppercase()
 

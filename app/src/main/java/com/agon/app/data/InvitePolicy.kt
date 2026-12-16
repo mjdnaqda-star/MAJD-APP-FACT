@@ -186,7 +186,7 @@ object InviteExecution {
         if (orgId.isBlank() || state.organizations.none { it.id == orgId }) {
             return deniedAudit(state, actor, "محاولة إنشاء دعوة مدير", "-", wellId, now, "اختر مؤسسة صحيحة", auditId)
         }
-        val cleanPhone = phone.trim()
+        val cleanPhone = SecurityManager.normalizePhone(phone)
         if (cleanPhone.isBlank()) {
             return deniedAudit(state, actor, "محاولة إنشاء دعوة مدير", "-", wellId, now, "أدخل رقم هاتف المدير", auditId)
         }
@@ -205,7 +205,10 @@ object InviteExecution {
                 "لا يُسمح بمنح صلاحيات المطوّر الأساسي ضمن دعوة مدير", auditId
             )
         }
-        val cleanPerms = sanitizeManagerPermissions(allowedPermissions).map { it.name }
+        val basePerms = if (allowCreateWell && allowedPermissions.isNotEmpty() && Perm.MANAGE_WELLS !in allowedPermissions) {
+            allowedPermissions + Perm.MANAGE_WELLS
+        } else allowedPermissions
+        val cleanPerms = sanitizeManagerPermissions(basePerms).map { it.name }
         val targetWell = if (allowCreateWell) null else wellId
         val type = if (allowCreateWell) InviteType.CREATE_WELL else InviteType.EXISTING_WELL
         val inv = Invitation(
@@ -266,7 +269,7 @@ object InviteExecution {
         val wid = requestedWellId!!.trim()
         val well = state.wells.firstOrNull { it.id == wid }
             ?: return deniedAudit(state, actor, "محاولة إنشاء دعوة موظف", "-", wid, now, "البئر غير موجود", auditId)
-        val cleanPhone = phone.trim()
+        val cleanPhone = SecurityManager.normalizePhone(phone)
         if (cleanPhone.isBlank()) {
             return deniedAudit(state, actor, "محاولة إنشاء دعوة موظف", "-", wid, now, "أدخل رقم هاتف الموظف", auditId)
         }
@@ -398,14 +401,14 @@ object InviteExecution {
         now: Long,
         auditId: String = inviteAuditId()
     ): InviteOutcome {
-        val code = codeRaw.trim().uppercase()
-        val phone = phoneRaw.trim()
+        val code = SecurityManager.sanitizeInviteCode(codeRaw)
+        val phone = SecurityManager.normalizePhone(phoneRaw)
         val expiredState = state.copy(
             invitations = state.invitations.map {
                 if (it.status == InviteStatus.PENDING && it.expiresAt < now) it.copy(status = InviteStatus.EXPIRED) else it
             }
         )
-        val inv = expiredState.invitations.firstOrNull { it.code.equals(code, ignoreCase = true) }
+        val inv = expiredState.invitations.firstOrNull { SecurityManager.sanitizeInviteCode(it.code) == code }
             ?: return deniedAudit(
                 expiredState, Actor("-", phone.ifBlank { "-" }, null, null),
                 "محاولة قبول دعوة", code.ifBlank { "-" }, null, now, "رمز الدعوة غير صحيح", auditId
@@ -417,10 +420,11 @@ object InviteExecution {
         if (inv.status != InviteStatus.PENDING) {
             return deniedAudit(expiredState, guestActor, "محاولة قبول دعوة", inv.id, inv.wellId, now, "الدعوة ${inv.status.label()} ولا يمكن استخدامها", auditId)
         }
-        if (inv.phone != phone) {
+        if (!SecurityManager.phoneMatches(inv.phone, phone)) {
             return deniedAudit(expiredState, guestActor, "محاولة قبول دعوة", inv.id, inv.wellId, now, "رقم الهاتف لا يطابق الدعوة", auditId)
         }
-        if (expiredState.users.any { it.phone == phone || it.loginId == phone }) {
+        val canonicalPhone = SecurityManager.normalizePhone(inv.phone).ifBlank { phone }
+        if (expiredState.users.any { SecurityManager.phoneMatches(it.phone, canonicalPhone) || SecurityManager.phoneMatches(it.loginId, canonicalPhone) }) {
             return deniedAudit(expiredState, guestActor, "محاولة قبول دعوة", inv.id, inv.wellId, now, "يوجد حساب مسجل بهذا الرقم — سجّل الدخول أو استعد الوصول", auditId)
         }
         if (expiredState.organizations.none { it.id == inv.orgId }) {
@@ -446,7 +450,7 @@ object InviteExecution {
             return deniedAudit(expiredState, guestActor, "محاولة قبول دعوة", inv.id, inv.wellId, now, "تم قبول هذه الدعوة مسبقاً", auditId)
         }
         val safePerms = if (inv.role == Role.MANAGER) sanitizeManagerPermissionNames(inv.allowedPermissions) else emptyList()
-        val user = User(userId, finalName, phone, phone, hashPassword(password), createdAt = now)
+        val user = User(userId, finalName, canonicalPhone, canonicalPhone, hashPassword(password), createdAt = now)
         val membership = Membership(
             id = membershipId,
             userId = user.id,

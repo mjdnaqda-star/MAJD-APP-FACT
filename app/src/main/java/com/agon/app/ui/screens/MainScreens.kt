@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -13,9 +14,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -740,10 +744,11 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             StatCard("الحسابات", s.users.size.toString(), Icons.Default.People, Modifier.weight(1f))
             StatCard("الدعوات", s.invitations.size.toString(), Icons.Default.QrCode, Modifier.weight(1f))
         }
+        val focusManager = LocalFocusManager.current
         AppCard {
             SectionTitle("إدارة المؤسسات", Icons.Default.Business)
-            AppTextField(orgName, { orgName = it }, "اسم المؤسسة / الجمعية", icon = Icons.Default.Business)
-            AppTextField(orgCode, { orgCode = it }, "رمز المؤسسة (اختياري)", icon = Icons.Default.Key)
+            AppTextField(orgName, { orgName = it }, "اسم المؤسسة / الجمعية", icon = Icons.Default.Business, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
+            AppTextField(orgCode, { orgCode = it }, "رمز المؤسسة (اختياري)", icon = Icons.Default.Key, imeAction = ImeAction.Done, onImeAction = { focusManager.clearFocus() }, autoCorrect = false)
             if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             if (!vm.buttonAllowed("إنشاء مؤسسة")) {
                 Text("لا تملك صلاحية إنشاء مؤسسة.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -842,10 +847,11 @@ fun InvitesScreen(vm: AppViewModel) {
     val denialReason = vm.inviteFormDenialReason()
 
     FormScreen("إدارة الدعوات", "واجهة محصورة بحسابي المطوّر والمدير فقط — التحقق من الرمز والهاتف والصلاحية") {
+        val inviteFocusManager = LocalFocusManager.current
         AppCard {
             SectionTitle(if (isDev) "إنشاء دعوة مدير" else "إنشاء دعوة موظف إلى بئرك", Icons.Default.QrCode)
-            AppTextField(targetName, { targetName = it }, if (isDev) "اسم المدير المدعو" else "اسم الموظف المدعو", icon = Icons.Default.Person)
-            AppTextField(phone, { phone = it }, "رقم هاتف المدعو (مطابقة إلزامية)", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
+            AppTextField(targetName, { targetName = it }, if (isDev) "اسم المدير المدعو" else "اسم الموظف المدعو", icon = Icons.Default.Person, imeAction = ImeAction.Next, onImeAction = { inviteFocusManager.moveFocus(FocusDirection.Down) })
+            AppTextField(phone, { phone = it }, "رقم هاتف المدعو (مطابقة إلزامية)", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done, onImeAction = { inviteFocusManager.clearFocus() }, autoCorrect = false)
             if (isDev) {
                 if (s.organizations.isEmpty()) {
                     Text("أنشئ مؤسسة أولاً من لوحة المطوّر قبل إنشاء دعوة مدير.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -897,7 +903,9 @@ fun InvitesScreen(vm: AppViewModel) {
         visible.sortedByDescending { it.createdAt }.forEach { inv ->
             AppCard {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(inv.code, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    SelectionContainer {
+                        Text(inv.code, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    }
                     StatusChip(inv.status.label(), when (inv.status) {
                         InviteStatus.PENDING -> Warning
                         InviteStatus.ACCEPTED -> Success
@@ -1614,41 +1622,47 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
         dismissButton = { TextButton(onClick = { showDeviceReqDialog = false }) { Text("إلغاء") } }
     )
 
-    if (showPasswordDialog) AlertDialog(
-        onDismissRequest = { showPasswordDialog = false },
-        title = { Text("تغيير كلمة المرور") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppTextField(oldPass, { oldPass = it }, "كلمة المرور الحالية", password = true)
-                AppTextField(newPass, { newPass = it }, "كلمة المرور الجديدة (6 أحرف+)", password = true)
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val e = vm.changePassword(oldPass, newPass)
-                if (e != null) vm.showToast(e) else { showPasswordDialog = false; vm.showToast("تم تغيير كلمة المرور") }
-            }) { Text("حفظ") }
-        },
-        dismissButton = { TextButton(onClick = { showPasswordDialog = false }) { Text("إلغاء") } }
-    )
+    if (showPasswordDialog) {
+        val passFocus = LocalFocusManager.current
+        AlertDialog(
+            onDismissRequest = { showPasswordDialog = false },
+            title = { Text("تغيير كلمة المرور") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppTextField(oldPass, { oldPass = it }, "كلمة المرور الحالية", password = true, imeAction = ImeAction.Next, onImeAction = { passFocus.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                    AppTextField(newPass, { newPass = it }, "كلمة المرور الجديدة (6 أحرف+)", password = true, imeAction = ImeAction.Done, onImeAction = { passFocus.clearFocus() }, autoCorrect = false)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val e = vm.changePassword(oldPass, newPass)
+                    if (e != null) vm.showToast(e) else { showPasswordDialog = false; vm.showToast("تم تغيير كلمة المرور") }
+                }) { Text("حفظ") }
+            },
+            dismissButton = { TextButton(onClick = { showPasswordDialog = false }) { Text("إلغاء") } }
+        )
+    }
 
-    if (showPhoneDialog) AlertDialog(
-        onDismissRequest = { showPhoneDialog = false },
-        title = { Text("تعديل رقم الهاتف") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppTextField(newPhone, { newPhone = it }, "رقم الهاتف الجديد", keyboardType = KeyboardType.Phone)
-                AppTextField(phonePass, { phonePass = it }, "كلمة المرور الحالية للتأكيد", password = true)
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val e = vm.updatePhoneNumber(newPhone, phonePass)
-                if (e != null) vm.showToast(e) else { showPhoneDialog = false; vm.showToast("تم تحديث رقم الهاتف") }
-            }) { Text("حفظ") }
-        },
-        dismissButton = { TextButton(onClick = { showPhoneDialog = false }) { Text("إلغاء") } }
-    )
+    if (showPhoneDialog) {
+        val phoneFocus = LocalFocusManager.current
+        AlertDialog(
+            onDismissRequest = { showPhoneDialog = false },
+            title = { Text("تعديل رقم الهاتف") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppTextField(newPhone, { newPhone = it }, "رقم الهاتف الجديد", keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next, onImeAction = { phoneFocus.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                    AppTextField(phonePass, { phonePass = it }, "كلمة المرور الحالية للتأكيد", password = true, imeAction = ImeAction.Done, onImeAction = { phoneFocus.clearFocus() }, autoCorrect = false)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val e = vm.updatePhoneNumber(newPhone, phonePass)
+                    if (e != null) vm.showToast(e) else { showPhoneDialog = false; vm.showToast("تم تحديث رقم الهاتف") }
+                }) { Text("حفظ") }
+            },
+            dismissButton = { TextButton(onClick = { showPhoneDialog = false }) { Text("إلغاء") } }
+        )
+    }
 
     if (showPrintersDialog) AlertDialog(
         onDismissRequest = { showPrintersDialog = false },

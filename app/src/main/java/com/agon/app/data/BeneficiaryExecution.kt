@@ -85,7 +85,7 @@ object BeneficiaryExecution {
         now: Long
     ): BeneficiaryOutcome {
         val cleanName = name.trim()
-        val cleanPhone = phone.trim()
+        val cleanPhone = SecurityManager.normalizePhone(phone)
         if (cleanName.isBlank()) return BeneficiaryOutcome.Denied("اسم المستفيد مطلوب")
         if (cleanPhone.length < 6) return BeneficiaryOutcome.Denied("رقم الهاتف غير صحيح")
         if (passwordRaw.length < 4) return BeneficiaryOutcome.Denied("كلمة المرور يجب أن لا تقل عن 4 أحرف/أرقام")
@@ -93,11 +93,11 @@ object BeneficiaryExecution {
             ?: return BeneficiaryOutcome.Denied("البئر المحدد غير موجود")
 
         // منع التكرار: مستخدم أو طلب معلق أو مستفيد مسجل بنفس رقم الهاتف
-        if (state.users.any { it.phone == cleanPhone || it.loginId == cleanPhone })
+        if (state.users.any { SecurityManager.phoneMatches(it.phone, cleanPhone) || SecurityManager.phoneMatches(it.loginId, cleanPhone) })
             return BeneficiaryOutcome.Denied("رقم الهاتف مسجل مسبقاً في النظام — لا يمكن إنشاء حساب مكرر")
-        if (state.beneficiaryRegistrations.any { it.phone == cleanPhone && it.status == RegistrationStatus.PENDING_APPROVAL })
+        if (state.beneficiaryRegistrations.any { SecurityManager.phoneMatches(it.phone, cleanPhone) && it.status == RegistrationStatus.PENDING_APPROVAL })
             return BeneficiaryOutcome.Denied("يوجد طلب تسجيل معلق بالفعل لهذا الرقم")
-        if (state.beneficiaries.any { !it.archived && it.phone == cleanPhone && it.userId != null })
+        if (state.beneficiaries.any { !it.archived && SecurityManager.phoneMatches(it.phone, cleanPhone) && it.userId != null })
             return BeneficiaryOutcome.Denied("يوجد مستفيد مرتبط مسبقاً بهذا الرقم")
 
         val req = BeneficiaryRegistrationRequest(
@@ -149,10 +149,10 @@ object BeneficiaryExecution {
             ?: return BeneficiaryOutcome.Denied("البئر المرتبط غير موجود")
 
         // منع التكرار وربط المستفيد بأكثر من بئر
-        if (state.users.any { it.phone == req.phone || it.loginId == req.phone })
+        if (state.users.any { SecurityManager.phoneMatches(it.phone, req.phone) || SecurityManager.phoneMatches(it.loginId, req.phone) })
             return BeneficiaryOutcome.Denied("الحساب مسجل مسبقاً — يُمنع التكرار")
         val existingBenMultiWell = state.beneficiaries.firstOrNull {
-            !it.archived && it.phone == req.phone && it.wellId != req.wellId && it.userId != null
+            !it.archived && SecurityManager.phoneMatches(it.phone, req.phone) && it.wellId != req.wellId && it.userId != null
         }
         if (existingBenMultiWell != null)
             return BeneficiaryOutcome.Denied("المستفيد مرتبط ببئر آخر — يُمنع ربط المستفيد بأكثر من بئر واحد")
