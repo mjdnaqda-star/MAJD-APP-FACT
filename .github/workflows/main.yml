@@ -31,7 +31,7 @@ jobs:
 
       - name: Configure Android SDK 36
         run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER=$(command -v sdkmanager || true)
           if [ -z "$SDKMANAGER" ]; then
             for candidate in "$SDK_DIR"/cmdline-tools/*/bin/sdkmanager; do
@@ -47,6 +47,12 @@ jobs:
           fi
           yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          if [ ! -f "$SDK_DIR/platforms/android-36/android.jar" ]; then
+            echo "::error::Android SDK platform 36 android.jar is missing at $SDK_DIR/platforms/android-36/android.jar"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
       - name: Validate & prepare Firebase google-services.json
         id: firebase_config
@@ -145,10 +151,10 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: ./gradlew :app:compileDebugKotlin :app:compileDebugUnitTestKotlin :app:testDebugUnitTest --no-daemon --console=plain --stacktrace
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug --no-daemon --console=plain --stacktrace
 
       - name: Verify Debug APK and Signature
         run: |
