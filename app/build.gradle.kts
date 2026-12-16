@@ -5,12 +5,6 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// يُفعَّل Firebase فقط عند إضافة ملف google-services.json من Firebase Console؛
-// بدونه يُبنى التطبيق ويعمل محلياً بالكامل وتظهر المزامنة السحابية كـ "غير مهيأة".
-if (file("google-services.json").exists()) {
-    apply(plugin = "com.google.gms.google-services")
-}
-
 android {
     namespace = "com.agon.app"
     compileSdk = 36
@@ -28,12 +22,11 @@ android {
     }
 
     signingConfigs {
-        // في CI تأتي بيانات التوقيع من GitHub Secrets؛ محلياً يُستخدم debug.keystore.
         create("release") {
-            storeFile = file(System.getenv("RELEASE_STORE_FILE") ?: "${rootDir}/debug.keystore")
-            storePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: "android"
-            keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: "androiddebugkey"
-            keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: "android"
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
         create("debugConfig") {
             storeFile = file("${rootDir}/debug.keystore")
@@ -94,9 +87,6 @@ dependencies {
     implementation("androidx.room:room-runtime:2.7.0")
     implementation("androidx.room:room-ktx:2.7.0")
     ksp("androidx.room:room-compiler:2.7.0")
-    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
-    implementation("com.google.firebase:firebase-auth")
-    implementation("com.google.firebase:firebase-firestore")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16.1")

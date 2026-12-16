@@ -2,30 +2,25 @@ name: Android CI - Build APK
 
 on:
   push:
-    branches: [ "**" ]
+    branches: [ "main", "master" ]
     tags: [ "v*" ]
+  pull_request:
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 permissions:
-  contents: write
-
-concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
+  contents: read
 
 jobs:
   build:
+    name: Build, Test & Verify APK
     runs-on: ubuntu-latest
-    env:
-      GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-      RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-      RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-      RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -46,73 +41,213 @@ jobs:
               fi
             done
           fi
-          if [ -n "$SDKMANAGER" ]; then
-            yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager was not found under $SDK_DIR."
+            exit 1
           fi
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Add Firebase config (google-services.json)
+      - name: Validate & prepare Firebase google-services.json
+        id: firebase_config
+        env:
+          GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "Firebase enabled for this build."
-          else
-            echo "::warning::GOOGLE_SERVICES_JSON secret not set - APK will work offline only (no cloud sync)."
-          fi
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import sys
 
-      - name: Prepare signing keystore
+          expected_pkg = "com.aistudio.watersystem.mjdwtr"
+          target_path = "app/google-services.json"
+          secret_val = os.environ.get("GOOGLE_SERVICES_JSON_SECRET", "").strip()
+          gh_output = os.environ.get("GITHUB_OUTPUT", "")
+
+          def write_output(key, value):
+              if gh_output:
+                  with open(gh_output, "a", encoding="utf-8") as fh:
+                      fh.write(f"{key}={value}\n")
+
+          def has_firebase_plugin():
+              for gradle_file in ("build.gradle.kts", "app/build.gradle.kts"):
+                  if os.path.isfile(gradle_file):
+                      with open(gradle_file, "r", encoding="utf-8") as fh:
+                          content = fh.read()
+                      if re.search(r"com\.google\.gms\.google-services|firebase-", content):
+                          return True
+              return False
+
+          created_from_secret = False
+          if secret_val:
+              try:
+                  json.loads(secret_val)
+                  raw_json = secret_val
+              except json.JSONDecodeError:
+                  try:
+                      decoded = base64.b64decode(secret_val, validate=True).decode("utf-8")
+                      json.loads(decoded)
+                      raw_json = decoded
+                  except Exception as exc:
+                      print(f"::error::GOOGLE_SERVICES_JSON secret is neither valid JSON nor valid base64 JSON: {exc}")
+                      sys.exit(1)
+              with open(target_path, "w", encoding="utf-8") as fh:
+                  fh.write(raw_json)
+              os.chmod(target_path, 0o600)
+              created_from_secret = True
+              print("Prepared app/google-services.json from GOOGLE_SERVICES_JSON secret (content suppressed).")
+          elif os.path.isfile(target_path):
+              print("Using existing app/google-services.json tracked in repository.")
+          else:
+              write_output("created_from_secret", "false")
+              if has_firebase_plugin():
+                  print("::error::Firebase/Google Services plugin is configured in Gradle, but neither GOOGLE_SERVICES_JSON secret nor app/google-services.json is present.")
+                  sys.exit(1)
+              print("::notice::No Firebase plugin or app/google-services.json is configured in this repository; running local Room/SQLite build.")
+              sys.exit(0)
+
+          with open(target_path, "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          clients = data.get("client", [])
+          packages = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for c in clients
+              if isinstance(c, dict)
+          ]
+          if expected_pkg not in packages:
+              print(f"::error::app/google-services.json does not contain package_name '{expected_pkg}'. Found: {packages}")
+              sys.exit(1)
+
+          write_output("created_from_secret", "true" if created_from_secret else "false")
+          print(f"Verified app/google-services.json JSON structure and package_name '{expected_pkg}'.")
+          PY
+
+      - name: Prepare debug keystore
         run: |
-          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
-            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-            echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "Using release keystore from secrets."
-          else
-            echo "::warning::RELEASE_KEYSTORE_BASE64 secret not set - using a temporary key. APKs from different runs cannot update each other."
-          fi
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            echo "::error::Neither debug.keystore.base64 nor debug.keystore exists in repository."
+            exit 1
           fi
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Run Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Build Debug and Release APKs
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify Debug APK and Signature
         run: |
-          # Unset secrets arrive as empty strings; drop them so Gradle uses its debug-keystore fallback.
-          if [ -z "$RELEASE_STORE_FILE" ]; then
-            unset RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$DEBUG_APK" ]; then
+            echo "::error::Expected Debug APK not found at $DEBUG_APK"
+            exit 1
           fi
-          ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK_DIR/build-tools/36.0.0/apksigner"
+          if [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$DEBUG_APK"
+          else
+            keytool -printcert -jarfile "$DEBUG_APK"
+          fi
 
-      - name: Rename APKs
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Check Permanent Release Signing Secrets
+        id: release_secrets
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
         run: |
-          mkdir -p dist
-          VERSION="${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}"
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/water-system-debug-$VERSION.apk"
-          cp app/build/outputs/apk/release/app-release.apk "dist/water-system-$VERSION.apk"
-          ls -l dist
+          MISSING=""
+          [ "$HAS_KEYSTORE" = "true" ] || MISSING="$MISSING RELEASE_KEYSTORE_BASE64"
+          [ "$HAS_STORE_PASS" = "true" ] || MISSING="$MISSING RELEASE_STORE_PASSWORD"
+          [ "$HAS_KEY_ALIAS" = "true" ] || MISSING="$MISSING RELEASE_KEY_ALIAS"
+          [ "$HAS_KEY_PASS" = "true" ] || MISSING="$MISSING RELEASE_KEY_PASSWORD"
 
-      - name: Upload APKs
-        uses: actions/upload-artifact@v4
-        with:
-          name: water-system-apk
-          path: dist/*.apk
-          retention-days: 30
+          if [ -z "$MISSING" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "All four permanent release signing secrets are configured."
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+              echo "::error::Cannot build or publish permanent release APK on tag ${GITHUB_REF_NAME}. Missing GitHub Secrets:$MISSING"
+              exit 1
+            fi
+            echo "::notice::Permanent release APK build skipped (no temporary keystore will be used). Missing GitHub Secrets:$MISSING"
+          fi
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Build & Verify Permanent Release APK
+        if: steps.release_secrets.outputs.ready == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          RELEASE_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RELEASE_KEYSTORE_PATH"
+          chmod 600 "$RELEASE_KEYSTORE_PATH"
+
+          keytool -list -keystore "$RELEASE_KEYSTORE_PATH" \
+            -alias "$RELEASE_KEY_ALIAS" \
+            -storepass:env RELEASE_STORE_PASSWORD >/dev/null
+
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace \
+            -Pandroid.injected.signing.store.file="$RELEASE_KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$RELEASE_STORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$RELEASE_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$RELEASE_KEY_PASSWORD"
+
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$RELEASE_APK" ]; then
+            echo "::error::Expected Release APK not found at $RELEASE_APK"
+            exit 1
+          fi
+
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK_DIR/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$RELEASE_APK"
+
+          DEBUG_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          RELEASE_SHA256=$("$APKSIGNER" verify --print-certs "$RELEASE_APK" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          if [ -n "$DEBUG_SHA256" ] && [ "$DEBUG_SHA256" = "$RELEASE_SHA256" ]; then
+            echo "::error::Release APK was signed with debug.keystore instead of the permanent release keystore!"
+            exit 1
+          fi
+
+      - name: Upload Release APK
+        if: steps.release_secrets.outputs.ready == 'true'
+        uses: actions/upload-artifact@v6
         with:
-          files: dist/water-system-v*.apk
+          name: app-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on Tag
+        if: steps.release_secrets.outputs.ready == 'true' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true
+
+      - name: Clean up sensitive temporary artifacts
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/release.keystore" debug.keystore
+          if [ "${{ steps.firebase_config.outputs.created_from_secret }}" = "true" ]; then
+            rm -f app/google-services.json
+          fi
