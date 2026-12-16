@@ -141,7 +141,21 @@ fun RootApp(vm: AppViewModel) {
     }
     LaunchedEffect(session?.userId, session?.activeWellId, session?.role) {
         val target = if (session == null) Routes.LOGIN else landingRoute(vm)
-        navController.navigate(target) { popUpTo(Routes.LOGIN) { inclusive = true }; launchSingleTop = true }
+        val current = navController.currentDestination?.route
+        val hasLoginOnStack = runCatching { navController.getBackStackEntry(Routes.LOGIN) }.isSuccess
+        if (session == null) {
+            if (current != null && current != Routes.LOGIN) {
+                navController.navigate(Routes.LOGIN) {
+                    popUpTo(navController.graph.startDestinationId) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+        } else if (current != target || hasLoginOnStack) {
+            navController.navigate(target) {
+                popUpTo(Routes.LOGIN) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
     }
 
     fun go(route: String) {
@@ -215,7 +229,16 @@ fun RootApp(vm: AppViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { padding ->
             NavHost(navController = navController, startDestination = Routes.LOGIN, modifier = Modifier.padding(padding)) {
-                composable(Routes.LOGIN) { LoginScreen(vm) { go(landingRoute(vm)) } }
+                composable(Routes.LOGIN) {
+                    LoginScreen(vm) { target ->
+                        if (target != Routes.LOGIN) {
+                            navController.navigate(target) {
+                                popUpTo(Routes.LOGIN) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                }
                 composable(Routes.WELL_PICKER) { WellPickerScreen(vm) { go(Routes.DASHBOARD) } }
                 composable(Routes.NO_MEMBERSHIP) { NoMembershipScreen(vm) }
                 guarded(Routes.DASHBOARD, vm, { go(Routes.DASHBOARD) }) { DashboardScreen(vm) { go(it) } }

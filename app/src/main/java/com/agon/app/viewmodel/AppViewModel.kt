@@ -3,13 +3,17 @@ package com.agon.app.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.agon.app.BuildConfig
 import com.agon.app.data.*
 import com.agon.app.data.cloud.CloudSyncEngine
 import com.agon.app.data.cloud.CloudSyncStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -34,6 +38,8 @@ class AppViewModel @JvmOverloads constructor(
     val blockedDeviceUserId: StateFlow<String?> = _blockedDeviceUserId.asStateFlow()
     private val _blockedDeviceReason = MutableStateFlow<String?>(null)
     val blockedDeviceReason: StateFlow<String?> = _blockedDeviceReason.asStateFlow()
+    private val _isLoggingIn = MutableStateFlow(false)
+    val isLoggingIn: StateFlow<Boolean> = _isLoggingIn.asStateFlow()
 
     val currentDeviceId: String by lazy { SecurityManager.getOrCreateDeviceToken(app.applicationContext) }
     val currentDeviceLabel: String by lazy { SecurityManager.deviceLabel() }
@@ -170,14 +176,58 @@ class AppViewModel @JvmOverloads constructor(
         }
     }
 
+    fun submitLogin(
+        loginIdRaw: String,
+        password: String,
+        onResult: (error: String?, targetRoute: String?) -> Unit
+    ) {
+        if (_isLoggingIn.value) return
+        _isLoggingIn.value = true
+        viewModelScope.launch {
+            try {
+                val err = withContext(Dispatchers.IO) {
+                    repo.ensureLoaded()
+                    login(loginIdRaw, password)
+                }
+                if (err != null) {
+                    onResult(err, null)
+                    return@launch
+                }
+                val activeSession = state.value.session
+                if (activeSession == null) {
+                    onResult("تعذر تفعيل جلسة الدخول — حاول مجدداً", null)
+                    return@launch
+                }
+                val target = landingRouteFor(
+                    activeSession.role,
+                    activeSession.activeWellId,
+                    membershipsForSession().size
+                )
+                _toast.value = if (activeSession.role == Role.DEVELOPER) {
+                    "تم تسجيل دخول المطوّر الأساسي بنجاح"
+                } else {
+                    "تم تسجيل الدخول بنجاح"
+                }
+                onResult(null, target)
+            } catch (t: Throwable) {
+                onResult(t.message ?: "حدث خطأ غير متوقع أثناء تسجيل الدخول", null)
+            } finally {
+                _isLoggingIn.value = false
+            }
+        }
+    }
+
     fun login(loginIdRaw: String, password: String): String? {
-        val loginId = loginIdRaw.trim()
+        val loginId = SecurityManager.sanitizeLoginId(loginIdRaw)
         if (loginId.isEmpty() || password.isEmpty()) return "أدخل معرف الدخول وكلمة المرور"
+        if (!repo.isReady.value) {
+            runBlocking(Dispatchers.IO) { repo.ensureLoaded() }
+        }
         clearBlockedDevicePrompt()
         val now = nowMillis()
         val devSession = SecurityManager.developerSession(loginId, password, currentDeviceId)?.copy(lastActiveAt = now)
         if (devSession != null) {
-            repo.mutate { s ->
+            val updated = repo.mutate { s ->
                 expire(s).copy(
                     session = devSession,
                     audit = s.audit + AuditEntry(
@@ -187,7 +237,15 @@ class AppViewModel @JvmOverloads constructor(
                     )
                 )
             }
+            val storageErr = repo.lastStorageError.value
+            val created = updated.session
+            if (storageErr != null || created == null || created.role != Role.DEVELOPER || created.userId != "DEV") {
+                return "حدث خطأ أثناء حفظ جلسة المطوّر: ${storageErr ?: "تعذر حفظ بيانات الجلسة"}"
+            }
             return null
+        }
+        if (loginId == BuildConfig.DEV_LOGIN) {
+            return "كلمة مرور المطوّر غير صحيحة"
         }
         val user = state.value.users.firstOrNull { it.loginId == loginId || it.phone == loginId }
         if (user == null) {
@@ -216,34 +274,36 @@ class AppViewModel @JvmOverloads constructor(
         }
         val stateAfterDevice = (devCheck as DeviceLoginCheck.Allowed).state
         val sessId = SecurityManager.newSessionId()
-        if (memberships.isEmpty()) {
-            repo.mutate { _ ->
+        val updated = when {
+            memberships.isEmpty() -> repo.mutate { _ ->
                 expire(stateAfterDevice).copy(
                     session = Session(user.id, Role.OPERATOR, null, now, now, sessId, currentDeviceId, user.sessionGeneration)
                 )
             }
-            return null
-        }
-        if (memberships.size > 1 && primaryRole != Role.BENEFICIARY) {
-            repo.mutate { _ ->
+            memberships.size > 1 && primaryRole != Role.BENEFICIARY -> repo.mutate { _ ->
                 expire(stateAfterDevice).copy(
                     session = Session(user.id, memberships.first().role, null, now, now, sessId, currentDeviceId, user.sessionGeneration)
                 )
             }
-            return null
+            else -> {
+                val m = memberships.first()
+                repo.mutate { _ ->
+                    expire(stateAfterDevice).copy(
+                        session = Session(user.id, m.role, m.wellId, now, now, sessId, currentDeviceId, user.sessionGeneration),
+                        audit = stateAfterDevice.audit + AuditEntry(
+                            uid("A"), user.id, user.name, "تسجيل دخول", "الجلسة", user.id, m.wellId, now,
+                            m.role.label(), m.role.name, "نجاح",
+                            deviceId = currentDeviceId, sessionId = sessId
+                        )
+                    )
+                }
+            }
         }
-        val m = memberships.first()
-        repo.mutate { _ ->
-            expire(stateAfterDevice).copy(
-                session = Session(user.id, m.role, m.wellId, now, now, sessId, currentDeviceId, user.sessionGeneration),
-                audit = stateAfterDevice.audit + AuditEntry(
-                    uid("A"), user.id, user.name, "تسجيل دخول", "الجلسة", user.id, m.wellId, now,
-                    m.role.label(), m.role.name, "نجاح",
-                    deviceId = currentDeviceId, sessionId = sessId
-                )
-            )
+        val storageErr = repo.lastStorageError.value
+        if (storageErr != null || updated.session?.userId != user.id) {
+            return storageErr?.let { "تعذر حفظ جلسة الدخول: $it" } ?: "تعذر حفظ جلسة الدخول: يرجى المحاولة مرة أخرى"
         }
-        return repo.lastStorageError.value?.let { "تعذر حفظ جلسة الدخول: تعارض في بيانات المستخدم أو الجهاز" }
+        return null
     }
 
     private fun expire(s: AppState): AppState {

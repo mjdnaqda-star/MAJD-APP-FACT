@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
@@ -65,22 +67,37 @@ class AppRepository(
 
     /** قفل يغطي دورة القراءة‑التعديل‑الكتابة كاملة لمنع فقدان التحديثات أو التنفيذ المزدوج. */
     private val stateLock = Any()
+    private val loadMutex = Mutex()
 
     suspend fun load() {
-        withContext(Dispatchers.IO) {
-            val outcome = migrationManager.migrateIfNeeded()
-            _lastMigrationOutcome.value = outcome
-            loadFromStorageLocked()
+        loadMutex.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val outcome = migrationManager.migrateIfNeeded()
+                    _lastMigrationOutcome.value = outcome
+                    loadFromStorageLocked()
+                }.getOrElse { err ->
+                    _lastStorageError.value = err.message ?: "تعذر تحميل بيانات التطبيق"
+                    _isReady.value = true
+                }
+            }
         }
+    }
+
+    suspend fun ensureLoaded() {
+        if (_isReady.value) return
+        load()
     }
 
     suspend fun reloadFromDatabase() {
-        withContext(Dispatchers.IO) {
-            loadFromStorageLocked()
+        loadMutex.withLock {
+            withContext(Dispatchers.IO) {
+                loadFromStorageLocked()
+            }
         }
     }
 
-    private suspend fun loadFromStorageLocked() {
+    private fun loadFromStorageLocked() {
         synchronized(stateLock) {
             val prefs = runBlocking(Dispatchers.IO) { preferencesRepository.getPreferences() }
             val loaded = runBlocking(Dispatchers.IO) { roomStateStore.loadState(prefs) }
@@ -170,7 +187,10 @@ class AppRepository(
     fun mutate(transform: (AppState) -> AppState): AppState = synchronized(stateLock) {
         val prev = _state.value
         val next = transform(prev)
-        if (!financialRecordsPreserved(prev, next)) return@synchronized prev
+        if (!financialRecordsPreserved(prev, next)) {
+            _lastStorageError.value = "تم رفض التعديل حفاظاً على السجلات المالية المنفذة"
+            return@synchronized prev
+        }
         if (commit(prev, next)) next else prev
     }
 

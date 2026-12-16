@@ -9,7 +9,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -24,10 +27,12 @@ fun landingRoute(vm: AppViewModel): String =
     landingRouteFor(vm.role, vm.session?.activeWellId, vm.membershipsForSession().size)
 
 @Composable
-fun LoginScreen(vm: AppViewModel, onLoggedIn: () -> Unit) {
+fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
     val s by vm.state.collectAsState()
+    val isLoggingIn by vm.isLoggingIn.collectAsState()
     val blockedUserId by vm.blockedDeviceUserId.collectAsState()
     val blockedReason by vm.blockedDeviceReason.collectAsState()
+    val focusManager = LocalFocusManager.current
     var loginId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -36,6 +41,22 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: () -> Unit) {
     var showBenRegister by remember { mutableStateOf(false) }
     var showDeviceChange by remember { mutableStateOf(false) }
     var showCloud by remember { mutableStateOf(false) }
+
+    fun triggerLogin() {
+        if (isLoggingIn) return
+        error = null
+        focusManager.clearFocus()
+        vm.submitLogin(loginId, password) { err, targetRoute ->
+            if (err != null) {
+                error = err
+            } else if (targetRoute != null) {
+                error = null
+                onLoggedIn(targetRoute)
+            } else {
+                error = "تعذر تحديد وجهة الدخول — يرجى المحاولة مجدداً"
+            }
+        }
+    }
 
     FormScreen("") {
         Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -48,13 +69,69 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: () -> Unit) {
         AppCard {
             SectionTitle("تسجيل الدخول المعتمد", Icons.Default.Lock)
             Text("أدخل رقم الهاتف أو معرف الدخول وكلمة المرور الخاصة بحسابك.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            AppTextField(loginId, { loginId = it }, "رقم الهاتف أو معرف الدخول", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
-            AppTextField(password, { password = it }, "كلمة المرور", icon = Icons.Default.Lock, password = true)
-            if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            PrimaryButton("دخول إلى المنظومة", {
-                val e = vm.login(loginId, password)
-                if (e != null) error = e else { error = null; onLoggedIn() }
-            }, modifier = Modifier.testTag("btn_login_submit"), icon = Icons.Default.ArrowForward)
+            AppTextField(
+                value = loginId,
+                onValueChange = { loginId = it; if (error != null) error = null },
+                label = "رقم الهاتف أو معرف الدخول",
+                modifier = Modifier.testTag("input_login_id"),
+                icon = Icons.Default.Person,
+                keyboardType = KeyboardType.Text,
+                enabled = !isLoggingIn,
+                imeAction = ImeAction.Next,
+                onImeAction = { focusManager.moveFocus(FocusDirection.Down) },
+                autoCorrect = false
+            )
+            AppTextField(
+                value = password,
+                onValueChange = { password = it; if (error != null) error = null },
+                label = "كلمة المرور",
+                modifier = Modifier.testTag("input_login_password"),
+                icon = Icons.Default.Lock,
+                password = true,
+                enabled = !isLoggingIn,
+                imeAction = ImeAction.Done,
+                onImeAction = { triggerLogin() },
+                autoCorrect = false
+            )
+            if (error != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = error ?: "",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.testTag("login_error_text")
+                        )
+                    }
+                }
+            }
+            if (isLoggingIn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("login_loading_indicator"),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("جارٍ التحقق وتسجيل الدخول...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            PrimaryButton(
+                text = if (isLoggingIn) "جارٍ الدخول..." else "دخول إلى المنظومة",
+                onClick = { triggerLogin() },
+                modifier = Modifier.testTag("btn_login_submit"),
+                enabled = !isLoggingIn,
+                icon = Icons.Default.ArrowForward
+            )
         }
         if (blockedUserId != null) {
             AppCard(modifier = Modifier.testTag("card_blocked_device")) {

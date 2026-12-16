@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -17,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -88,19 +91,40 @@ fun AppTextField(
     modifier: Modifier = Modifier, icon: ImageVector? = null,
     keyboardType: KeyboardType = KeyboardType.Text,
     password: Boolean = false, enabled: Boolean = true, singleLine: Boolean = true,
-    maxLines: Int = 1
+    maxLines: Int = 1,
+    imeAction: ImeAction = ImeAction.Default,
+    onImeAction: (() -> Unit)? = null,
+    autoCorrect: Boolean = true
 ) {
     var visible by remember { mutableStateOf(false) }
+    val resolvedKeyboardType = if (password && keyboardType == KeyboardType.Text) KeyboardType.Password else keyboardType
     OutlinedTextField(
         value = value, onValueChange = onValueChange, label = { Text(label) },
         modifier = modifier.fillMaxWidth(), enabled = enabled, singleLine = singleLine, maxLines = maxLines,
         shape = RoundedCornerShape(14.dp),
         leadingIcon = if (icon != null) { { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) } } else null,
         trailingIcon = if (password) {
-            { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) } }
+            {
+                IconButton(onClick = { visible = !visible }) {
+                    Icon(
+                        if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (visible) "إخفاء كلمة المرور" else "إظهار كلمة المرور"
+                    )
+                }
+            }
         } else null,
         visualTransformation = if (password && !visible) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType)
+        keyboardOptions = KeyboardOptions(
+            keyboardType = resolvedKeyboardType,
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = autoCorrect && !password,
+            imeAction = imeAction
+        ),
+        keyboardActions = KeyboardActions(
+            onDone = { onImeAction?.invoke() },
+            onNext = { onImeAction?.invoke() },
+            onGo = { onImeAction?.invoke() }
+        )
     )
 }
 
