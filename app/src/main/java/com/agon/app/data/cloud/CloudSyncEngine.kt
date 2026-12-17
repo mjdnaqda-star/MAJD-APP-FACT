@@ -54,8 +54,8 @@ enum class CloudPhase { NOT_CONFIGURED, SIGNED_OUT, NEEDS_VERIFICATION, NO_WORKS
 data class CloudMember(
     val email: String,
     val role: String,
-    val appRole: String = "ALL",
-    val allowedWellIds: List<String> = listOf("*")
+    val appRole: String = "NONE",
+    val allowedWellIds: List<String> = emptyList()
 )
 
 data class CloudSyncStatus(
@@ -66,7 +66,7 @@ data class CloudSyncStatus(
     val workspaceName: String? = null,
     val isAdmin: Boolean = false,
     val isOwner: Boolean = false,
-    val appRole: String = "ALL",
+    val appRole: String = "NONE",
     val allowedWellIds: List<String> = emptyList(),
     val members: List<CloudMember> = emptyList(),
     val pendingBatches: Int = 0,
@@ -121,13 +121,16 @@ class CloudSyncEngine(
     // الحقول التالية يصل إليها خيط العامل فقط.
     private var workspaceId: String? = prefs.getString(KEY_WORKSPACE, null)
     private val dirty: MutableSet<String> = HashSet(prefs.getStringSet(KEY_DIRTY, emptySet()).orEmpty())
-    private var currentAppRole: String = "ALL"
-    private var currentAllowedWells: List<String> = listOf("*")
-    private var fullWellAccess: Boolean = true
+    private var currentUid: String = ""
+    private var currentWorkspaceOwnerUid: String = ""
+    private var currentAppRole: String = "NONE"
+    private var currentAllowedWells: List<String> = emptyList()
+    private var fullWellAccess: Boolean = false
     private var running = false
     private val listeners = mutableListOf<ListenerRegistration>()
     private var membersListener: ListenerRegistration? = null
     private val initialized = HashSet<String>()
+    private val activeListenerCollections = HashSet<String>()
     private val pendingUpserts = HashMap<String, MutableMap<String, String>>()
     private val pendingRemovals = HashMap<String, MutableSet<String>>()
     private var flushFuture: ScheduledFuture<*>? = null
@@ -198,10 +201,25 @@ class CloudSyncEngine(
 
     fun pendingDirtyKeysSnapshot(): Set<String> = HashSet(prefs.getStringSet(KEY_DIRTY, emptySet()).orEmpty())
 
-    fun attachWorkspaceForTest(ws: String) {
+    fun attachWorkspaceForTest(
+        ws: String,
+        appRole: String = "OWNER",
+        allowedWells: Set<String> = emptySet()
+    ) {
         workspaceId = ws
+        currentAppRole = appRole
+        fullWellAccess = appRole == "OWNER"
+        currentAllowedWells = allowedWells.toList()
         prefs.edit().putString(KEY_WORKSPACE, ws).commit()
-        _status.update { it.copy(workspaceId = ws, pendingLocalChanges = dirty.size) }
+        _status.update {
+            it.copy(
+                workspaceId = ws,
+                appRole = appRole,
+                isOwner = appRole == "OWNER",
+                allowedWellIds = if (appRole == "OWNER") listOf("*") else allowedWells.toList(),
+                pendingLocalChanges = dirty.size
+            )
+        }
     }
 
     fun flushWorkerForTest() {
@@ -527,13 +545,33 @@ class CloudSyncEngine(
             ?: workspaceId
             ?: return@guardAvailable "المؤسسة غير مربوطة بمساحة عمل سحابية بعد"
 
+        if (inv.role.name !in INVITABLE_APP_ROLES) {
+            return@guardAvailable "لا يمكن إصدار دعوة سحابية لهذا الدور (${inv.role.name})"
+        }
+        val callerIsOwner = _status.value.isOwner || currentAppRole == "OWNER"
+        if (!callerIsOwner && inv.role == Role.MANAGER) {
+            return@guardAvailable "مالك مساحة العمل فقط يملك صلاحية دعوة مدير"
+        }
+        val targetWell = inv.wellId?.trim()?.takeIf { it.isNotEmpty() && it != "*" }
+        if (targetWell == null) {
+            return@guardAvailable "يجب تحديد بئر صالح وموجود للدعوة السحابية"
+        }
+        if (!fullWellAccess && currentAllowedWells.isNotEmpty() && targetWell !in currentAllowedWells) {
+            return@guardAvailable "لا يمكنك إصدار دعوة لبئر خارج نطاق آبارك المصرّح بها"
+        }
+
         val codeHash = inv.codeHash.ifBlank { InviteLinks.codeHash(inv.code) }
         val phoneHashes = InviteLinks.phoneHashes(inv.phone)
         if (codeHash.isBlank() || phoneHashes.isEmpty()) {
             return@guardAvailable "بيانات الدعوة غير مكتملة للنشر السحابي"
         }
+        val wsOwnerUid = currentWorkspaceOwnerUid.ifBlank {
+            runCatching {
+                db().collection("workspaces").document(ws).get(Source.SERVER).awaitTask().getString("ownerUid").orEmpty()
+            }.getOrDefault("")
+        }
         val cloudRole = if (inv.role == Role.MANAGER) "admin" else "member"
-        val allowedWells = if (inv.wellId.isNullOrBlank()) listOf("*") else listOf(inv.wellId)
+        val allowedWells = listOf(targetWell)
         val wsName = _status.value.workspaceName?.takeIf { it.isNotBlank() } ?: orgName.ifBlank { "منظومة المياه" }
 
         val wsInviteRef = db().collection("workspaces").document(ws).collection("invites").document(inv.id)
@@ -548,7 +586,7 @@ class CloudSyncEngine(
                 "codeHash" to codeHash,
                 "workspaceId" to ws,
                 "orgId" to inv.orgId,
-                "wellId" to (inv.wellId ?: "*"),
+                "wellId" to targetWell,
                 "type" to inv.type.name,
                 "role" to inv.role.name,
                 "targetName" to inv.targetName,
@@ -568,9 +606,10 @@ class CloudSyncEngine(
                 "codeHash" to codeHash,
                 "workspaceId" to ws,
                 "workspaceName" to wsName,
+                "workspaceOwnerUid" to wsOwnerUid,
                 "orgId" to inv.orgId,
                 "orgName" to orgName,
-                "wellId" to (inv.wellId ?: "*"),
+                "wellId" to targetWell,
                 "wellName" to wellName,
                 "type" to inv.type.name,
                 "role" to inv.role.name,
@@ -700,13 +739,14 @@ class CloudSyncEngine(
             createdBy = snap.getString("createdBy").orEmpty(),
             createdByName = snap.getString("createdByName").orEmpty(),
             createdByUid = snap.getString("createdByUid").orEmpty(),
-            allowedWellIds = (snap.get("allowedWellIds") as? List<*>)?.mapNotNull { it as? String } ?: listOf(wellId ?: "*"),
+            allowedWellIds = (snap.get("allowedWellIds") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() && it != "*" } ?: listOfNotNull(wellId),
             allowedPermissions = (snap.get("allowedPermissions") as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
-            phoneHashes = (snap.get("phoneHashes") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            phoneHashes = (snap.get("phoneHashes") as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+            workspaceOwnerUid = snap.getString("workspaceOwnerUid").orEmpty()
         )
         return when {
             status == InviteStatus.ACCEPTED -> preview to "تم قبول هذه الدعوة مسبقاً ولا يمكن استخدامها مرة ثانية"
-            status in setOf(InviteStatus.CANCELLED, InviteStatus.REJECTED) -> preview to "هذه الدعوة ${status.label()} ولا يمكن استخدامها"
+            status in setOf(InviteStatus.CANCELLED, InviteStatus.REJECTED, InviteStatus.EXPIRED) -> preview to "هذه الدعوة ${status.label()} ولا يمكن استخدامها"
             expiresAt <= nowMillis() -> preview to "انتهت صلاحية الدعوة"
             failedAttempts >= MAX_INVITE_PHONE_ATTEMPTS -> preview to "تم حظر الدعوة بعد $MAX_INVITE_PHONE_ATTEMPTS محاولات خاطئة"
             else -> preview to null
@@ -753,11 +793,23 @@ class CloudSyncEngine(
             return null to "رقم الهاتف لا يطابق رقم المدعو المسجل في الدعوة"
         }
 
+        if (preview.role.name !in INVITABLE_APP_ROLES) {
+            return null to "دور الدعوة غير صالح للتفعيل السحابي"
+        }
+        val cleanAllowedWells = normalizeAllowedWellIds(preview.allowedWellIds)
+        if (cleanAllowedWells.isEmpty()) {
+            return null to "الدعوة لا تحتوي على بئر مخصص صالح"
+        }
+
         val ws = preview.workspaceId
         val lookupRef = db().collection("inviteLookups").document(preview.codeHash)
         val memberRef = db().collection("workspaces").document(ws).collection("members").document(myEmail)
+        val wsInviteRef = db().collection("workspaces").document(ws).collection("invites").document(preview.inviteId)
+        val userWsRef = db().collection("users").document(user.uid).collection("workspaces").document(ws)
         val cloudRole = if (preview.role == Role.MANAGER) "admin" else "member"
         val perms = if (preview.role == Role.MANAGER) ADMIN_PERMISSIONS else MEMBER_PERMISSIONS
+        val atomicOwnerUid = preview.workspaceOwnerUid.trim()
+        val initialWsName = preview.workspaceName.ifBlank { "منظومة المياه" }
 
         val txErr = runCatching {
             db().runTransaction { tx ->
@@ -774,6 +826,8 @@ class CloudSyncEngine(
                 if (attempts >= MAX_INVITE_PHONE_ATTEMPTS) {
                     throw IllegalStateException("تم قفل الدعوة لتجاوز حد المحاولات الخاطئة")
                 }
+                val resolvedOwnerUid = snap.getString("workspaceOwnerUid").orEmpty().ifBlank { atomicOwnerUid }
+                val resolvedWsName = snap.getString("workspaceName").orEmpty().ifBlank { initialWsName }
                 tx.update(
                     lookupRef,
                     mapOf(
@@ -790,7 +844,7 @@ class CloudSyncEngine(
                         "uid" to user.uid,
                         "role" to cloudRole,
                         "appRole" to preview.role.name,
-                        "allowedWellIds" to preview.allowedWellIds,
+                        "allowedWellIds" to cleanAllowedWells,
                         "permissions" to perms,
                         "addedBy" to preview.createdByUid,
                         "addedAt" to FieldValue.serverTimestamp(),
@@ -798,7 +852,27 @@ class CloudSyncEngine(
                         "inviteToken" to preview.codeHash
                     )
                 )
-                null
+                tx.update(
+                    wsInviteRef,
+                    mapOf(
+                        "status" to InviteStatus.ACCEPTED.name,
+                        "acceptedByUid" to user.uid
+                    )
+                )
+                if (resolvedOwnerUid.isNotBlank()) {
+                    tx.set(
+                        userWsRef,
+                        mapOf(
+                            "workspaceId" to ws,
+                            "name" to resolvedWsName,
+                            "role" to cloudRole,
+                            "ownerUid" to resolvedOwnerUid,
+                            "email" to myEmail,
+                            "joinedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                resolvedOwnerUid to resolvedWsName
             }.awaitTask()
         }.exceptionOrNull()
 
@@ -807,11 +881,11 @@ class CloudSyncEngine(
         }
 
         val wsSnap = runCatching { db().collection("workspaces").document(ws).get(Source.SERVER).awaitTask() }.getOrNull()
-        val ownerUid = wsSnap?.getString("ownerUid").orEmpty()
-        val wsName = wsSnap?.getString("name").orEmpty().ifBlank { preview.workspaceName.ifBlank { "منظومة المياه" } }
-        if (ownerUid.isNotBlank()) {
+        val ownerUid = wsSnap?.getString("ownerUid").orEmpty().ifBlank { atomicOwnerUid }
+        val wsName = wsSnap?.getString("name").orEmpty().ifBlank { initialWsName }
+        if (atomicOwnerUid.isBlank() && ownerUid.isNotBlank()) {
             runCatching {
-                db().collection("users").document(user.uid).collection("workspaces").document(ws).set(
+                userWsRef.set(
                     mapOf(
                         "workspaceId" to ws,
                         "name" to wsName,
@@ -822,11 +896,6 @@ class CloudSyncEngine(
                     )
                 ).awaitTask()
             }
-        }
-        runCatching {
-            db().collection("workspaces").document(ws).collection("invites").document(preview.inviteId)
-                .update(mapOf("status" to InviteStatus.ACCEPTED.name, "acceptedByUid" to user.uid))
-                .awaitTask()
         }
 
         val orgSeed = runCatching {
@@ -948,7 +1017,7 @@ class CloudSyncEngine(
                     "joinedAt" to FieldValue.serverTimestamp()
                 )
             )
-        } else if (isInvitedMember && memberSnap!!.getString("uid") != user.uid) {
+        } else if (isInvitedMember && memberSnap.getString("uid") != user.uid) {
             batch.update(
                 memberRef,
                 mapOf(
@@ -978,8 +1047,8 @@ class CloudSyncEngine(
     suspend fun addMember(
         emailRaw: String,
         admin: Boolean,
-        appRoleRaw: String = "ALL",
-        allowedWellIdsRaw: List<String> = listOf("*")
+        appRoleRaw: String = "TREASURER",
+        allowedWellIdsRaw: List<String> = emptyList()
     ): String? = guardAvailable {
         val ws = workspaceId ?: return@guardAvailable "لا توجد مساحة عمل مربوطة"
         val user = auth().currentUser ?: return@guardAvailable "سجّل الدخول أولاً"
@@ -988,9 +1057,19 @@ class CloudSyncEngine(
         if (email == user.email?.trim()?.lowercase()) return@guardAvailable "لا يمكنك تعديل صلاحياتك كعضو من هنا"
         val appRole = appRoleRaw.trim().uppercase().takeIf { it in INVITABLE_APP_ROLES }
             ?: return@guardAvailable "الدور التشغيلي المحدد غير صالح"
+        val callerIsOwner = _status.value.isOwner || currentAppRole == "OWNER"
+        if (!callerIsOwner && (admin || appRole == "MANAGER")) {
+            return@guardAvailable "مالك المساحة فقط يملك صلاحية تعيين مدير أو مشرف"
+        }
         val allowedWells = normalizeAllowedWellIds(allowedWellIdsRaw)
-        val role = if (admin) "admin" else "member"
-        val perms = if (admin) ADMIN_PERMISSIONS else MEMBER_PERMISSIONS
+        if (allowedWells.isEmpty()) {
+            return@guardAvailable "يجب تخصيص بئر صالح واحد على الأقل للعضو"
+        }
+        if (!callerIsOwner && !fullWellAccess && allowedWells.any { it !in currentAllowedWells }) {
+            return@guardAvailable "لا يمكنك منح صلاحية على بئر خارج نطاق آبارك المصرّح بها"
+        }
+        val role = if (admin && callerIsOwner) "admin" else "member"
+        val perms = if (role == "admin") ADMIN_PERMISSIONS else MEMBER_PERMISSIONS
         val memberRef = db().collection("workspaces").document(ws).collection("members").document(email)
         val existing = runCatching { memberRef.get().awaitTask() }.getOrNull()
         if (existing != null && existing.exists()) {
@@ -1103,7 +1182,9 @@ class CloudSyncEngine(
     private fun startListening(ws: String, uid: String, email: String) {
         stopListening()
         running = true
+        currentUid = uid
         initialized.clear()
+        activeListenerCollections.clear()
         flushFailures = 0
         _status.update { it.copy(phase = CloudPhase.CONNECTING, email = email, workspaceId = ws, error = null) }
         if (!repo.state.value.isRemoteSyncConfigured) repo.applyRemote { it.copy(isRemoteSyncConfigured = true) }
@@ -1116,7 +1197,9 @@ class CloudSyncEngine(
                 fail(if (err != null && err.isPermissionDenied()) "تم سحب صلاحيتك من مساحة العمل" else err?.let(::firestoreError) ?: "مساحة العمل غير موجودة")
                 return@addOnCompleteListener
             }
-            val owner = doc.getString("ownerUid") == uid
+            val ownerUid = doc.getString("ownerUid").orEmpty()
+            currentWorkspaceOwnerUid = ownerUid
+            val owner = ownerUid == uid
             if (owner) {
                 currentAppRole = "OWNER"
                 currentAllowedWells = listOf("*")
@@ -1131,7 +1214,7 @@ class CloudSyncEngine(
                     )
                 }
                 listenMembers(ws)
-                attachCollectionListeners(ws, listOf("*"), fullAccess = true)
+                attachCollectionListeners(ws, uid, listOf("*"), fullAccess = true)
             } else {
                 db().collection("workspaces").document(ws).collection("members").document(email).get()
                     .addOnCompleteListener(worker) { m ->
@@ -1141,18 +1224,29 @@ class CloudSyncEngine(
                             fail("عضويتك غير موجودة في مساحة العمل أو تم سحبها")
                             return@addOnCompleteListener
                         }
+                        if (mDoc.getString("uid") != uid) {
+                            fail("عضويتك غير مربوطة بمعرّف المستخدم الموثق — أعد الانضمام إلى مساحة العمل")
+                            return@addOnCompleteListener
+                        }
                         val role = mDoc.getString("role") ?: "member"
                         val admin = role in setOf("owner", "admin")
-                        val resolvedAppRole = mDoc.getString("appRole")?.uppercase()?.takeIf { it in VALID_CLOUD_ROLES }
+                        val resolvedAppRole = mDoc.getString("appRole")?.uppercase()?.takeIf { it in INVITABLE_APP_ROLES }
                             ?: if (admin) "MANAGER" else "NONE"
+                        if (resolvedAppRole == "NONE") {
+                            fail("دورك الوظيفي في مساحة العمل غير معرّف — اطلب من المالك تعيين دور صالح")
+                            return@addOnCompleteListener
+                        }
                         val rawWells = (mDoc.get("allowedWellIds") as? List<*>)
                             ?.mapNotNull { it as? String }
-                            ?: listOf("*")
+                            ?: emptyList()
                         val normalizedWells = normalizeAllowedWellIds(rawWells)
-                        val hasAllWells = "*" in normalizedWells
+                        if (normalizedWells.isEmpty()) {
+                            fail("لا توجد آبار مخصصة لعضويتك — اطلب من المالك أو المدير تحديد البئر")
+                            return@addOnCompleteListener
+                        }
                         currentAppRole = resolvedAppRole
                         currentAllowedWells = normalizedWells
-                        fullWellAccess = hasAllWells
+                        fullWellAccess = false
                         _status.update {
                             it.copy(
                                 workspaceName = doc.getString("name"),
@@ -1163,30 +1257,41 @@ class CloudSyncEngine(
                             )
                         }
                         if (admin) listenMembers(ws)
-                        attachCollectionListeners(ws, normalizedWells, fullAccess = hasAllWells)
+                        attachCollectionListeners(ws, uid, normalizedWells, fullAccess = false)
                     }
             }
         }
     }
 
-    private fun attachCollectionListeners(ws: String, allowedWells: List<String>, fullAccess: Boolean) {
+    private fun attachCollectionListeners(ws: String, uid: String, allowedWells: List<String>, fullAccess: Boolean) {
         if (!running || workspaceId != ws) return
-        val filterWells = (allowedWells.filter { it != "*" }.take(9) + "*").distinct()
+        val filterWells = allowedWells.filter { it != "*" }.take(10).distinct()
+        activeListenerCollections.clear()
         cloudCollections.forEach { col ->
-            val query: Query = if (fullAccess) {
-                itemsRef(ws, col.name)
-            } else {
-                itemsRef(ws, col.name).whereIn("wellId", filterWells)
+            if (!roleCanReadCollection(currentAppRole, col.name)) return@forEach
+            val query: Query = when {
+                fullAccess -> itemsRef(ws, col.name)
+                col.name == "organizations" -> itemsRef(ws, col.name)
+                currentAppRole == "BENEFICIARY" && col.name == "wells" ->
+                    itemsRef(ws, col.name).whereIn("wellId", filterWells)
+                currentAppRole == "BENEFICIARY" ->
+                    itemsRef(ws, col.name).whereEqualTo("ownerUid", uid)
+                col.name == "users" && currentAppRole in setOf("MANAGER", "TREASURER", "AUDITOR") ->
+                    itemsRef(ws, col.name)
+                else ->
+                    itemsRef(ws, col.name).whereIn("wellId", filterWells)
             }
+            activeListenerCollections += col.name
             listeners += query.addSnapshotListener(worker, MetadataChanges.INCLUDE) { snap, err ->
                 if (!running || workspaceId != ws) return@addSnapshotListener
                 if (err != null) {
-                    fail(if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) "لا تملك صلاحية الوصول لبيانات هذه البئر" else firestoreError(err))
+                    fail(if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) "لا تملك صلاحية الوصول لبيانات هذه البئر (${col.name})" else firestoreError(err))
                     return@addSnapshotListener
                 }
                 if (snap != null) onSnapshot(ws, col, snap)
             }
         }
+        updateOnlineStatusIfReady()
     }
 
     private fun listenMembers(ws: String) {
@@ -1194,13 +1299,14 @@ class CloudSyncEngine(
         membersListener = db().collection("workspaces").document(ws).collection("members")
             .addSnapshotListener(worker) { snap, _ ->
                 val members = snap?.documents.orEmpty().map { doc ->
-                    val rawWells = (doc.get("allowedWellIds") as? List<*>)?.mapNotNull { it as? String } ?: listOf("*")
+                    val rawWells = (doc.get("allowedWellIds") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                     val mRole = doc.getString("role") ?: "member"
                     CloudMember(
                         email = doc.id,
                         role = mRole,
-                        appRole = doc.getString("appRole") ?: if (mRole == "admin") "MANAGER" else "NONE",
-                        allowedWellIds = normalizeAllowedWellIds(rawWells)
+                        appRole = doc.getString("appRole")?.uppercase()?.takeIf { it in VALID_CLOUD_ROLES }
+                            ?: if (mRole == "owner") "OWNER" else if (mRole == "admin") "MANAGER" else "NONE",
+                        allowedWellIds = if (mRole == "owner") listOf("*") else normalizeAllowedWellIds(rawWells)
                     )
                 }.sortedBy { it.email }
                 _status.update { it.copy(members = members) }
@@ -1214,6 +1320,7 @@ class CloudSyncEngine(
         membersListener?.remove()
         membersListener = null
         initialized.clear()
+        activeListenerCollections.clear()
         pendingUpserts.clear()
         pendingRemovals.clear()
         flushFuture?.cancel(false)
@@ -1260,7 +1367,8 @@ class CloudSyncEngine(
 
     private fun updateOnlineStatusIfReady() {
         val failedCount = repo.state.value.syncQueue.count { it.status == SyncItemStatus.FAILED }
-        val fullySynced = running && initialized.size == cloudCollections.size &&
+        val fullySynced = running && activeListenerCollections.isNotEmpty() &&
+            initialized.containsAll(activeListenerCollections) &&
             inFlightBatches == 0 && dirty.isEmpty() && !lastPushFailed && failedCount == 0
         if (fullySynced) {
             _status.update {
@@ -1279,12 +1387,20 @@ class CloudSyncEngine(
 
     private fun isRecordAllowedToPush(collection: String, record: CloudRecord, key: String = ""): Boolean {
         if (!roleCanWriteCollection(currentAppRole, collection)) return false
+        if (!fullWellAccess) {
+            if (record.wellId == "*") {
+                if (collection !in WORKSPACE_LEVEL_ALLOWED_COLLECTIONS || currentAppRole !in setOf("MANAGER", "TREASURER")) {
+                    return false
+                }
+            } else if (record.wellId !in currentAllowedWells) {
+                return false
+            }
+        }
         if (currentAppRole == "BENEFICIARY") {
             if (record.wellId == "*") return false
             if (collection == "counters" && key.isNotEmpty() && !key.startsWith("waterReq:")) return false
         }
-        if (fullWellAccess || record.wellId == "*") return true
-        return record.wellId in currentAllowedWells
+        return true
     }
 
     /** أول لقطة من الخادم: دفع السجلات المحلية غير الموجودة سحابياً والتعديلات المحلية المعلّقة. */
@@ -1474,15 +1590,26 @@ class CloudSyncEngine(
             val batch = db().batch()
             chunk.forEach { op ->
                 val ref = itemsRef(ws, op.collection).document(cloudDocId(op.key))
-                if (op.record == null) batch.delete(ref)
-                else batch.set(ref, mapOf(
-                    "key" to op.key,
-                    "wellId" to op.record.wellId,
-                    "json" to op.record.json,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                    "updatedBy" to uid,
-                    "deviceId" to device
-                ))
+                val rec = op.record
+                if (rec == null) batch.delete(ref)
+                else {
+                    val effectiveOwnerUid = rec.ownerUid.ifBlank {
+                        if (currentAppRole == "BENEFICIARY" && op.collection in setOf("waterRequests", "deviceChangeRequests", "notifications", "counters")) uid else ""
+                    }
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "key" to op.key,
+                            "wellId" to rec.wellId,
+                            "ownerUid" to effectiveOwnerUid,
+                            "meta" to rec.meta,
+                            "json" to rec.json,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                            "updatedBy" to uid,
+                            "deviceId" to device
+                        )
+                    )
+                }
             }
             inFlightBatches++
             _status.update { it.copy(pendingBatches = inFlightBatches) }
@@ -1574,7 +1701,7 @@ class CloudSyncEngine(
 
     /** عند تأكيد الخادم لكل التعديلات المحلية تُعلَّم عناصر قائمة المزامنة كمتزامنة. */
     private fun markQueueSyncedIfIdle() {
-        if (inFlightBatches > 0 || dirty.isNotEmpty() || initialized.size < cloudCollections.size || lastPushFailed) return
+        if (inFlightBatches > 0 || dirty.isNotEmpty() || activeListenerCollections.isEmpty() || !initialized.containsAll(activeListenerCollections) || lastPushFailed) return
         if (repo.state.value.syncQueue.none { it.status != SyncItemStatus.SYNCED }) return
         val now = nowMillis()
         repo.applyRemote { st ->
@@ -1644,15 +1771,17 @@ class CloudSyncEngine(
         private val MEMBER_PERMISSIONS = listOf("SYNC_READ", "SYNC_WRITE")
 
         val INVITABLE_APP_ROLES = setOf(
-            "ALL", "MANAGER", "ACCOUNTANT", "TREASURER", "OPERATOR",
+            "MANAGER", "ACCOUNTANT", "TREASURER", "OPERATOR",
             "DISTRIBUTOR", "AUDITOR", "STOREKEEPER", "BENEFICIARY"
         )
         val VALID_CLOUD_ROLES = INVITABLE_APP_ROLES + "OWNER"
 
-        fun normalizeAllowedWellIds(raw: List<String>): List<String> {
-            val cleaned = raw.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            return if (cleaned.isEmpty() || "*" in cleaned) listOf("*") else cleaned.take(9)
-        }
+        fun normalizeAllowedWellIds(raw: List<String>): List<String> =
+            raw.map { it.trim() }.filter { it.isNotEmpty() && it != "*" }.distinct().take(9)
+
+        private val WORKSPACE_LEVEL_ALLOWED_COLLECTIONS = setOf(
+            "users", "trustedDevices"
+        )
 
         private val PROTECTED_NO_DELETE_COLLECTIONS = setOf(
             "vouchers", "payments", "deposits", "expenses", "purchases",
@@ -1662,13 +1791,49 @@ class CloudSyncEngine(
             "pumpingSessions", "deliveries", "meterReadings", "operationReports",
             "waterRequests", "audit", "auditNotes", "auditReports",
             "executedTransactions", "counters", "deviceChangeRequests", "notifications",
-            "organizations", "wells", "users", "memberships", "invitations", "trustedDevices"
+            "organizations", "wells", "users", "memberships", "invitations", "trustedDevices",
+            "beneficiaries", "beneficiaryRegistrations", "suppliers", "inventoryItems",
+            "stockMovements", "maintenanceRecords", "equipmentStatuses"
         )
+
+        /** مصفوفة القراءة لكل دور تشغيلي (تطابق firestore.rules). */
+        fun roleCanReadCollection(appRole: String, collection: String): Boolean {
+            if (appRole == "OWNER") return true
+            if (appRole == "NONE" || appRole == "DEVELOPER") return false
+            if (collection in setOf("organizations", "wells")) return true
+            if (appRole == "BENEFICIARY") {
+                return collection in setOf(
+                    "organizations", "wells", "users", "memberships",
+                    "beneficiaries", "waterRequests", "deviceChangeRequests",
+                    "vouchers", "payments", "deliveries", "notifications"
+                )
+            }
+            if (appRole == "AUDITOR") return true
+            if (appRole in setOf("MANAGER", "ACCOUNTANT", "TREASURER")) return true
+            return when (appRole) {
+                "OPERATOR" -> collection in setOf(
+                    "vouchers", "pumpingSessions", "meterReadings",
+                    "maintenanceRecords", "equipmentStatuses", "operationReports",
+                    "pettyCashRequests", "pettyCashMovements", "notifications",
+                    "audit", "executedTransactions", "counters", "deviceChangeRequests"
+                )
+                "DISTRIBUTOR" -> collection in setOf(
+                    "vouchers", "deliveries", "beneficiaries", "notifications",
+                    "audit", "executedTransactions", "counters", "deviceChangeRequests"
+                )
+                "STOREKEEPER" -> collection in setOf(
+                    "suppliers", "inventoryItems", "purchases", "stockMovements",
+                    "vouchers", "notifications", "audit", "executedTransactions",
+                    "counters", "deviceChangeRequests"
+                )
+                else -> false
+            }
+        }
 
         /** مصفوفة صلاحيات المزامنة على مستوى المجموعة لكل دور تشغيلي (تطابق firestore.rules حرفياً). */
         fun roleCanWriteCollection(appRole: String, collection: String): Boolean {
-            if (appRole in setOf("OWNER", "ALL")) return true
-            if (appRole == "NONE") return false
+            if (appRole == "OWNER") return true
+            if (appRole == "NONE" || appRole == "DEVELOPER" || appRole == "ALL") return false
             val operationalWriter = appRole in setOf(
                 "MANAGER", "ACCOUNTANT", "TREASURER", "OPERATOR", "DISTRIBUTOR", "STOREKEEPER"
             )

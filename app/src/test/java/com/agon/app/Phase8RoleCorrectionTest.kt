@@ -249,13 +249,16 @@ class Phase8RoleCorrectionTest {
         val st = (approved as ExecutionOutcome.Success).state
         assertTrue(st.purchases.isNotEmpty()) // فاتورة المورد مسجّلة
         assertTrue(st.inventoryItems.isEmpty() && st.stockMovements.isEmpty()) // بلا أثر مخزني
-        assertTrue(st.payments.any { it.kind == PaymentKind.PAYABLE })
+        assertTrue(st.payments.isEmpty()) // عدم ترحيل قيد الاستحقاق المالي قبل اكتمال الموافقات
+        val coApproved = VoucherExecution.coApprove(st, "P1", Actor("U-ACC2", "محاسب ثان", Role.ACCOUNTANT, WID), 2500L)
+        assertTrue(coApproved is ExecutionOutcome.Success)
+        val dualState = (coApproved as ExecutionOutcome.Success).state
+        assertTrue(dualState.payments.any { it.kind == PaymentKind.PAYABLE })
         // الاستلام الفعلي لأمين المخزن فقط، وبعد التوقيعين
-        val dual = st.vouchers.first().copy(coApproverId = "U-ACC2")
-        assertTrue(checkGoodsReceipt(st.copy(vouchers = listOf(dual)), actor(Role.STOREKEEPER), dual) is PolicyResult.Allowed)
-        assertTrue(checkGoodsReceipt(st.copy(vouchers = listOf(dual)), actor(Role.TREASURER), dual) is PolicyResult.Denied)
-        assertTrue(checkGoodsReceipt(st.copy(vouchers = listOf(dual.copy(coApproverId = null))),
-            actor(Role.STOREKEEPER), dual.copy(coApproverId = null)) is PolicyResult.Denied)
+        val dual = dualState.vouchers.first()
+        assertTrue(checkGoodsReceipt(dualState, actor(Role.STOREKEEPER), dual) is PolicyResult.Allowed)
+        assertTrue(checkGoodsReceipt(dualState, actor(Role.TREASURER), dual) is PolicyResult.Denied)
+        assertTrue(checkGoodsReceipt(st, actor(Role.STOREKEEPER), st.vouchers.first()) is PolicyResult.Denied)
     }
 
     // ===== 8) قواعد عامة =====

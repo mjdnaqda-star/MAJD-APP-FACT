@@ -283,12 +283,13 @@ class Phase9FinalTests {
         assertTrue(a1 is ExecutionOutcome.Success)
         val s1 = (a1 as ExecutionOutcome.Success).state
         assertTrue(s1.purchases.isNotEmpty())          // فاتورة المورد
-        assertTrue(s1.payments.any { it.kind == PaymentKind.PAYABLE })
+        assertTrue(s1.payments.isEmpty())              // لا ترحيل مالي قبل اكتمال الاعتمادين
         assertTrue(s1.inventoryItems.isEmpty() && s1.stockMovements.isEmpty()) // لا زيادة مخزون
         assertTrue(checkGoodsReceipt(s1, actor(STR, Role.STOREKEEPER), s1.vouchers.first()) is PolicyResult.Denied)
         val a2 = VoucherExecution.coApprove(s1, "SC4", actor("U-ACC2", Role.ACCOUNTANT), 3000L)
         assertTrue(a2 is ExecutionOutcome.Success)
         val s2 = (a2 as ExecutionOutcome.Success).state
+        assertTrue(s2.payments.any { it.kind == PaymentKind.PAYABLE })
         val dual = s2.vouchers.first()
         assertTrue(checkGoodsReceipt(s2, actor(STR, Role.STOREKEEPER), dual) is PolicyResult.Allowed)
         assertTrue(checkGoodsReceipt(s2, actor(TRS, Role.TREASURER), dual) is PolicyResult.Denied)

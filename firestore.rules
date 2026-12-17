@@ -1,182 +1,797 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    /* ============================================================================
+     * 1) هوية المستخدم والعضوية الموثقة (Auth Email Verified + UID Binding)
+     * ========================================================================== */
+
     function verified() {
       return request.auth != null
         && request.auth.token.email_verified == true
         && request.auth.token.email is string
         && request.auth.token.email.size() > 0;
     }
-    function myEmail() { return request.auth.token.email.lower(); }
-    function validWsId(wsId) { return wsId.matches('^WS-[A-Z0-9]{6,32}$'); }
-    function wsPath(wsId) { return /databases/$(database)/documents/workspaces/$(wsId); }
-    function memberPath(wsId) { return /databases/$(database)/documents/workspaces/$(wsId)/members/$(myEmail()); }
-    function isOwner(wsId) { return verified() && exists(wsPath(wsId)) && get(wsPath(wsId)).data.ownerUid == request.auth.uid; }
-    function isOwnerAfter(wsId) { return verified() && existsAfter(wsPath(wsId)) && getAfter(wsPath(wsId)).data.ownerUid == request.auth.uid; }
-    function isMember(wsId) { return verified() && (isOwner(wsId) || exists(memberPath(wsId))); }
+
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function validWsId(wsId) {
+      return wsId.matches('^WS-[A-Z0-9]{6,32}$');
+    }
+
+    function wsPath(wsId) {
+      return /databases/$(database)/documents/workspaces/$(wsId);
+    }
+
+    function memberPath(wsId) {
+      return /databases/$(database)/documents/workspaces/$(wsId)/members/$(myEmail());
+    }
+
+    function wellDocPath(wsId, wellId) {
+      return /databases/$(database)/documents/workspaces/$(wsId)/data/wells/items/$(wellId);
+    }
+
+    function lookupPath(codeHash) {
+      return /databases/$(database)/documents/inviteLookups/$(codeHash);
+    }
+
+    function attemptPath(codeHash, uid) {
+      return /databases/$(database)/documents/inviteLookups/$(codeHash)/attempts/$(uid);
+    }
+
+    function rawIsOwner(wsId) {
+      return exists(wsPath(wsId))
+        && get(wsPath(wsId)).data.ownerUid == request.auth.uid;
+    }
+
+    function rawMemberBound(wsId) {
+      return exists(memberPath(wsId))
+        && get(memberPath(wsId)).data.get('uid', '') == request.auth.uid;
+    }
+
+    function isOwner(wsId) {
+      return verified() && rawIsOwner(wsId);
+    }
+
+    function isOwnerAfter(wsId) {
+      return verified()
+        && existsAfter(wsPath(wsId))
+        && getAfter(wsPath(wsId)).data.ownerUid == request.auth.uid;
+    }
+
+    // العضوية الموثقة تتطلب تطابق البريد الموثق + UID داخل مستند العضوية، ولا يُكتفى بوجود المستند.
+    function isBoundMember(wsId) {
+      return verified() && (rawIsOwner(wsId) || rawMemberBound(wsId));
+    }
+
+    // حالة انتقالية محصورة فقط في ربط UID لأول مرة عبر joinWorkspace بعد دعوة إدارية.
+    function isPendingMember(wsId) {
+      return verified()
+        && exists(memberPath(wsId))
+        && !('uid' in get(memberPath(wsId)).data);
+    }
+
     function isMemberAfter(wsId) {
-      return verified() && (isOwnerAfter(wsId) || existsAfter(memberPath(wsId)));
+      return verified() && (
+        isOwnerAfter(wsId)
+        || (
+          existsAfter(memberPath(wsId))
+          && getAfter(memberPath(wsId)).data.get('uid', '') == request.auth.uid
+        )
+      );
     }
+
     function isAdmin(wsId) {
-      return verified() && (isOwner(wsId)
-        || (exists(memberPath(wsId)) && get(memberPath(wsId)).data.role in ['owner', 'admin']));
+      return verified() && (
+        rawIsOwner(wsId)
+        || (
+          rawMemberBound(wsId)
+          && get(memberPath(wsId)).data.role == 'admin'
+        )
+      );
     }
-    function allowedWellIds(wsId) {
-      return isOwner(wsId)
-        ? ['*']
-        : (exists(memberPath(wsId)) ? get(memberPath(wsId)).data.get('allowedWellIds', ['*']) : []);
-    }
-    function hasWellAccess(wsId, targetWellId) {
-      return targetWellId is string
-        && targetWellId.size() > 0
-        && (isOwner(wsId)
-          || ('*' in allowedWellIds(wsId))
-          || (targetWellId in allowedWellIds(wsId)));
-    }
-    function canReadWell(wsId, targetWellId) {
-      return isOwner(wsId)
-        || ('*' in allowedWellIds(wsId))
-        || targetWellId == '*'
-        || (targetWellId in allowedWellIds(wsId));
-    }
-    function canManageTargetWells(wsId, targetWells) {
-      return validAllowedWells(targetWells)
-        && (isOwner(wsId)
-          || ('*' in allowedWellIds(wsId))
-          || (!('*' in targetWells) && targetWells.hasOnly(allowedWellIds(wsId))));
-    }
-    function memberAppRole(m) {
-      return ('appRole' in m && validAppRole(m.appRole))
-        ? m.appRole
-        : (m.get('role', 'member') == 'admin' ? 'MANAGER' : 'NONE');
-    }
-    // الأعضاء القدامى بدون appRole لا يُمنحون ALL إطلاقاً؛ المشرف القديم يرث MANAGER والمستخدم العادي NONE (قراءة فقط).
-    function appRoleOf(wsId) {
-      return isOwner(wsId)
-        ? 'OWNER'
-        : (exists(memberPath(wsId)) ? memberAppRole(get(memberPath(wsId)).data) : 'NONE');
-    }
-    function validAppRole(r) {
-      return r in ['ALL', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'AUDITOR', 'STOREKEEPER', 'BENEFICIARY'];
-    }
+
+    /* ============================================================================
+     * 2) الأدوار وعزل الآبار الصارم (Zero Wildcard Fallback + Well Existence)
+     * ========================================================================== */
+
     function validInvitableAppRole(r) {
-      return r in ['MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'AUDITOR', 'STOREKEEPER', 'BENEFICIARY'];
+      return r in [
+        'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR',
+        'DISTRIBUTOR', 'AUDITOR', 'STOREKEEPER', 'BENEFICIARY'
+      ];
     }
+
+    function validAppRole(r) {
+      return validInvitableAppRole(r);
+    }
+
+    function boundRole(wsId) {
+      return rawIsOwner(wsId)
+        ? 'OWNER'
+        : (('appRole' in get(memberPath(wsId)).data && validInvitableAppRole(get(memberPath(wsId)).data.appRole))
+          ? get(memberPath(wsId)).data.appRole
+          : (get(memberPath(wsId)).data.get('role', 'member') == 'admin' ? 'MANAGER' : 'NONE'));
+    }
+
+    function memberRoleMatch(wsId, roles) {
+      return rawIsOwner(wsId)
+        || (
+          ('appRole' in get(memberPath(wsId)).data)
+            ? (get(memberPath(wsId)).data.appRole in roles)
+            : (get(memberPath(wsId)).data.get('role', 'member') == 'admin' && ('MANAGER' in roles))
+        );
+    }
+
+    function appRoleOf(wsId) {
+      return rawIsOwner(wsId)
+        ? 'OWNER'
+        : (rawMemberBound(wsId) ? boundRole(wsId) : 'NONE');
+    }
+
+    // فقط المالك يحصل على ['*']؛ الموظفون والمديرون بلا fallback وبدون '*' افتراضياً.
+    function allowedWellIds(wsId) {
+      return rawIsOwner(wsId)
+        ? ['*']
+        : (
+          rawMemberBound(wsId)
+            ? get(memberPath(wsId)).data.get('allowedWellIds', [])
+            : []
+        );
+    }
+
+    function validWellIdFormat(w) {
+      return w is string
+        && w.size() >= 1
+        && w.size() <= 128
+        && w != '*'
+        && !w.matches('.*/.*')
+        && !w.matches('^__.*');
+    }
+
+    function wellExists(wsId, wellId) {
+      return validWellIdFormat(wellId)
+        && (exists(wellDocPath(wsId, wellId)) || existsAfter(wellDocPath(wsId, wellId)));
+    }
+
+    function hasExplicitWellAccess(wsId, targetWellId) {
+      return validWellIdFormat(targetWellId)
+        && (
+          rawIsOwner(wsId)
+          || (
+            rawMemberBound(wsId)
+            && !('*' in get(memberPath(wsId)).data.get('allowedWellIds', []))
+            && (targetWellId in get(memberPath(wsId)).data.get('allowedWellIds', []))
+          )
+        );
+    }
+
     function validAllowedWells(ws) {
       return ws is list && ws.size() >= 1 && ws.size() <= 10;
     }
+
+    function canManageTargetWells(wsId, targetWells) {
+      return validAllowedWells(targetWells)
+        && (
+          rawIsOwner(wsId)
+          || (
+            !('*' in targetWells)
+            && !('*' in get(memberPath(wsId)).data.get('allowedWellIds', []))
+            && targetWells.hasOnly(get(memberPath(wsId)).data.get('allowedWellIds', []))
+          )
+        );
+    }
+
     function validMemberKeys(data) {
       return data.keys().hasOnly([
         'email', 'uid', 'role', 'appRole', 'allowedWellIds',
         'permissions', 'addedBy', 'addedAt', 'joinedAt', 'inviteToken'
       ]);
     }
-    function lookupPath(codeHash) {
-      return /databases/$(database)/documents/inviteLookups/$(codeHash);
-    }
-    function attemptPath(codeHash, uid) {
-      return /databases/$(database)/documents/inviteLookups/$(codeHash)/attempts/$(uid);
-    }
+
     function callerNotLockedOut(codeHash) {
       return !exists(attemptPath(codeHash, request.auth.uid))
-        || (get(attemptPath(codeHash, request.auth.uid)).data.count is int
-          && get(attemptPath(codeHash, request.auth.uid)).data.count < 5);
+        || (
+          get(attemptPath(codeHash, request.auth.uid)).data.count is int
+          && get(attemptPath(codeHash, request.auth.uid)).data.count < 5
+        );
     }
+
     function noCredentialLeak(rawJson) {
       return !(rawJson.matches('.*"passwordHash"[ \\t\\n\\r]*:[ \\t\\n\\r]*"[^"]+".*'))
         && !(rawJson.matches('.*"sessionId"[ \\t\\n\\r]*:[ \\t\\n\\r]*"[^"]+".*'))
         && !(rawJson.matches('.*"isDeveloper"[ \\t\\n\\r]*:[ \\t\\n\\r]*true.*'));
     }
-    function roleCanCreateCollection(wsId, collection, data) {
-      let r = appRoleOf(wsId);
-      let op = r in ['OWNER', 'ALL', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'STOREKEEPER'];
-      let staff = op || r == 'AUDITOR';
-      return r in ['OWNER', 'ALL']
-        || (collection == 'audit' && staff)
-        || (collection == 'executedTransactions' && op)
-        || (collection == 'counters' && (op || (r == 'BENEFICIARY' && data.wellId != '*' && data.key.matches('^waterReq:.*'))))
-        || (collection == 'notifications' && (staff || (r == 'BENEFICIARY' && data.wellId != '*')))
-        || (collection == 'deviceChangeRequests' && (staff || r == 'BENEFICIARY') && data.wellId != '*')
-        || (r == 'MANAGER' && collection in [
-          'wells', 'users', 'memberships', 'invitations', 'trustedDevices',
-          'beneficiaries', 'beneficiaryRegistrations', 'suppliers', 'inventoryItems',
-          'vouchers', 'expenses', 'purchases', 'stockMovements', 'supplyOrders',
-          'pettyCashFunds', 'pettyCashRequests', 'maintenanceRecords'
-        ])
-        || (r == 'ACCOUNTANT' && collection in [
-          'suppliers', 'inventoryItems', 'vouchers', 'expenses', 'purchases',
-          'stockMovements', 'accountingEntries', 'invoices', 'statements',
-          'supplyOrders', 'pettyCashFunds', 'pettyCashRequests', 'pettyCashMovements'
-        ])
-        || (r == 'TREASURER' && collection in [
-          'users', 'memberships', 'trustedDevices', 'beneficiaries',
-          'beneficiaryRegistrations', 'waterRequests', 'vouchers', 'payments',
-          'meterReadings', 'shifts', 'deposits', 'expenses', 'purchases',
-          'supplyOrders', 'pettyCashFunds', 'pettyCashRequests',
-          'pettyCashMovements', 'accountingEntries'
-        ])
-        || (r == 'OPERATOR' && collection in [
-          'vouchers', 'pumpingSessions', 'meterReadings', 'maintenanceRecords',
-          'equipmentStatuses', 'operationReports', 'pettyCashRequests', 'pettyCashMovements'
-        ])
-        || (r == 'DISTRIBUTOR' && collection in ['vouchers', 'deliveries'])
-        || (r == 'STOREKEEPER' && collection in ['suppliers', 'inventoryItems', 'purchases', 'stockMovements', 'vouchers'])
-        || (r == 'AUDITOR' && collection in ['auditNotes', 'auditReports'])
-        || (r == 'BENEFICIARY' && collection in ['waterRequests']);
+
+    /* ============================================================================
+     * 3) قواعد القراءة والصلاحيات المهيكلة لكل مجموعة ودور (RBAC + Meta Validation)
+     * ========================================================================== */
+
+    function workspaceLevelCollection(collection) {
+      return collection in ['organizations', 'users', 'trustedDevices'];
     }
-    function roleCanUpdateCollection(wsId, collection, data) {
-      let r = appRoleOf(wsId);
-      let op = r in ['OWNER', 'ALL', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'STOREKEEPER'];
-      let staff = op || r == 'AUDITOR';
-      return !(collection in ['audit', 'executedTransactions'])
-        && (
-          r in ['OWNER', 'ALL']
-          || (collection == 'counters' && (op || (r == 'BENEFICIARY' && data.wellId != '*' && data.key.matches('^waterReq:.*'))))
-          || (collection == 'notifications' && staff)
-          || (collection == 'deviceChangeRequests' && r in ['MANAGER', 'TREASURER'])
-          || (r == 'MANAGER' && collection in [
-            'wells', 'users', 'memberships', 'invitations', 'trustedDevices',
-            'beneficiaries', 'beneficiaryRegistrations', 'suppliers', 'inventoryItems',
-            'vouchers', 'expenses', 'purchases', 'stockMovements', 'supplyOrders',
-            'pettyCashFunds', 'pettyCashRequests', 'maintenanceRecords'
-          ])
-          || (r == 'ACCOUNTANT' && collection in [
-            'suppliers', 'inventoryItems', 'vouchers', 'expenses', 'purchases',
-            'stockMovements', 'accountingEntries', 'invoices', 'statements',
-            'supplyOrders', 'pettyCashFunds', 'pettyCashRequests', 'pettyCashMovements'
-          ])
-          || (r == 'TREASURER' && collection in [
-            'users', 'memberships', 'trustedDevices', 'beneficiaries',
-            'beneficiaryRegistrations', 'waterRequests', 'vouchers', 'payments',
-            'meterReadings', 'shifts', 'deposits', 'expenses', 'purchases',
-            'supplyOrders', 'pettyCashFunds', 'pettyCashRequests',
-            'pettyCashMovements', 'accountingEntries'
-          ])
-          || (r == 'OPERATOR' && collection in [
-            'vouchers', 'pumpingSessions', 'meterReadings', 'maintenanceRecords',
-            'equipmentStatuses', 'operationReports', 'pettyCashRequests', 'pettyCashMovements'
-          ])
-          || (r == 'DISTRIBUTOR' && collection in ['vouchers', 'deliveries'])
-          || (r == 'STOREKEEPER' && collection in ['suppliers', 'inventoryItems', 'purchases', 'stockMovements', 'vouchers'])
-          || (r == 'AUDITOR' && collection in ['auditNotes', 'auditReports'])
-          || (r == 'BENEFICIARY' && collection in ['waterRequests'])
-        );
+
+    function wellRequiredOnWrite(collection) {
+      return !(collection in ['organizations', 'users', 'trustedDevices']);
     }
-    function isProtectedFromDelete(collection) {
+
+    function requiresStructuredMeta(collection) {
       return collection in [
-        'vouchers', 'payments', 'deposits', 'expenses', 'purchases',
-        'invoices', 'statements', 'supplyOrders',
-        'pettyCashFunds', 'pettyCashRequests', 'pettyCashMovements',
-        'accountingEntries', 'shifts',
-        'pumpingSessions', 'deliveries', 'meterReadings', 'operationReports',
-        'waterRequests', 'audit', 'auditNotes', 'auditReports',
-        'executedTransactions', 'counters', 'deviceChangeRequests', 'notifications',
-        'organizations', 'wells', 'users', 'memberships', 'invitations', 'trustedDevices'
+        'vouchers', 'payments', 'expenses', 'purchases',
+        'pumpingSessions', 'deliveries', 'meterReadings',
+        'beneficiaries', 'beneficiaryRegistrations', 'waterRequests',
+        'deviceChangeRequests', 'pettyCashFunds', 'pettyCashRequests',
+        'pettyCashMovements', 'supplyOrders', 'deposits', 'shifts',
+        'accountingEntries', 'stockMovements', 'invitations', 'memberships'
       ];
     }
 
+    function isImmutableLedger(collection) {
+      return collection in [
+        'audit', 'executedTransactions', 'payments',
+        'accountingEntries', 'deliveries', 'stockMovements', 'meterReadings'
+      ];
+    }
+
+    function canReadCollectionData(wsId, collection, resData) {
+      let r = appRoleOf(wsId);
+      let w = resData.wellId;
+      let ownUid = resData.get('ownerUid', '');
+      return isOwner(wsId)
+        || (
+          r == 'BENEFICIARY'
+          && (
+            collection == 'organizations'
+            || (collection == 'wells' && hasExplicitWellAccess(wsId, w))
+            || (
+              collection in [
+                'users', 'memberships', 'beneficiaries', 'waterRequests',
+                'deviceChangeRequests', 'vouchers', 'payments', 'deliveries', 'notifications'
+              ]
+              && ownUid == request.auth.uid
+              && (collection == 'users' || hasExplicitWellAccess(wsId, w))
+            )
+          )
+        )
+        || (
+          r in ['MANAGER', 'ACCOUNTANT', 'TREASURER', 'AUDITOR']
+          && (
+            collection == 'organizations'
+            || (collection == 'users' && r in ['MANAGER', 'TREASURER', 'AUDITOR'])
+            || (collection == 'trustedDevices' && r in ['MANAGER', 'TREASURER'] && (w == '*' || hasExplicitWellAccess(wsId, w)))
+            || hasExplicitWellAccess(wsId, w)
+          )
+        )
+        || (
+          r == 'OPERATOR'
+          && (
+            collection == 'organizations'
+            || (
+              collection in [
+                'wells', 'vouchers', 'pumpingSessions', 'meterReadings',
+                'maintenanceRecords', 'equipmentStatuses', 'operationReports',
+                'pettyCashRequests', 'pettyCashMovements', 'notifications',
+                'audit', 'executedTransactions', 'counters', 'deviceChangeRequests'
+              ]
+              && hasExplicitWellAccess(wsId, w)
+            )
+          )
+        )
+        || (
+          r == 'DISTRIBUTOR'
+          && (
+            collection == 'organizations'
+            || (
+              collection in [
+                'wells', 'vouchers', 'deliveries', 'beneficiaries',
+                'notifications', 'audit', 'executedTransactions',
+                'counters', 'deviceChangeRequests'
+              ]
+              && hasExplicitWellAccess(wsId, w)
+            )
+          )
+        )
+        || (
+          r == 'STOREKEEPER'
+          && (
+            collection == 'organizations'
+            || (
+              collection in [
+                'wells', 'suppliers', 'inventoryItems', 'purchases',
+                'stockMovements', 'vouchers', 'notifications', 'audit',
+                'executedTransactions', 'counters', 'deviceChangeRequests'
+              ]
+              && hasExplicitWellAccess(wsId, w)
+            )
+          )
+        );
+    }
+
+    function validEnvelopeFields(reqData, requireMeta) {
+      return reqData.keys().hasOnly(['key', 'wellId', 'ownerUid', 'meta', 'json', 'updatedAt', 'updatedBy', 'deviceId'])
+        && reqData.key is string
+        && reqData.key.size() > 0
+        && reqData.key.size() <= 1500
+        && reqData.json is string
+        && reqData.json.size() <= 524288
+        && noCredentialLeak(reqData.json)
+        && reqData.updatedBy == request.auth.uid
+        && reqData.updatedAt is timestamp
+        && reqData.updatedAt <= request.time
+        && reqData.deviceId is string
+        && (!('ownerUid' in reqData) || reqData.ownerUid is string)
+        && (!('meta' in reqData) || reqData.meta is map)
+        && (!requireMeta || ('meta' in reqData && reqData.meta is map));
+    }
+
+    function validCommonEnvelope(wsId, collection, reqData) {
+      return validEnvelopeFields(reqData, requiresStructuredMeta(collection))
+        && hasExplicitWellAccessOrWorkspace(wsId, collection, reqData.wellId);
+    }
+
+    /* ---------------------- التحقق الدلالي لكل نوع عملية ---------------------- */
+
+    function validVoucherCreateQuantities(m) {
+      return m.get('amount', -1) is int && m.get('amount', -1) >= 0
+        && m.get('discount', -1) is int && m.get('discount', -1) >= 0 && m.get('discount', -1) <= m.get('amount', -1)
+        && m.get('paidAmount', -1) is int && m.get('paidAmount', -1) == 0
+        && m.get('requestedQty', -1) is int && m.get('requestedQty', -1) >= 0
+        && m.get('pumpedQty', -1) is int && m.get('pumpedQty', -1) == 0
+        && m.get('deliveredQty', -1) is int && m.get('deliveredQty', -1) == 0
+        && m.get('receivedQty', -1) is int && m.get('receivedQty', -1) == 0
+        && m.get('createdBy', '') != '';
+    }
+
+    function validVoucherCreate(wsId, r, m, wellId) {
+      let t = m.get('type', '');
+      let st = m.get('status', '');
+      let isWater = t in ['WATER', 'INCREASE'];
+      let isFin = t in ['DISBURSEMENT', 'PURCHASE', 'RECEIPT', 'SETTLEMENT', 'TRANSFER', 'DELIVERY'];
+      let dualPre = t == 'DISBURSEMENT'
+        && st == 'APPROVED'
+        && r in ['OWNER', 'ACCOUNTANT', 'MANAGER']
+        && m.get('approverId', '') != ''
+        && m.get('coApproverId', '') != ''
+        && m.get('approverId', '') != m.get('coApproverId', '')
+        && m.get('approverRole', '') != m.get('coApproverRole', '');
+      let waterOk = isWater
+        && (r in ['OWNER', 'TREASURER'])
+        && (st == 'PENDING' || (st == 'APPROVED' && m.get('approverId', '') != ''));
+      let finOk = isFin
+        && st == 'PENDING'
+        && (r in ['OWNER', 'MANAGER', 'ACCOUNTANT'])
+        && m.get('coApproverId', '') == '';
+      return (isWater || isFin)
+        && validVoucherCreateQuantities(m)
+        && wellExists(wsId, wellId)
+        && (t != 'INCREASE' || m.get('linkedVoucherId', '') != '')
+        && (waterOk || finOk || dualPre);
+    }
+
+    function voucherCoreFieldsUnchanged(oldM, newM) {
+      return newM.get('type', '') == oldM.get('type', '')
+        && newM.get('amount', -1) == oldM.get('amount', -1)
+        && newM.get('discount', -1) == oldM.get('discount', -1)
+        && newM.get('pricePerUnit', -1) == oldM.get('pricePerUnit', -1)
+        && newM.get('requestedQty', -1) == oldM.get('requestedQty', -1)
+        && newM.get('createdBy', '') == oldM.get('createdBy', '')
+        && newM.get('creatorRole', '') == oldM.get('creatorRole', '')
+        && newM.get('beneficiaryId', '') == oldM.get('beneficiaryId', '');
+    }
+
+    function validVoucherBaseBounds(oldM, newM) {
+      return newM.get('amount', -1) is int && newM.get('amount', -1) >= 0
+        && newM.get('discount', -1) is int && newM.get('discount', -1) >= 0 && newM.get('discount', -1) <= newM.get('amount', -1)
+        && newM.get('paidAmount', -1) is int && newM.get('paidAmount', -1) >= oldM.get('paidAmount', 0) && newM.get('paidAmount', -1) <= (newM.get('amount', -1) - newM.get('discount', -1))
+        && newM.get('pumpedQty', 0) is int && newM.get('pumpedQty', 0) >= oldM.get('pumpedQty', 0)
+        && newM.get('deliveredQty', 0) is int && newM.get('deliveredQty', 0) >= oldM.get('deliveredQty', 0) && newM.get('deliveredQty', 0) <= newM.get('pumpedQty', 0)
+        && newM.get('receivedQty', 0) is int && newM.get('receivedQty', 0) >= oldM.get('receivedQty', 0)
+        && newM.get('type', '') == oldM.get('type', '')
+        && newM.get('createdBy', '') == oldM.get('createdBy', '')
+        && newM.get('beneficiaryId', '') == oldM.get('beneficiaryId', '');
+    }
+
+    function validVoucherPendingStep(wsId, oldM, newM) {
+      let isWater = oldM.get('type', '') in ['WATER', 'INCREASE'];
+      let isDualFin = oldM.get('type', '') in ['DISBURSEMENT', 'PURCHASE'];
+      return (
+        newM.get('status', '') == 'PENDING'
+        && memberRoleMatch(wsId, isWater ? ['OWNER', 'TREASURER'] : ['OWNER', 'MANAGER', 'ACCOUNTANT'])
+      ) || (
+        (newM.get('status', '') in ['CANCELLED', 'REJECTED'])
+        && voucherCoreFieldsUnchanged(oldM, newM)
+        && memberRoleMatch(wsId, isWater ? ['OWNER', 'TREASURER'] : ['OWNER', 'MANAGER', 'ACCOUNTANT'])
+      ) || (
+        (newM.get('status', '') in ['APPROVED', 'EXECUTED'])
+        && voucherCoreFieldsUnchanged(oldM, newM)
+        && newM.get('paidAmount', 0) == oldM.get('paidAmount', 0)
+        && newM.get('pumpedQty', 0) == oldM.get('pumpedQty', 0)
+        && newM.get('deliveredQty', 0) == oldM.get('deliveredQty', 0)
+        && newM.get('approverId', '') != ''
+        && (
+          (isWater && newM.get('status', '') == 'APPROVED' && memberRoleMatch(wsId, ['OWNER', 'TREASURER']))
+          || (!isWater && memberRoleMatch(wsId, ['OWNER']) )
+          || (
+            !isWater
+            && newM.get('approverId', '') != oldM.get('createdBy', '')
+            && newM.get('approverRole', '') != oldM.get('creatorRole', '')
+            && (!isDualFin || newM.get('status', '') == 'APPROVED')
+            && memberRoleMatch(wsId, ['MANAGER', 'ACCOUNTANT'])
+          )
+        )
+      );
+    }
+
+    function validVoucherDualFinStep(wsId, oldM, newM) {
+      return (
+        oldM.get('status', '') == 'APPROVED' && newM.get('status', '') == 'APPROVED'
+        && oldM.get('coApproverId', '') == '' && newM.get('coApproverId', '') != ''
+        && newM.get('coApproverId', '') != oldM.get('approverId', '')
+        && newM.get('coApproverId', '') != oldM.get('createdBy', '')
+        && newM.get('coApproverRole', '') != oldM.get('approverRole', '')
+        && voucherCoreFieldsUnchanged(oldM, newM)
+        && newM.get('paidAmount', 0) == oldM.get('paidAmount', 0)
+        && newM.get('pumpedQty', 0) == oldM.get('pumpedQty', 0)
+        && newM.get('deliveredQty', 0) == oldM.get('deliveredQty', 0)
+        && newM.get('receivedQty', 0) == oldM.get('receivedQty', 0)
+        && newM.get('approverId', '') == oldM.get('approverId', '')
+        && memberRoleMatch(wsId, ['OWNER', 'MANAGER', 'ACCOUNTANT'])
+      ) || (
+        oldM.get('status', '') == 'APPROVED' && newM.get('status', '') == 'EXECUTED'
+        && oldM.get('approverId', '') != '' && oldM.get('coApproverId', '') != ''
+        && oldM.get('coApproverId', '') != oldM.get('approverId', '')
+        && voucherCoreFieldsUnchanged(oldM, newM)
+        && newM.get('approverId', '') == oldM.get('approverId', '')
+        && newM.get('coApproverId', '') == oldM.get('coApproverId', '')
+        && memberRoleMatch(wsId, ['OWNER', 'TREASURER'])
+      ) || (
+        newM.get('status', '') == oldM.get('status', '') && oldM.get('type', '') == 'PURCHASE'
+        && oldM.get('coApproverId', '') != ''
+        && newM.get('receivedQty', 0) > oldM.get('receivedQty', 0)
+        && voucherCoreFieldsUnchanged(oldM, newM)
+        && newM.get('paidAmount', 0) == oldM.get('paidAmount', 0)
+        && memberRoleMatch(wsId, ['OWNER', 'STOREKEEPER'])
+      );
+    }
+
+    function validVoucherExecStep(wsId, oldM, newM) {
+      let isWater = oldM.get('type', '') in ['WATER', 'INCREASE'];
+      let canClose = newM.get('status', '') == oldM.get('status', '')
+        || (newM.get('status', '') == 'CLOSED'
+          && newM.get('deliveredQty', 0) >= newM.get('requestedQty', 0)
+          && newM.get('paidAmount', 0) >= (newM.get('amount', 0) - newM.get('discount', 0)));
+      return (
+        oldM.get('status', '') == 'APPROVED' && newM.get('status', '') == 'APPROVED' && isWater
+        && newM.get('deliveredQty', 0) == oldM.get('deliveredQty', 0)
+        && newM.get('paidAmount', 0) == oldM.get('paidAmount', 0)
+        && newM.get('pumpedQty', 0) >= oldM.get('pumpedQty', 0)
+        && newM.get('pumpedQty', 0) <= newM.get('requestedQty', 0)
+        && newM.get('approverId', '') == oldM.get('approverId', '')
+        && voucherCoreFieldsUnchanged(oldM, newM)
+        && memberRoleMatch(wsId, ['OWNER', 'OPERATOR'])
+      ) || (
+        isWater
+        && newM.get('deliveredQty', 0) > oldM.get('deliveredQty', 0)
+        && newM.get('deliveredQty', 0) <= newM.get('pumpedQty', 0)
+        && newM.get('paidAmount', 0) == oldM.get('paidAmount', 0)
+        && newM.get('pumpedQty', 0) == oldM.get('pumpedQty', 0)
+        && newM.get('approverId', '') == oldM.get('approverId', '')
+        && canClose
+        && voucherCoreFieldsUnchanged(oldM, newM)
+        && memberRoleMatch(wsId, ['OWNER', 'DISTRIBUTOR'])
+      ) || (
+        newM.get('paidAmount', 0) > oldM.get('paidAmount', 0)
+        && newM.get('pumpedQty', 0) == oldM.get('pumpedQty', 0)
+        && newM.get('deliveredQty', 0) == oldM.get('deliveredQty', 0)
+        && newM.get('receivedQty', 0) == oldM.get('receivedQty', 0)
+        && newM.get('approverId', '') == oldM.get('approverId', '')
+        && canClose
+        && voucherCoreFieldsUnchanged(oldM, newM)
+        && memberRoleMatch(wsId, ['OWNER', 'TREASURER'])
+      ) || (
+        oldM.get('type', '') == 'WATER'
+        && (newM.get('status', '') in ['APPROVED', 'EXECUTED'])
+        && newM.get('requestedQty', 0) > oldM.get('requestedQty', -1)
+        && (newM.get('amount', 0) - newM.get('discount', 0)) >= (oldM.get('amount', 0) - oldM.get('discount', 0))
+        && newM.get('pricePerUnit', -1) == oldM.get('pricePerUnit', -1)
+        && newM.get('paidAmount', 0) == oldM.get('paidAmount', 0)
+        && newM.get('pumpedQty', 0) == oldM.get('pumpedQty', 0)
+        && newM.get('deliveredQty', 0) == oldM.get('deliveredQty', 0)
+        && newM.get('approverId', '') == oldM.get('approverId', '')
+        && memberRoleMatch(wsId, ['OWNER', 'TREASURER'])
+      );
+    }
+
+    function validVoucherUpdate(wsId, oldM, newM) {
+      return validVoucherBaseBounds(oldM, newM)
+        && (
+          (oldM.get('status', '') == 'PENDING' && validVoucherPendingStep(wsId, oldM, newM))
+          || ((oldM.get('status', '') in ['APPROVED', 'EXECUTED']) && (oldM.get('type', '') in ['DISBURSEMENT', 'PURCHASE']) && validVoucherDualFinStep(wsId, oldM, newM))
+          || ((oldM.get('status', '') in ['APPROVED', 'EXECUTED', 'CLOSED']) && validVoucherExecStep(wsId, oldM, newM))
+        );
+    }
+
+    function validPaymentCreate(wsId, r, m, wellId) {
+      let amt = m.get('amount', -1);
+      let kind = m.get('kind', '');
+      return amt is int && amt > 0
+        && m.get('beforeApproval', true) == false
+        && wellExists(wsId, wellId)
+        && (
+          r == 'OWNER'
+          || (r == 'TREASURER' && kind in ['INITIAL', 'REMAINING', 'COLLECTION', 'EXPENSE', 'PURCHASE', 'SUPPLIER', 'DEPOSIT'])
+          || (r in ['ACCOUNTANT', 'MANAGER'] && kind == 'PAYABLE')
+        );
+    }
+
+    function dualApprovedMeta(m) {
+      return m.get('managerApproverId', '') != ''
+        && m.get('accountantApproverId', '') != ''
+        && m.get('managerApproverId', '') != m.get('accountantApproverId', '')
+        && m.get('managerApproverId', '') != m.get('createdBy', '')
+        && m.get('accountantApproverId', '') != m.get('createdBy', '');
+    }
+
+    function validExpenseOrPurchaseCreate(wsId, r, m, wellId) {
+      let amt = m.get('amount', -1);
+      let paid = m.get('paid', -1);
+      let st = m.get('status', '');
+      return (r in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'TREASURER'])
+        && amt is int && amt > 0
+        && paid is int && paid == 0
+        && st in ['WAITING_MANAGER', 'WAITING_ACCOUNTANT']
+        && m.get('managerApproverId', '') == ''
+        && m.get('accountantApproverId', '') == ''
+        && m.get('createdBy', '') != ''
+        && wellExists(wsId, wellId);
+    }
+
+    function validExpenseApprovalStep(r, oldM, newM) {
+      let oldSt = oldM.get('status', '');
+      let newSt = newM.get('status', '');
+      return newM.get('amount', -1) == oldM.get('amount', -1)
+        && newM.get('createdBy', '') == oldM.get('createdBy', '')
+        && newM.get('paid', 0) == oldM.get('paid', 0)
+        && (
+          (
+            oldSt == 'WAITING_MANAGER'
+            && (newSt == 'WAITING_ACCOUNTANT' || newSt == 'REJECTED')
+            && newM.get('managerApproverId', '') != ''
+            && newM.get('managerApproverId', '') != oldM.get('createdBy', '')
+            && newM.get('accountantApproverId', '') == ''
+            && (r in ['OWNER', 'MANAGER'])
+          )
+          || (
+            oldSt == 'WAITING_ACCOUNTANT'
+            && (
+              (newSt == 'APPROVED' && dualApprovedMeta(newM) && newM.get('managerApproverId', '') == oldM.get('managerApproverId', ''))
+              || newSt == 'REJECTED'
+            )
+            && (r in ['OWNER', 'ACCOUNTANT'])
+          )
+        );
+    }
+
+    function validExpensePostApprovalStep(collection, r, oldM, newM) {
+      let oldSt = oldM.get('status', '');
+      let newSt = newM.get('status', '');
+      let amt = oldM.get('amount', -1);
+      let oldPaid = oldM.get('paid', 0);
+      let newPaid = newM.get('paid', 0);
+      return (oldSt in ['APPROVED', 'EXECUTED'])
+        && dualApprovedMeta(oldM)
+        && newM.get('amount', -1) == amt
+        && newM.get('createdBy', '') == oldM.get('createdBy', '')
+        && (
+          (
+            (newSt in ['APPROVED', 'EXECUTED'])
+            && newPaid is int && newPaid >= oldPaid && newPaid <= amt
+            && (newPaid > oldPaid || newSt == 'EXECUTED')
+            && (r in ['OWNER', 'TREASURER'])
+          )
+          || (
+            collection == 'purchases'
+            && newSt == oldSt
+            && newPaid == oldPaid
+            && newM.get('receivedQty', 0) is int
+            && newM.get('receivedQty', 0) >= oldM.get('receivedQty', 0)
+            && newM.get('receivedQty', 0) <= oldM.get('qty', 0)
+            && (r in ['OWNER', 'STOREKEEPER'])
+          )
+        );
+    }
+
+    function validExpenseOrPurchaseUpdate(wsId, collection, oldM, newM) {
+      let r = appRoleOf(wsId);
+      return validExpenseApprovalStep(r, oldM, newM)
+        || validExpensePostApprovalStep(collection, r, oldM, newM);
+    }
+
+    function validPumpingCreate(wsId, r, m, wellId) {
+      let bef = m.get('meterBeforeNum', -1);
+      let aft = m.get('meterAfterNum', -1);
+      return (r in ['OWNER', 'OPERATOR'])
+        && wellExists(wsId, wellId)
+        && m.get('status', '') == 'RUNNING'
+        && m.get('qty', -1) == 0
+        && (bef == -1 || bef >= 0)
+        && aft == -1;
+    }
+
+    function validPumpingUpdate(r, oldM, newM) {
+      let oldSt = oldM.get('status', '');
+      let newSt = newM.get('status', '');
+      let oldQty = oldM.get('qty', 0);
+      let newQty = newM.get('qty', 0);
+      let bef = newM.get('meterBeforeNum', -1);
+      let aft = newM.get('meterAfterNum', -1);
+      let oldAft = oldM.get('meterAfterNum', -1);
+      return (r in ['OWNER', 'OPERATOR'])
+        && (oldSt in ['RUNNING', 'PAUSED'])
+        && (newSt in ['RUNNING', 'PAUSED', 'STOPPED', 'COMPLETED'])
+        && newM.get('voucherId', '') == oldM.get('voucherId', '')
+        && newQty is int && newQty >= oldQty
+        && (bef == -1 || bef >= oldM.get('meterBeforeNum', -1))
+        && (aft == -1 || (aft >= 0 && (bef == -1 || aft >= bef) && (oldAft == -1 || aft >= oldAft)));
+    }
+
+    function validMeterReadingCreate(wsId, r, m, wellId) {
+      let bef = m.get('beforeNum', -1);
+      let aft = m.get('afterNum', -1);
+      return (r in ['OWNER', 'MANAGER', 'OPERATOR', 'TREASURER'])
+        && wellExists(wsId, wellId)
+        && bef is int && bef >= 0
+        && aft is int && aft >= bef;
+    }
+
+    function validDeliveryCreate(wsId, r, m, wellId) {
+      let qty = m.get('qty', -1);
+      return (r in ['OWNER', 'DISTRIBUTOR'])
+        && wellExists(wsId, wellId)
+        && qty is int && qty > 0
+        && m.get('voucherId', '') != '';
+    }
+
+    function validWaterRequestCreate(wsId, r, reqData) {
+      let m = reqData.meta;
+      let st = m.get('status', '');
+      return wellExists(wsId, reqData.wellId)
+        && (
+          r == 'OWNER'
+          || (
+            r == 'BENEFICIARY'
+            && reqData.get('ownerUid', '') == request.auth.uid
+            && (st in ['DRAFT', 'SUBMITTED'])
+            && m.get('approvedVoucherId', '') == ''
+            && m.get('reviewedBy', '') == ''
+          )
+          || (r == 'TREASURER' && (st in ['DRAFT', 'SUBMITTED', 'UNDER_REVIEW']))
+        );
+    }
+
+    function validWaterRequestUpdate(r, oldData, newData) {
+      let oldM = oldData.meta;
+      let newM = newData.meta;
+      let oldSt = oldM.get('status', '');
+      let newSt = newM.get('status', '');
+      let benEdit = r == 'BENEFICIARY'
+        && oldData.get('ownerUid', '') == request.auth.uid
+        && newData.get('ownerUid', '') == request.auth.uid
+        && (oldSt in ['DRAFT', 'SUBMITTED', 'RETURNED_FOR_EDIT'])
+        && (newSt in ['DRAFT', 'SUBMITTED', 'CANCELLED'])
+        && newM.get('approvedVoucherId', '') == ''
+        && newM.get('reviewedBy', '') == '';
+      let treasurerReview = (r in ['OWNER', 'TREASURER'])
+        && (oldSt in ['SUBMITTED', 'UNDER_REVIEW', 'RETURNED_FOR_EDIT'])
+        && (newSt in ['UNDER_REVIEW', 'RETURNED_FOR_EDIT', 'APPROVED', 'REJECTED']);
+      return benEdit || treasurerReview;
+    }
+
+    function validPettyRequestCreate(wsId, r, m, wellId) {
+      let amt = m.get('amount', -1);
+      return (r in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR'])
+        && wellExists(wsId, wellId)
+        && amt is int && amt > 0
+        && m.get('status', '') in ['WAITING_MANAGER', 'WAITING_ACCOUNTANT']
+        && m.get('managerApproverId', '') == ''
+        && m.get('accountantApproverId', '') == '';
+    }
+
+    function validPettyRequestUpdate(r, oldM, newM) {
+      let oldSt = oldM.get('status', '');
+      let newSt = newM.get('status', '');
+      let locked = newM.get('amount', -1) == oldM.get('amount', -1) && newM.get('createdBy', '') == oldM.get('createdBy', '');
+      return locked && (
+        (
+          oldSt == 'WAITING_MANAGER'
+          && (newSt in ['WAITING_ACCOUNTANT', 'REJECTED'])
+          && newM.get('managerApproverId', '') != ''
+          && newM.get('managerApproverId', '') != oldM.get('createdBy', '')
+          && (r in ['OWNER', 'MANAGER'])
+        )
+        || (
+          oldSt == 'WAITING_ACCOUNTANT'
+          && ((newSt == 'APPROVED' && dualApprovedMeta(newM)) || newSt == 'REJECTED')
+          && (r in ['OWNER', 'ACCOUNTANT'])
+        )
+        || (
+          oldSt == 'APPROVED'
+          && newSt == 'EXECUTED'
+          && dualApprovedMeta(oldM)
+          && (r in ['OWNER', 'TREASURER'])
+        )
+      );
+    }
+
+    function isSpecializedCollection(collection) {
+      return collection in [
+        'vouchers', 'expenses', 'purchases', 'payments',
+        'pumpingSessions', 'waterRequests', 'pettyCashRequests'
+      ];
+    }
+
+    function roleCanCreateGenericCollection(wsId, collection, reqData) {
+      let r = appRoleOf(wsId);
+      let m = reqData.get('meta', {});
+      let wellId = reqData.wellId;
+      let op = r in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'STOREKEEPER'];
+      let staff = op || r == 'AUDITOR';
+
+      return (collection == 'organizations' && r == 'OWNER' && wellId == '*')
+        || (collection == 'wells' && validWellIdFormat(wellId) && (r == 'OWNER' || (r == 'MANAGER' && wellId in allowedWellIds(wsId))))
+        || (collection == 'deliveries' && validDeliveryCreate(wsId, r, m, wellId))
+        || (collection == 'meterReadings' && validMeterReadingCreate(wsId, r, m, wellId))
+        || (collection == 'audit' && staff && (r == 'OWNER' || wellExists(wsId, wellId)))
+        || (collection == 'executedTransactions' && op && (r == 'OWNER' || wellExists(wsId, wellId)))
+        || (collection == 'counters' && (op || (r == 'BENEFICIARY' && reqData.key.matches('^waterReq:.*'))))
+        || (collection == 'notifications' && staff)
+        || (collection == 'deviceChangeRequests' && (staff || (r == 'BENEFICIARY' && reqData.get('ownerUid', '') == request.auth.uid)) && m.get('status', '') == 'PENDING' && wellExists(wsId, wellId))
+        || (collection == 'users' && m.get('isDeveloper', false) == false && r in ['OWNER', 'MANAGER', 'TREASURER'])
+        || (collection in ['memberships', 'trustedDevices', 'beneficiaries', 'beneficiaryRegistrations'] && r in ['OWNER', 'MANAGER', 'TREASURER'] && wellExists(wsId, wellId))
+        || (collection == 'invitations' && (r == 'OWNER' || (r == 'MANAGER' && m.get('role', '') != 'MANAGER')) && validInvitableAppRole(m.get('role', '')) && wellExists(wsId, wellId))
+        || (collection in ['suppliers', 'inventoryItems', 'stockMovements', 'supplyOrders'] && r in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'STOREKEEPER'] && wellExists(wsId, wellId))
+        || (collection in ['accountingEntries', 'invoices', 'statements'] && r in ['OWNER', 'ACCOUNTANT'] && wellExists(wsId, wellId))
+        || (collection in ['shifts', 'deposits'] && r in ['OWNER', 'TREASURER'] && wellExists(wsId, wellId))
+        || (collection in ['pettyCashFunds', 'pettyCashMovements'] && r in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'TREASURER'] && wellExists(wsId, wellId))
+        || (collection in ['maintenanceRecords', 'equipmentStatuses', 'operationReports'] && r in ['OWNER', 'MANAGER', 'OPERATOR'] && wellExists(wsId, wellId))
+        || (collection in ['auditNotes', 'auditReports'] && r in ['OWNER', 'AUDITOR'] && wellExists(wsId, wellId));
+    }
+
+    function roleCanUpdateGenericCollection(wsId, collection, oldData, newData) {
+      let r = appRoleOf(wsId);
+      let oldM = oldData.get('meta', {});
+      let newM = newData.get('meta', {});
+      let op = r in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'STOREKEEPER'];
+      let staff = op || r == 'AUDITOR';
+
+      return !isImmutableLedger(collection)
+        && (
+          (collection == 'organizations' && r == 'OWNER')
+          || (collection == 'wells' && r in ['OWNER', 'MANAGER'])
+          || (collection == 'deviceChangeRequests' && r in ['OWNER', 'MANAGER', 'TREASURER'])
+          || (collection == 'counters' && (op || (r == 'BENEFICIARY' && newData.key.matches('^waterReq:.*'))) && newM.get('value', 0) >= oldM.get('value', 0))
+          || (collection == 'notifications' && staff)
+          || (collection == 'users' && newM.get('isDeveloper', false) == false && r in ['OWNER', 'MANAGER', 'TREASURER'])
+          || (collection in ['memberships', 'trustedDevices', 'beneficiaries', 'beneficiaryRegistrations'] && r in ['OWNER', 'MANAGER', 'TREASURER'])
+          || (collection == 'invitations' && (r == 'OWNER' || (r == 'MANAGER' && oldM.get('role', '') != 'MANAGER')) && oldM.get('status', '') != 'ACCEPTED')
+          || (collection in ['suppliers', 'inventoryItems', 'supplyOrders'] && r in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'STOREKEEPER'])
+          || (collection in ['invoices', 'statements'] && r in ['OWNER', 'ACCOUNTANT'])
+          || (collection in ['shifts', 'deposits'] && r in ['OWNER', 'TREASURER'])
+          || (collection in ['pettyCashFunds', 'pettyCashMovements'] && r in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'TREASURER'])
+          || (collection in ['maintenanceRecords', 'equipmentStatuses', 'operationReports'] && r in ['OWNER', 'MANAGER', 'OPERATOR'])
+          || (collection in ['auditNotes', 'auditReports'] && r in ['OWNER', 'AUDITOR'])
+        );
+    }
+
+    /* ============================================================================
+     * 4) قواعد المجموعات والمستندات في Firestore
+     * ========================================================================== */
+
     match /workspaces/{wsId} {
-      allow get: if isMember(wsId);
+      // العضو المربوط يقرأ دائماً؛ والعضو المعلق يقرأ فقط وثيقة المساحة لإتمام joinWorkspace ذرياً.
+      allow get: if isBoundMember(wsId) || isPendingMember(wsId);
       allow list: if false;
       allow create: if verified()
         && validWsId(wsId)
@@ -197,8 +812,8 @@ service cloud.firestore {
         allow list: if isAdmin(wsId);
 
         // 1) إنشاء عضوية المالك ذرياً عند إنشاء المساحة
-        // 2) إضافة عضو من المالك (أو موظف تشغيلي محدد البئر من المدير دون منح admin/MANAGER/ALL)
-        // 3) انضمام المدعو ذرياً عبر دعوة سحابية موثقة غير منتهية الصلاحية وغير مقفلة للمستخدم
+        // 2) إضافة عضو بواسطة المالك أو مدير بئر (دون admin/MANAGER/ALL أو بئر خارج نطاقه)
+        // 3) انضمام المدعو ذرياً عبر دعوة سحابية موثقة في نفس المعاملة
         allow create: if validMemberKeys(request.resource.data)
           && memberEmail == memberEmail.lower()
           && request.resource.data.email == memberEmail
@@ -230,10 +845,14 @@ service cloud.firestore {
               && canManageTargetWells(wsId, request.resource.data.allowedWellIds)
               && (
                 isOwner(wsId)
-                  ? (request.resource.data.role in ['admin', 'member'])
+                  ? (
+                    (request.resource.data.role == 'admin' && request.resource.data.appRole == 'MANAGER')
+                    || (request.resource.data.role == 'member' && request.resource.data.appRole != 'MANAGER')
+                  )
                   : (
                     request.resource.data.role == 'member'
-                    && !(request.resource.data.appRole in ['OWNER', 'MANAGER', 'ALL'])
+                    && request.resource.data.appRole != 'MANAGER'
+                    && !('*' in request.resource.data.allowedWellIds)
                   )
               )
               && !('uid' in request.resource.data)
@@ -254,6 +873,8 @@ service cloud.firestore {
               && get(lookupPath(request.resource.data.inviteToken)).data.expiresAtMs > request.time.toMillis()
               && get(lookupPath(request.resource.data.inviteToken)).data.failedAttempts < 5
               && callerNotLockedOut(request.resource.data.inviteToken)
+              && validInvitableAppRole(get(lookupPath(request.resource.data.inviteToken)).data.role)
+              && !('*' in get(lookupPath(request.resource.data.inviteToken)).data.allowedWellIds)
               && getAfter(lookupPath(request.resource.data.inviteToken)).data.status == 'ACCEPTED'
               && getAfter(lookupPath(request.resource.data.inviteToken)).data.acceptedByUid == request.auth.uid
               && request.resource.data.addedBy == get(lookupPath(request.resource.data.inviteToken)).data.createdByUid
@@ -267,7 +888,7 @@ service cloud.firestore {
             )
           );
 
-        // 2) لا يمكن تغيير دور المالك أو ترقية عضو إلى admin/MANAGER/ALL دون المالك
+        // ربط UID لأول مرة عند joinWorkspace أو تعديل صلاحيات عضو بواسطة المالك/المدير ضمن النطاق المصرح.
         allow update: if validMemberKeys(request.resource.data)
           && memberEmail == memberEmail.lower()
           && request.resource.data.email == resource.data.email
@@ -292,13 +913,17 @@ service cloud.firestore {
               && canManageTargetWells(wsId, request.resource.data.allowedWellIds)
               && (
                 isOwner(wsId)
-                  ? (request.resource.data.role in ['admin', 'member'])
+                  ? (
+                    (request.resource.data.role == 'admin' && request.resource.data.appRole == 'MANAGER')
+                    || (request.resource.data.role == 'member' && request.resource.data.appRole != 'MANAGER')
+                  )
                   : (
                     resource.data.role == 'member'
-                    && !(resource.data.get('appRole', 'NONE') in ['OWNER', 'MANAGER', 'ALL'])
+                    && resource.data.get('appRole', 'NONE') != 'MANAGER'
                     && canManageTargetWells(wsId, resource.data.get('allowedWellIds', []))
                     && request.resource.data.role == 'member'
-                    && !(request.resource.data.appRole in ['OWNER', 'MANAGER', 'ALL'])
+                    && request.resource.data.appRole != 'MANAGER'
+                    && !('*' in request.resource.data.allowedWellIds)
                   )
               )
               && request.resource.data.addedBy == request.auth.uid
@@ -320,16 +945,16 @@ service cloud.firestore {
             isOwner(wsId)
             || (
               resource.data.role == 'member'
-              && !(resource.data.get('appRole', 'NONE') in ['OWNER', 'MANAGER', 'ALL'])
+              && resource.data.get('appRole', 'NONE') != 'MANAGER'
               && canManageTargetWells(wsId, resource.data.get('allowedWellIds', []))
             )
           );
       }
 
       match /health/{uid} {
-        allow get: if isMember(wsId) && request.auth.uid == uid;
+        allow get: if isBoundMember(wsId) && request.auth.uid == uid;
         allow list: if false;
-        allow create, update: if isMember(wsId)
+        allow create, update: if isBoundMember(wsId)
           && request.auth.uid == uid
           && request.resource.data.keys().hasOnly(['uid', 'checkedAt', 'deviceId'])
           && request.resource.data.uid == request.auth.uid
@@ -344,7 +969,7 @@ service cloud.firestore {
           || (
             isAdmin(wsId)
             && resource.data.role != 'MANAGER'
-            && hasWellAccess(wsId, resource.data.wellId)
+            && hasExplicitWellAccess(wsId, resource.data.wellId)
           );
         allow create: if isAdmin(wsId)
           && request.resource.data.keys().hasOnly([
@@ -359,81 +984,169 @@ service cloud.firestore {
           && request.resource.data.expiresAtMs is int
           && request.resource.data.expiresAtMs > request.time.toMillis()
           && validInvitableAppRole(request.resource.data.role)
-          && (isOwner(wsId) || (request.resource.data.role != 'MANAGER' && hasWellAccess(wsId, request.resource.data.wellId)));
+          && wellExists(wsId, request.resource.data.wellId)
+          && hasExplicitWellAccess(wsId, request.resource.data.wellId)
+          && (isOwner(wsId) || request.resource.data.role != 'MANAGER');
+        // القابل يُحدّث الدعوة ذرياً في نفس المعاملة التي تُنشئ عضويته وتُحدّث inviteLookups عبر isMemberAfter/getAfter.
         allow update: if (
           (
             isOwner(wsId)
-            || (isAdmin(wsId) && resource.data.role != 'MANAGER' && hasWellAccess(wsId, resource.data.wellId))
+            || (
+              isAdmin(wsId)
+              && resource.data.role != 'MANAGER'
+              && hasExplicitWellAccess(wsId, resource.data.wellId)
+            )
           )
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-          && resource.data.status != 'ACCEPTED'
-          && request.resource.data.status in ['CANCELLED', 'EXPIRED']
-        ) || (
-          isMember(wsId)
           && resource.data.status == 'PENDING'
+          && request.resource.data.status in ['CANCELLED', 'EXPIRED', 'REJECTED']
+        ) || (
+          verified()
+          && isMemberAfter(wsId)
+          && resource.data.status == 'PENDING'
+          && resource.data.expiresAtMs is int
+          && resource.data.expiresAtMs > request.time.toMillis()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedByUid'])
           && request.resource.data.status == 'ACCEPTED'
           && request.resource.data.acceptedByUid == request.auth.uid
-          && exists(lookupPath(resource.data.codeHash))
-          && get(lookupPath(resource.data.codeHash)).data.acceptedByUid == request.auth.uid
+          && existsAfter(lookupPath(resource.data.codeHash))
+          && getAfter(lookupPath(resource.data.codeHash)).data.status == 'ACCEPTED'
+          && getAfter(lookupPath(resource.data.codeHash)).data.acceptedByUid == request.auth.uid
         );
         allow delete: if false;
       }
 
-      match /data/{collection}/items/{docId} {
-        allow get, list: if isMember(wsId) && canReadWell(wsId, resource.data.wellId);
-
-        allow create: if isMember(wsId)
-          && request.resource.data.keys().hasOnly(['key', 'wellId', 'json', 'updatedAt', 'updatedBy', 'deviceId'])
-          && request.resource.data.key is string
-          && request.resource.data.key.size() > 0
-          && request.resource.data.key.size() <= 1500
-          && hasWellAccess(wsId, request.resource.data.wellId)
-          && roleCanCreateCollection(wsId, collection, request.resource.data)
-          && request.resource.data.json is string
-          && request.resource.data.json.size() <= 524288
-          && noCredentialLeak(request.resource.data.json)
-          && request.resource.data.updatedBy == request.auth.uid
-          && request.resource.data.updatedAt is timestamp
-          && request.resource.data.updatedAt <= request.time
-          && request.resource.data.deviceId is string;
-
-        allow update: if isMember(wsId)
-          && request.resource.data.keys().hasOnly(['key', 'wellId', 'json', 'updatedAt', 'updatedBy', 'deviceId'])
+      match /data/vouchers/items/{docId} {
+        allow get, list: if isBoundMember(wsId) && canReadCollectionData(wsId, 'vouchers', resource.data);
+        allow create: if isBoundMember(wsId)
+          && validCommonEnvelope(wsId, 'vouchers', request.resource.data)
+          && validVoucherCreate(wsId, boundRole(wsId), request.resource.data.meta, request.resource.data.wellId);
+        allow update: if verified()
           && request.resource.data.key == resource.data.key
           && request.resource.data.wellId == resource.data.wellId
-          && hasWellAccess(wsId, resource.data.wellId)
-          && roleCanUpdateCollection(wsId, collection, request.resource.data)
-          && request.resource.data.json is string
-          && request.resource.data.json.size() <= 524288
-          && noCredentialLeak(request.resource.data.json)
-          && request.resource.data.updatedBy == request.auth.uid
-          && request.resource.data.updatedAt is timestamp
-          && request.resource.data.updatedAt <= request.time
-          && request.resource.data.deviceId is string;
-
-        // السجلات المالية والتشغيلية والتدقيقية والتأسيسية لا تُحذف من السحابة؛ الإلغاء والتسوية عبر update فقط.
-        allow delete: if isMember(wsId)
-          && hasWellAccess(wsId, resource.data.wellId)
-          && roleCanUpdateCollection(wsId, collection, resource.data)
-          && !isProtectedFromDelete(collection);
+          && hasExplicitWellAccess(wsId, resource.data.wellId)
+          && validEnvelopeFields(request.resource.data, true)
+          && validVoucherUpdate(wsId, resource.data.meta, request.resource.data.meta);
+        allow delete: if false;
       }
 
-      // متسلسل أرقام ذري تزايدي (+1 فقط لكل معاملة خادم) يمنع تكرار أرقام السندات بين الأجهزة المتصلة.
+      match /data/payments/items/{docId} {
+        allow get, list: if isBoundMember(wsId) && canReadCollectionData(wsId, 'payments', resource.data);
+        allow create: if isBoundMember(wsId)
+          && validCommonEnvelope(wsId, 'payments', request.resource.data)
+          && validPaymentCreate(wsId, boundRole(wsId), request.resource.data.meta, request.resource.data.wellId);
+        allow update, delete: if false;
+      }
+
+      match /data/expenses/items/{docId} {
+        allow get, list: if isBoundMember(wsId) && canReadCollectionData(wsId, 'expenses', resource.data);
+        allow create: if isBoundMember(wsId)
+          && validCommonEnvelope(wsId, 'expenses', request.resource.data)
+          && validExpenseOrPurchaseCreate(wsId, boundRole(wsId), request.resource.data.meta, request.resource.data.wellId);
+        allow update: if verified()
+          && request.resource.data.key == resource.data.key
+          && request.resource.data.wellId == resource.data.wellId
+          && hasExplicitWellAccess(wsId, resource.data.wellId)
+          && validEnvelopeFields(request.resource.data, true)
+          && validExpenseOrPurchaseUpdate(wsId, 'expenses', resource.data.meta, request.resource.data.meta);
+        allow delete: if false;
+      }
+
+      match /data/purchases/items/{docId} {
+        allow get, list: if isBoundMember(wsId) && canReadCollectionData(wsId, 'purchases', resource.data);
+        allow create: if isBoundMember(wsId)
+          && validCommonEnvelope(wsId, 'purchases', request.resource.data)
+          && validExpenseOrPurchaseCreate(wsId, boundRole(wsId), request.resource.data.meta, request.resource.data.wellId);
+        allow update: if verified()
+          && request.resource.data.key == resource.data.key
+          && request.resource.data.wellId == resource.data.wellId
+          && hasExplicitWellAccess(wsId, resource.data.wellId)
+          && validEnvelopeFields(request.resource.data, true)
+          && validExpenseOrPurchaseUpdate(wsId, 'purchases', resource.data.meta, request.resource.data.meta);
+        allow delete: if false;
+      }
+
+      match /data/pumpingSessions/items/{docId} {
+        allow get, list: if isBoundMember(wsId) && canReadCollectionData(wsId, 'pumpingSessions', resource.data);
+        allow create: if isBoundMember(wsId)
+          && validCommonEnvelope(wsId, 'pumpingSessions', request.resource.data)
+          && validPumpingCreate(wsId, boundRole(wsId), request.resource.data.meta, request.resource.data.wellId);
+        allow update: if verified()
+          && request.resource.data.key == resource.data.key
+          && request.resource.data.wellId == resource.data.wellId
+          && hasExplicitWellAccess(wsId, resource.data.wellId)
+          && validEnvelopeFields(request.resource.data, true)
+          && validPumpingUpdate(boundRole(wsId), resource.data.meta, request.resource.data.meta);
+        allow delete: if false;
+      }
+
+      match /data/waterRequests/items/{docId} {
+        allow get, list: if isBoundMember(wsId) && canReadCollectionData(wsId, 'waterRequests', resource.data);
+        allow create: if isBoundMember(wsId)
+          && validCommonEnvelope(wsId, 'waterRequests', request.resource.data)
+          && validWaterRequestCreate(wsId, boundRole(wsId), request.resource.data);
+        allow update: if verified()
+          && request.resource.data.key == resource.data.key
+          && request.resource.data.wellId == resource.data.wellId
+          && hasExplicitWellAccess(wsId, resource.data.wellId)
+          && validEnvelopeFields(request.resource.data, true)
+          && validWaterRequestUpdate(boundRole(wsId), resource.data, request.resource.data);
+        allow delete: if false;
+      }
+
+      match /data/pettyCashRequests/items/{docId} {
+        allow get, list: if isBoundMember(wsId) && canReadCollectionData(wsId, 'pettyCashRequests', resource.data);
+        allow create: if isBoundMember(wsId)
+          && validCommonEnvelope(wsId, 'pettyCashRequests', request.resource.data)
+          && validPettyRequestCreate(wsId, boundRole(wsId), request.resource.data.meta, request.resource.data.wellId);
+        allow update: if verified()
+          && request.resource.data.key == resource.data.key
+          && request.resource.data.wellId == resource.data.wellId
+          && hasExplicitWellAccess(wsId, resource.data.wellId)
+          && validEnvelopeFields(request.resource.data, true)
+          && validPettyRequestUpdate(boundRole(wsId), resource.data.meta, request.resource.data.meta);
+        allow delete: if false;
+      }
+
+      match /data/{collection}/items/{docId} {
+        allow get, list: if !isSpecializedCollection(collection)
+          && isBoundMember(wsId)
+          && canReadCollectionData(wsId, collection, resource.data);
+
+        allow create: if !isSpecializedCollection(collection)
+          && isBoundMember(wsId)
+          && validCommonEnvelope(wsId, collection, request.resource.data)
+          && roleCanCreateGenericCollection(wsId, collection, request.resource.data);
+
+        allow update: if !isSpecializedCollection(collection)
+          && isBoundMember(wsId)
+          && validCommonEnvelope(wsId, collection, request.resource.data)
+          && request.resource.data.key == resource.data.key
+          && request.resource.data.wellId == resource.data.wellId
+          && roleCanUpdateGenericCollection(wsId, collection, resource.data, request.resource.data);
+
+        // الحذف النهائي ممنوع كلياً في السحابة لجميع السجلات؛ التصحيح والإلغاء عبر مستند مستقل أو update محكوم فقط.
+        allow delete: if false;
+      }
+
+      // متسلسل أرقام ذري تزايدي (+1 فقط لكل معاملة خادم) يمنع تكرار أرقام السندات أو التلاعب بالتسلسل.
       match /sequences/{seqId} {
-        allow get: if isMember(wsId) && hasWellAccess(wsId, resource.data.wellId);
+        allow get: if isBoundMember(wsId) && hasExplicitWellAccess(wsId, resource.data.wellId);
         allow list: if false;
-        allow create: if isMember(wsId)
+        allow create: if isBoundMember(wsId)
+          && (appRoleOf(wsId) in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'STOREKEEPER', 'BENEFICIARY'])
           && request.resource.data.keys().hasOnly(['wellId', 'value', 'updatedAt', 'updatedBy'])
-          && hasWellAccess(wsId, request.resource.data.wellId)
+          && wellExists(wsId, request.resource.data.wellId)
+          && hasExplicitWellAccess(wsId, request.resource.data.wellId)
           && request.resource.data.value is int
           && request.resource.data.value == 1
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.updatedAt is timestamp
           && request.resource.data.updatedAt <= request.time;
-        allow update: if isMember(wsId)
+        allow update: if isBoundMember(wsId)
+          && (appRoleOf(wsId) in ['OWNER', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'STOREKEEPER', 'BENEFICIARY'])
           && request.resource.data.keys().hasOnly(['wellId', 'value', 'updatedAt', 'updatedBy'])
-          && hasWellAccess(wsId, resource.data.wellId)
+          && hasExplicitWellAccess(wsId, resource.data.wellId)
           && request.resource.data.wellId == resource.data.wellId
           && request.resource.data.value is int
           && request.resource.data.value == resource.data.value + 1
@@ -442,6 +1155,15 @@ service cloud.firestore {
           && request.resource.data.updatedAt <= request.time;
         allow delete: if false;
       }
+    }
+
+    function hasExplicitWellAccessOrWorkspace(wsId, collection, wellId) {
+      return hasExplicitWellAccess(wsId, wellId)
+        || (
+          workspaceLevelCollection(collection)
+          && wellId == '*'
+          && (isOwner(wsId) || (collection in ['users', 'trustedDevices'] && appRoleOf(wsId) in ['MANAGER', 'TREASURER']))
+        );
     }
 
     match /inviteLookups/{codeHash} {
@@ -458,10 +1180,11 @@ service cloud.firestore {
         );
       allow create: if isAdmin(request.resource.data.workspaceId)
         && request.resource.data.keys().hasOnly([
-          'inviteId', 'codeHash', 'workspaceId', 'workspaceName', 'orgId', 'orgName',
-          'wellId', 'wellName', 'type', 'role', 'cloudRole', 'allowedWellIds',
-          'allowedPermissions', 'phoneHashes', 'targetName', 'createdBy', 'createdByName',
-          'createdByUid', 'createdAtMs', 'expiresAtMs', 'status', 'failedAttempts'
+          'inviteId', 'codeHash', 'workspaceId', 'workspaceName', 'workspaceOwnerUid',
+          'orgId', 'orgName', 'wellId', 'wellName', 'type', 'role', 'cloudRole',
+          'allowedWellIds', 'allowedPermissions', 'phoneHashes', 'targetName',
+          'createdBy', 'createdByName', 'createdByUid', 'createdAtMs', 'expiresAtMs',
+          'status', 'failedAttempts'
         ])
         && request.resource.data.codeHash == codeHash
         && request.resource.data.status == 'PENDING'
@@ -473,9 +1196,11 @@ service cloud.firestore {
         && request.resource.data.phoneHashes.size() >= 1
         && validInvitableAppRole(request.resource.data.role)
         && request.resource.data.cloudRole == (request.resource.data.role == 'MANAGER' ? 'admin' : 'member')
+        && wellExists(request.resource.data.workspaceId, request.resource.data.wellId)
+        && !('*' in request.resource.data.allowedWellIds)
+        && request.resource.data.allowedWellIds == [request.resource.data.wellId]
         && canManageTargetWells(request.resource.data.workspaceId, request.resource.data.allowedWellIds)
         && (isOwner(request.resource.data.workspaceId) || request.resource.data.role != 'MANAGER');
-      // ممنوع على أي طرف خارجي تعديل failedAttempts العام للدعوة (منع تعطيل الدعوة DoS)؛ القفل معزول لكل UID في attempts.
       allow update: if (
         (
           isOwner(resource.data.workspaceId)
@@ -486,8 +1211,8 @@ service cloud.firestore {
           )
         )
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && resource.data.status != 'ACCEPTED'
-        && request.resource.data.status in ['CANCELLED', 'EXPIRED']
+        && resource.data.status == 'PENDING'
+        && request.resource.data.status in ['CANCELLED', 'EXPIRED', 'REJECTED']
       ) || (
         verified()
         && resource.data.status == 'PENDING'
@@ -503,10 +1228,13 @@ service cloud.firestore {
         && request.resource.data.usedAt <= request.time
         && existsAfter(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)/members/$(myEmail()))
         && getAfter(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)/members/$(myEmail())).data.inviteToken == codeHash
+        && getAfter(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)/members/$(myEmail())).data.uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)/invites/$(resource.data.inviteId))
+        && getAfter(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)/invites/$(resource.data.inviteId)).data.status == 'ACCEPTED'
+        && getAfter(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)/invites/$(resource.data.inviteId)).data.acceptedByUid == request.auth.uid
       );
       allow delete: if false;
 
-      // عداد محاولات معزول لكل مستخدم لمنع حظر الدعوة على بقية المستخدمين.
       match /attempts/{attemptUid} {
         allow get: if verified() && request.auth.uid == attemptUid;
         allow list: if false;
@@ -581,6 +1309,7 @@ service cloud.firestore {
             request.resource.data.role in ['admin', 'member']
             && existsAfter(memberPath(wsId))
             && getAfter(memberPath(wsId)).data.role == request.resource.data.role
+            && getAfter(memberPath(wsId)).data.get('uid', '') == request.auth.uid
           )
         )
         && request.resource.data.joinedAt is timestamp

@@ -1,5 +1,6 @@
 package com.agon.app.data
 
+import java.math.BigDecimal
 import java.util.UUID
 
 /*
@@ -27,7 +28,26 @@ object PumpingExecution {
     fun startKey(voucherId: String, seq: Int) = "pump-start:$voucherId:$seq"
     fun completeKey(sessionId: String) = "pump-complete:$sessionId"
 
-    /** بدء عملية الضخ: سند معتمد + مشغّل أو موزّع مخول ضمن البئر فقط. */
+    private fun parseMeterDecimal(raw: String): BigDecimal? {
+        val norm = SecurityManager.normalizeDigits(raw).trim()
+            .replace('٫', '.').replace(',', '.').replace("؜", "")
+        if (norm.isEmpty()) return null
+        return runCatching { BigDecimal(norm) }.getOrNull()
+    }
+
+    private fun latestWellMeterAfter(state: AppState, wellId: String): BigDecimal? {
+        val sessionMax = state.pumpingSessions
+            .filter { it.wellId == wellId && it.meterAfter.isNotBlank() }
+            .mapNotNull { parseMeterDecimal(it.meterAfter) }
+            .maxOrNull()
+        val meterMax = state.meterReadings
+            .filter { it.wellId == wellId && it.after.isNotBlank() }
+            .mapNotNull { parseMeterDecimal(it.after) }
+            .maxOrNull()
+        return listOfNotNull(sessionMax, meterMax).maxOrNull()
+    }
+
+    /** بدء عملية الضخ: سند معتمد + مشغّل مخوّل ضمن البئر فقط مع فحص تصاعد قراءة العداد. */
     fun start(state: AppState, actor: Actor, voucher: Voucher, tech: PumpingTechnical, now: Long): PumpingOutcome {
         val check = checkPumpingPermission(state, actor, voucher)
         if (check is PolicyResult.Denied) return PumpingOutcome.Denied(check.reason)
@@ -36,6 +56,16 @@ object PumpingExecution {
             return PumpingOutcome.Denied("توجد عملية ضخ مفتوحة أو متوقفة مؤقتاً لهذا السند")
         if (voucher.pumpRemaining <= 0 || voucher.pumpingLocked)
             return PumpingOutcome.Denied("اكتملت كمية الضخ لهذا السند")
+        if (tech.meterBefore.isNotBlank()) {
+            val beforeVal = parseMeterDecimal(tech.meterBefore)
+                ?: return PumpingOutcome.Denied("قراءة العداد قبل التشغيل غير صالحة")
+            if (beforeVal < BigDecimal.ZERO)
+                return PumpingOutcome.Denied("قراءة العداد لا تقبل قيماً سالبة")
+            val prevAfter = latestWellMeterAfter(state, voucher.wellId)
+            if (prevAfter != null && beforeVal < prevAfter) {
+                return PumpingOutcome.Denied("يُمنع إنقاص العداد عن آخر قراءة مسجلة (${prevAfter.toPlainString()})")
+            }
+        }
         val seq = existing.size + 1
         val opId = voucher.operationId.ifBlank { "OP-${voucher.id}" }
         val sessionId = pid()
@@ -174,6 +204,22 @@ object PumpingExecution {
         if (qty <= 0) return PumpingOutcome.Denied("أدخل الكمية المنفذة فعلياً")
         if (qty > v.pumpRemaining)
             return PumpingOutcome.Denied("الكمية المضخوخة أكبر من المتبقي (${v.pumpRemaining}) — يلزم تصحيح موثق")
+        if (tech.meterAfter.isNotBlank()) {
+            val afterVal = parseMeterDecimal(tech.meterAfter)
+                ?: return PumpingOutcome.Denied("قراءة العداد بعد التشغيل غير صالحة")
+            if (afterVal < BigDecimal.ZERO)
+                return PumpingOutcome.Denied("قراءة العداد لا تقبل قيماً سالبة")
+            if (session.meterBefore.isNotBlank()) {
+                val beforeVal = parseMeterDecimal(session.meterBefore)
+                if (beforeVal != null && afterVal < beforeVal) {
+                    return PumpingOutcome.Denied("يُمنع إنقاص العداد: القراءة بعد التشغيل (${afterVal.toPlainString()}) أقل من قبل التشغيل (${beforeVal.toPlainString()})")
+                }
+            }
+            val prevAfter = latestWellMeterAfter(state, v.wellId)
+            if (prevAfter != null && afterVal < prevAfter) {
+                return PumpingOutcome.Denied("يُمنع إنقاص العداد عن آخر قراءة مسجلة (${prevAfter.toPlainString()})")
+            }
+        }
 
         val prevLabel = if (session.status == "PAUSED") "متوقف مؤقتاً" else "قيد التنفيذ"
         val newPumped = v.pumpedQty + qty

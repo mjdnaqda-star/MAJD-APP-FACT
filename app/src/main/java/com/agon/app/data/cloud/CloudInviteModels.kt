@@ -27,7 +27,8 @@ data class ServerInvitePreview(
     val createdByUid: String,
     val allowedWellIds: List<String>,
     val allowedPermissions: List<String>,
-    val phoneHashes: List<String>
+    val phoneHashes: List<String>,
+    val workspaceOwnerUid: String = ""
 )
 
 data class RemoteAcceptedInviteResult(

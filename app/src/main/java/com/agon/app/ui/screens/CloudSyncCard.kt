@@ -159,14 +159,16 @@ fun CloudSyncCard(vm: AppViewModel) {
                 InfoRow("دور المزامنة السحابي", cloudRoleLabelAr(status.appRole))
                 InfoRow(
                     "الآبار المصرح بها سحابياً",
-                    if (status.allowedWellIds.isEmpty() || "*" in status.allowedWellIds) "جميع الآبار"
+                    if (status.isOwner && ("*" in status.allowedWellIds || status.allowedWellIds.isEmpty())) "جميع الآبار"
+                    else if (status.allowedWellIds.isEmpty()) "غير مخصص"
                     else status.allowedWellIds.joinToString("، ")
                 )
                 if (status.isAdmin) {
                     val wellsState by vm.state.collectAsState()
                     MembersSection(
                         members = status.members,
-                        wells = wellsState.wells,
+                        wells = if (status.isOwner) wellsState.wells else wellsState.wells.filter { it.id in status.allowedWellIds },
+                        isOwner = status.isOwner,
                         currentEmail = status.email.orEmpty(),
                         busy = busy,
                         onAdd = { e, admin, appRole, wellIds ->
@@ -384,7 +386,6 @@ internal fun CloudWorkspaceForm(
 
 private fun cloudRoleLabelAr(code: String): String = when (code.uppercase()) {
     "OWNER" -> "مالك المساحة (كل الصلاحيات)"
-    "ALL" -> "جميع الأدوار"
     "MANAGER" -> "المدير"
     "TREASURER" -> "أمين الصندوق"
     "ACCOUNTANT" -> "المحاسب"
@@ -393,6 +394,7 @@ private fun cloudRoleLabelAr(code: String): String = when (code.uppercase()) {
     "STOREKEEPER" -> "أمين المخزن"
     "AUDITOR" -> "المدقق"
     "BENEFICIARY" -> "المستفيد"
+    "NONE" -> "بلا صلاحية"
     else -> code
 }
 
@@ -400,6 +402,7 @@ private fun cloudRoleLabelAr(code: String): String = when (code.uppercase()) {
 private fun MembersSection(
     members: List<com.agon.app.data.cloud.CloudMember>,
     wells: List<com.agon.app.data.Well>,
+    isOwner: Boolean,
     currentEmail: String,
     busy: Boolean,
     onAdd: (String, Boolean, String, List<String>) -> Unit,
@@ -408,15 +411,15 @@ private fun MembersSection(
     val focusManager = LocalFocusManager.current
     var email by remember { mutableStateOf("") }
     var admin by remember { mutableStateOf(false) }
-    val roleOptions = listOf("ALL", "TREASURER", "ACCOUNTANT", "MANAGER", "OPERATOR", "DISTRIBUTOR", "STOREKEEPER", "AUDITOR", "BENEFICIARY")
-    var selectedRole by remember { mutableStateOf("ALL") }
-    val allWellsOption = "جميع الآبار"
-    val wellLabels = remember(wells) { listOf(allWellsOption) + wells.map { "${it.name} (${it.code})" } }
-    var selectedWellLabel by remember(wells) { mutableStateOf(allWellsOption) }
+    val roleOptions = remember(isOwner) {
+        if (isOwner) listOf("TREASURER", "ACCOUNTANT", "MANAGER", "OPERATOR", "DISTRIBUTOR", "STOREKEEPER", "AUDITOR", "BENEFICIARY")
+        else listOf("TREASURER", "ACCOUNTANT", "OPERATOR", "DISTRIBUTOR", "STOREKEEPER", "AUDITOR", "BENEFICIARY")
+    }
+    var selectedRole by remember(roleOptions) { mutableStateOf(roleOptions.first()) }
+    val wellLabels = remember(wells) { wells.map { "${it.name} (${it.code})" } }
+    var selectedWellLabel by remember(wells) { mutableStateOf(wellLabels.firstOrNull().orEmpty()) }
     val selectedWellIds: List<String> = remember(selectedWellLabel, wells) {
-        if (selectedWellLabel == allWellsOption) listOf("*")
-        else listOfNotNull(wells.firstOrNull { "${it.name} (${it.code})" == selectedWellLabel }?.id)
-            .ifEmpty { listOf("*") }
+        listOfNotNull(wells.firstOrNull { "${it.name} (${it.code})" == selectedWellLabel }?.id)
     }
 
     HorizontalDivider()
@@ -431,8 +434,8 @@ private fun MembersSection(
         imeAction = ImeAction.Done,
         onImeAction = {
             focusManager.clearFocus()
-            if (!busy && email.isNotBlank()) {
-                onAdd(email, admin, selectedRole, selectedWellIds)
+            if (!busy && email.isNotBlank() && selectedWellIds.isNotEmpty()) {
+                onAdd(email, isOwner && admin, selectedRole, selectedWellIds)
                 email = ""
                 admin = false
             }
@@ -446,28 +449,32 @@ private fun MembersSection(
             selected = selectedWellLabel,
             onSelect = { selectedWellLabel = it }
         )
+    } else {
+        Text("أنشئ بئراً أولاً لتخصيص صلاحية العضو عليها.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     Text("دور العضو في المزامنة:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     ChipSelector(
         items = roleOptions.map(::cloudRoleLabelAr),
         selected = cloudRoleLabelAr(selectedRole),
         onSelect = { label ->
-            selectedRole = roleOptions.firstOrNull { cloudRoleLabelAr(it) == label } ?: "ALL"
+            selectedRole = roleOptions.firstOrNull { cloudRoleLabelAr(it) == label } ?: roleOptions.first()
         }
     )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text("صلاحية إدارة الأعضاء", style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = admin, onCheckedChange = { admin = it })
+    if (isOwner) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("صلاحية إدارة الأعضاء", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = admin, onCheckedChange = { admin = it })
+        }
     }
     PrimaryButton(
         "إضافة عضو",
         {
             focusManager.clearFocus()
-            onAdd(email, admin, selectedRole, selectedWellIds)
+            onAdd(email, isOwner && admin, selectedRole, selectedWellIds)
             email = ""
             admin = false
         },
-        enabled = !busy && email.isNotBlank(),
+        enabled = !busy && email.isNotBlank() && selectedWellIds.isNotEmpty(),
         icon = Icons.Default.PersonAdd
     )
     if (members.isEmpty()) Text("لا يوجد أعضاء بعد غير المالك.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -477,7 +484,9 @@ private fun MembersSection(
             "admin" -> "مدير أعضاء"
             else -> "عضو"
         }
-        val wellsDesc = if ("*" in m.allowedWellIds || m.allowedWellIds.isEmpty()) "جميع الآبار" else m.allowedWellIds.joinToString("، ")
+        val wellsDesc = if (m.role == "owner" && ("*" in m.allowedWellIds || m.allowedWellIds.isEmpty())) "جميع الآبار"
+        else if (m.allowedWellIds.isEmpty()) "بدون بئر"
+        else m.allowedWellIds.joinToString("، ")
         val summary = "$baseRole · ${cloudRoleLabelAr(m.appRole)} · $wellsDesc"
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

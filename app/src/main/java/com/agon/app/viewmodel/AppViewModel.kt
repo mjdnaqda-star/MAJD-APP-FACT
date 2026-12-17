@@ -79,8 +79,8 @@ class AppViewModel @JvmOverloads constructor(
     fun cloudAddMember(
         email: String,
         admin: Boolean,
-        appRole: String = "ALL",
-        allowedWellIds: List<String> = listOf("*"),
+        appRole: String = "TREASURER",
+        allowedWellIds: List<String> = emptyList(),
         onDone: (String?) -> Unit
     ) = cloudAction(onDone) { addMember(email, admin, appRole, allowedWellIds) }
     fun cloudRemoveMember(email: String, onDone: (String?) -> Unit) = cloudAction(onDone) { removeMember(email) }
@@ -756,6 +756,11 @@ class AppViewModel @JvmOverloads constructor(
         if (!SecurityManager.phoneMatches(inv.phone, phone)) return "رقم الهاتف لا يطابق الدعوة"
         if (inv.status != InviteStatus.PENDING) return "الدعوة غير معلقة"
         repo.mutate { s -> s.copy(invitations = s.invitations.map { if (it.id == inv.id) it.copy(status = InviteStatus.REJECTED, attempts = it.attempts + "رفض: $phone") else it }, audit = s.audit + AuditEntry(uid("A"), "-", phone, "رفض دعوة", "دعوة", inv.id, inv.wellId, nowMillis(), inv.code)) }
+        if (cloud.isAvailable && cloudStatus.value.workspaceId != null) {
+            viewModelScope.launch {
+                cloud.syncInviteStatusToCloud(inv.copy(status = InviteStatus.REJECTED))
+            }
+        }
         return null
     }
 
@@ -1295,18 +1300,42 @@ class AppViewModel @JvmOverloads constructor(
                 }
                 return payRemainingVoucher(v.id, amountText)
             }
-            if (v.status == VoucherStatus.APPROVED) {
-                if (!(can(Perm.PAY_REMAINING) || can(Perm.COLLECT))) return "تسوية المتبقي لأمين الصندوق المخول فقط"
-            } else if (!can(Perm.RECORD_PAYMENT)) return "لا تملك صلاحية تسجيل دفعة"
-            if (v.status == VoucherStatus.CANCELLED || v.status == VoucherStatus.CLOSED) return "السند مغلق أو ملغى"
+            if (v.status != VoucherStatus.APPROVED && v.status != VoucherStatus.EXECUTED) {
+                return "لا يُسجّل صرف أو دفعة لسند غير معتمد"
+            }
+            if (v.type == VoucherType.DISBURSEMENT || v.type == VoucherType.PURCHASE) {
+                if (v.approverId.isNullOrBlank() || v.coApproverId.isNullOrBlank() || v.approverId == v.coApproverId) {
+                    return "التوقيعان المستقلان (المدير والمحاسب) مطلوبان قبل أي صرف مالي"
+                }
+                if (s.executedTransactionIds.contains(VoucherExecution.disburseKey(v.id))) {
+                    return "تم تنفيذ صرف هذا السند مسبقاً — يُمنع التكرار"
+                }
+            }
+            if (!(can(Perm.PAY_REMAINING) || can(Perm.COLLECT) || can(Perm.DISBURSE))) {
+                return "تسوية المتبقي لأمين الصندوق المخول فقط"
+            }
             if (amount > v.remaining) return "المبلغ أكبر من المتبقي"
         } else if (purchase != null) {
             if (!(can(Perm.PAY_REMAINING) || can(Perm.DISBURSE))) return "الدفع اللاحق للمشتريات لأمين الصندوق المخول فقط"
             if (purchase.status != DocStatus.APPROVED && purchase.status != DocStatus.EXECUTED) return "الشراء غير معتمد اعتمادًا مزدوجًا"
+            val mAp = purchase.managerApproval; val aAp = purchase.accountantApproval
+            if (mAp == null || aAp == null || mAp.userId == aAp.userId || mAp.userId == purchase.createdBy || aAp.userId == purchase.createdBy) {
+                return "موافقتا المدير والمحاسب المستقلتان مطلوبتان قبل الدفع"
+            }
+            if (purchase.voucherId != null && s.executedTransactionIds.contains(VoucherExecution.disburseKey(purchase.voucherId))) {
+                return "تم صرف هذه المشتريات مسبقاً — يُمنع التكرار"
+            }
             if (amount > purchase.remaining) return "المبلغ أكبر من المتبقي"
         } else if (expense != null) {
             if (!(can(Perm.DISBURSE) || can(Perm.PAY_REMAINING))) return "لا تملك صلاحية الصرف"
             if (expense.status != DocStatus.APPROVED && expense.status != DocStatus.EXECUTED) return "المصروف غير معتمد"
+            val mAp = expense.managerApproval; val aAp = expense.accountantApproval
+            if (mAp == null || aAp == null || mAp.userId == aAp.userId || mAp.userId == expense.createdBy || aAp.userId == expense.createdBy) {
+                return "موافقتا المدير والمحاسب المستقلتان مطلوبتان قبل الصرف"
+            }
+            if (expense.voucherId != null && s.executedTransactionIds.contains(VoucherExecution.disburseKey(expense.voucherId))) {
+                return "تم صرف هذا المصروف مسبقاً — يُمنع التكرار"
+            }
             if (amount > expense.remaining) return "المبلغ أكبر من المتبقي"
         } else if (!can(Perm.RECORD_PAYMENT)) return "لا تملك صلاحية تسجيل دفعة"
         repo.mutate { st ->
@@ -1320,7 +1349,7 @@ class AppViewModel @JvmOverloads constructor(
                     v != null -> PaymentKind.REMAINING
                     else -> PaymentKind.COLLECTION
                 },
-                beforeApproval = v?.status == VoucherStatus.PENDING, createdBy = session?.userId ?: "-",
+                beforeApproval = false, createdBy = session?.userId ?: "-",
                 createdByName = actorName, createdAt = nowMillis(), note = note)
             var vouchers = st.vouchers
             if (v != null) vouchers = vouchers.map { if (it.id == v.id) it.copy(paidAmount = it.paidAmount + amount) else it }
@@ -1328,7 +1357,18 @@ class AppViewModel @JvmOverloads constructor(
             if (purchase != null) purchases = purchases.map { if (it.id == purchase.id) it.copy(paid = it.paid + amount) else it }
             var expenses = st.expenses
             if (expense != null) expenses = expenses.map { if (it.id == expense.id) it.copy(paid = it.paid + amount) else it }
+            val linkedVId = v?.id ?: purchase?.voucherId ?: expense?.voucherId
+            val fullyPaid = when {
+                v != null -> v.paidAmount + amount >= (v.amount - v.discount)
+                purchase != null -> purchase.paid + amount >= purchase.amount
+                expense != null -> expense.paid + amount >= expense.amount
+                else -> false
+            }
+            val nextExecuted = if (fullyPaid && linkedVId != null) {
+                st.executedTransactionIds + VoucherExecution.disburseKey(linkedVId)
+            } else st.executedTransactionIds
             st.copy(vouchers = vouchers, purchases = purchases, expenses = expenses, payments = st.payments + p,
+                executedTransactionIds = nextExecuted,
                 audit = st.audit + audit("تسجيل دفعة", "دفعة", p.id, note, wid))
         }
         return null
@@ -1506,15 +1546,37 @@ class AppViewModel @JvmOverloads constructor(
             notes = "$category: $reason")
 
     private fun approval() = Approval(session?.userId ?: "-", actorName, nowMillis())
-    private fun buildDisbursementVoucher(st: AppState, wid: String, amount: Long, name: String, method: PaymentMethod, refId: String): Pair<Voucher, Map<String, Long>> {
+    private fun buildDisbursementVoucher(
+        st: AppState,
+        wid: String,
+        amount: Long,
+        name: String,
+        method: PaymentMethod,
+        refId: String,
+        createdById: String,
+        createdByName: String,
+        managerApproval: Approval?,
+        accountantApproval: Approval?
+    ): Pair<Voucher, Map<String, Long>> {
         val well = st.wells.firstOrNull { it.id == wid }
         val (no, counters) = nextNo(well?.code ?: "W", "DIS", st.counters, st)
-        val v = Voucher(uid("V"), no, wid, well?.orgId ?: "", VoucherType.DISBURSEMENT, null, name,
-            amount, 0L, 0L, well?.currency ?: Currency.YER, method, 1, well?.unitName ?: "",
-            well?.pricePerUnit ?: 0L, well?.energy ?: EnergyType.DIESEL, well?.saleMethod ?: SaleMethod.QUANTITY,
-            VoucherStatus.APPROVED, actorName, nowMillis(), session?.userId ?: "-", actorName, nowMillis(),
-            well?.name ?: "", well?.code ?: "", well?.managerName ?: "", "مرتبط بـ $refId",
-            maxSessions = 1)
+        val now = nowMillis()
+        val v = Voucher(
+            id = uid("V"), number = no, wellId = wid, orgId = well?.orgId ?: "",
+            type = VoucherType.DISBURSEMENT, beneficiaryId = null, beneficiaryName = name,
+            amount = amount, paidAmount = 0L, discount = 0L,
+            currency = well?.currency ?: Currency.YER, paymentMethod = method,
+            requestedQty = 1, unit = well?.unitName ?: "", priceSnapshot = well?.pricePerUnit ?: 0L,
+            energy = well?.energy ?: EnergyType.DIESEL, saleMethod = well?.saleMethod ?: SaleMethod.QUANTITY,
+            status = VoucherStatus.APPROVED, createdBy = createdById, createdByName = createdByName,
+            createdAt = now, approverId = managerApproval?.userId, approverName = managerApproval?.userName ?: "",
+            approverRole = Role.MANAGER, approvedBy = managerApproval?.userName ?: "",
+            approvedAt = managerApproval?.at ?: 0L,
+            coApproverId = accountantApproval?.userId, coApproverName = accountantApproval?.userName ?: "",
+            coApproverRole = Role.ACCOUNTANT, coApprovedAt = accountantApproval?.at ?: 0L,
+            wellName = well?.name ?: "", wellCode = well?.code ?: "", managerName = well?.managerName ?: "",
+            notes = "مرتبط بـ $refId", maxSessions = 1
+        )
         return v to counters
     }
     fun approveExpenseManager(id: String): String? {
@@ -1532,10 +1594,14 @@ class AppViewModel @JvmOverloads constructor(
         if (!can(Perm.APPROVE_ACCOUNTANT)) return "الموافقة الثانية للمحاسب فقط"
         if (e.createdBy == session?.userId) return "يُمنع اعتماد المصروف الذي أنشأه المستخدم نفسه"
         if (e.status != DocStatus.WAITING_ACCOUNTANT) return "الطلب ليس بانتظار موافقة المحاسب"
-        if (e.managerApproval?.userId == session?.userId) return "يُمنع جمع الموافقتين في شخص واحد"
+        if (e.managerApproval == null || e.managerApproval.userId == session?.userId) return "يُمنع جمع الموافقتين في شخص واحد"
+        val acctAp = approval()
         repo.mutate { s ->
-            val (v, counters) = buildDisbursementVoucher(s, e.wellId, e.amount, "مصروف: ${e.category}", e.paymentMethod, e.number)
-            s.copy(expenses = s.expenses.map { if (it.id == id) it.copy(accountantApproval = approval(), status = DocStatus.APPROVED, voucherId = v.id) else it },
+            val (v, counters) = buildDisbursementVoucher(
+                s, e.wellId, e.amount, "مصروف: ${e.category}", e.paymentMethod, e.number,
+                e.createdBy, e.createdByName, e.managerApproval, acctAp
+            )
+            s.copy(expenses = s.expenses.map { if (it.id == id) it.copy(accountantApproval = acctAp, status = DocStatus.APPROVED, voucherId = v.id) else it },
                 vouchers = s.vouchers + v, counters = counters,
                 notifications = s.notifications + notify("اكتمال الاعتماد المزدوج", e.number, listOf(Role.TREASURER, Role.MANAGER), id),
                 audit = s.audit + audit("موافقة المحاسب على مصروف", "مصروف", id, e.number, e.wellId))
@@ -1613,10 +1679,14 @@ class AppViewModel @JvmOverloads constructor(
         if (!can(Perm.APPROVE_ACCOUNTANT)) return "الموافقة الثانية للمحاسب فقط"
         if (p.createdBy == session?.userId) return "يُمنع اعتماد الشراء الذي أنشأه المستخدم نفسه"
         if (p.status != DocStatus.WAITING_ACCOUNTANT) return "الطلب ليس بانتظار موافقة المحاسب"
-        if (p.managerApproval?.userId == session?.userId) return "يُمنع جمع الموافقتين في شخص واحد"
+        if (p.managerApproval == null || p.managerApproval.userId == session?.userId) return "يُمنع جمع الموافقتين في شخص واحد"
+        val acctAp = approval()
         repo.mutate { s ->
-            val (v, counters) = buildDisbursementVoucher(s, p.wellId, p.amount, "شراء: ${p.supplierName}", p.paymentMethod, p.number)
-            s.copy(purchases = s.purchases.map { if (it.id == id) it.copy(accountantApproval = approval(), status = DocStatus.APPROVED, voucherId = v.id) else it },
+            val (v, counters) = buildDisbursementVoucher(
+                s, p.wellId, p.amount, "شراء: ${p.supplierName}", p.paymentMethod, p.number,
+                p.createdBy, p.createdByName, p.managerApproval, acctAp
+            )
+            s.copy(purchases = s.purchases.map { if (it.id == id) it.copy(accountantApproval = acctAp, status = DocStatus.APPROVED, voucherId = v.id) else it },
                 vouchers = s.vouchers + v, counters = counters,
                 notifications = s.notifications + notify("اكتمال اعتماد الشراء", p.number, listOf(Role.TREASURER, Role.MANAGER), id),
                 audit = s.audit + audit("موافقة المحاسب على شراء", "شراء", id, p.number, p.wellId))
@@ -2677,11 +2747,30 @@ class AppViewModel @JvmOverloads constructor(
         val check = checkMeterReading(state.value, state.value.actor(), v)
         if (check is PolicyResult.Denied) return check.reason
         if (before.isBlank() || after.isBlank()) return "أدخل القراءتين"
+        val beforeNorm = SecurityManager.normalizeDigits(before).trim().replace('٫', '.').replace(',', '.')
+        val afterNorm = SecurityManager.normalizeDigits(after).trim().replace('٫', '.').replace(',', '.')
+        val beforeVal = runCatching { java.math.BigDecimal(beforeNorm) }.getOrNull()
+            ?: return "القراءة السابقة غير صالحة رقمياً"
+        val afterVal = runCatching { java.math.BigDecimal(afterNorm) }.getOrNull()
+            ?: return "القراءة الحالية غير صالحة رقمياً"
+        if (beforeVal < java.math.BigDecimal.ZERO || afterVal < java.math.BigDecimal.ZERO) {
+            return "قراءة العداد لا تقبل قيماً سالبة"
+        }
+        if (afterVal < beforeVal) {
+            return "يُمنع إنقاص العداد: القراءة اللاحقة أصغر من السابقة"
+        }
+        val prevWellAfter = state.value.meterReadings
+            .filter { it.wellId == v.wellId }
+            .mapNotNull { r -> runCatching { java.math.BigDecimal(SecurityManager.normalizeDigits(r.after).trim().replace('٫', '.').replace(',', '.')) }.getOrNull() }
+            .maxOrNull()
+        if (prevWellAfter != null && beforeVal < prevWellAfter) {
+            return "القراءة السابقة ($beforeNorm) أقل من آخر قراءة عداد مسجلة للبئر (${prevWellAfter.toPlainString()})"
+        }
         val actor = state.value.actor(); val id = uid("MR")
         repo.mutate { st -> st.copy(
-            meterReadings = st.meterReadings + MeterReading(id, v.wellId, voucherId, before, after,
+            meterReadings = st.meterReadings + MeterReading(id, v.wellId, voucherId, beforeNorm, afterNorm,
                 actor.id, actor.name, nowMillis()),
-            audit = st.audit + audit("تسجيل قراءة عداد", "عداد", id, "$before → $after", v.wellId)) }
+            audit = st.audit + audit("تسجيل قراءة عداد", "عداد", id, "$beforeNorm → $afterNorm", v.wellId)) }
         return null
     }
 

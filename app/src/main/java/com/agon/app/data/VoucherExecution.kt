@@ -156,25 +156,25 @@ object VoucherExecution {
 
         when (v.type) {
             VoucherType.DISBURSEMENT -> {
-                // لا خصم قبل الاعتماد ولا عنده: المحصّل ينفّذ الصرف بعد الاعتماد إن كانت نقدية
+                // التوقيع الأول لا يكمل الاعتماد المزدوج ولا ينتج أثراً مالياً حتى التوقيع الثاني المستقل
+                val firstStatus = if (actorRole == Role.ACCOUNTANT) DocStatus.WAITING_MANAGER else DocStatus.WAITING_ACCOUNTANT
                 expenses = expenses + Expense(
                     eid(), v.number, v.wellId, v.notes.ifBlank { "سند صرف" }, v.amount, v.currency,
-                    v.notes, v.paymentMethod, 0L, DocStatus.APPROVED,
-                    Approval(v.createdBy, v.createdByName, v.createdAt),
-                    Approval(actorId, actorName, now),
+                    v.notes, v.paymentMethod, 0L, firstStatus,
+                    if (actorRole == Role.MANAGER) Approval(actorId, actorName, now) else null,
+                    if (actorRole == Role.ACCOUNTANT) Approval(actorId, actorName, now) else null,
                     v.createdBy, v.createdByName, v.createdAt, voucherId = v.id
                 )
             }
             VoucherType.PURCHASE -> {
-                // لا يُضاف المخزون هنا: يحتاج إثبات استلام فعلي من المحصّل (receiveGoods)
-                newPayments += payment(PaymentKind.PAYABLE, v.amount,
-                    "فاتورة ${v.invoiceNumber.ifBlank { v.number }} · ${v.supplierName}", supplierId = v.supplierId)
+                // لا قيد مالي (PAYABLE) ولا إضافة مخزون قبل اكتمال الاعتماد المزدوج وإثبات الاستلام
+                val firstStatus = if (actorRole == Role.ACCOUNTANT) DocStatus.WAITING_MANAGER else DocStatus.WAITING_ACCOUNTANT
                 purchases = purchases + Purchase(
                     eid(), v.number, v.wellId, v.supplierId, v.supplierName, v.itemName,
                     v.itemQty, v.itemUnit, if (v.itemQty > 0) v.amount / v.itemQty else v.amount,
-                    v.amount, v.currency, v.paymentMethod, 0L, DocStatus.APPROVED,
-                    Approval(v.createdBy, v.createdByName, v.createdAt),
-                    Approval(actorId, actorName, now),
+                    v.amount, v.currency, v.paymentMethod, 0L, firstStatus,
+                    if (actorRole == Role.MANAGER) Approval(actorId, actorName, now) else null,
+                    if (actorRole == Role.ACCOUNTANT) Approval(actorId, actorName, now) else null,
                     0, v.createdBy, v.createdByName, v.createdAt,
                     voucherId = v.id, note = "فاتورة ${v.invoiceNumber}"
                 )
@@ -263,6 +263,22 @@ object VoucherExecution {
             ?: return ExecutionOutcome.Denied("السند غير موجود")
         val check = checkCoApproval(state, actor, v)
         if (check is PolicyResult.Denied) return ExecutionOutcome.Denied(check.reason)
+        val secondApproval = Approval(actor.id, actor.name, now)
+        val opId = v.operationId.ifBlank { "OP-${v.id}" }
+        val extraPayments = if (v.type == VoucherType.PURCHASE &&
+            state.payments.none { it.voucherId == v.id && it.kind == PaymentKind.PAYABLE }
+        ) {
+            listOf(
+                Payment(
+                    eid(), eid(), v.wellId, voucherId = v.id, supplierId = v.supplierId,
+                    amount = v.amount, currency = v.currency, method = v.paymentMethod,
+                    kind = PaymentKind.PAYABLE, beforeApproval = false,
+                    createdBy = actor.id, createdByName = actor.name, createdAt = now,
+                    note = "فاتورة ${v.invoiceNumber.ifBlank { v.number }} · ${v.supplierName} · ${v.executionId ?: "EX-${v.id}"}",
+                    operationId = opId
+                )
+            )
+        } else emptyList()
         val updated = v.copy(
             coApproverId = actor.id, coApproverName = actor.name,
             coApproverRole = actor.role, coApprovedAt = now,
@@ -271,6 +287,21 @@ object VoucherExecution {
         )
         val next = state.copy(
             vouchers = state.vouchers.map { if (it.id == v.id) updated else it },
+            payments = state.payments + extraPayments,
+            expenses = state.expenses.map { e ->
+                if (e.voucherId == v.id) e.copy(
+                    status = DocStatus.APPROVED,
+                    managerApproval = e.managerApproval ?: if (actor.role == Role.MANAGER) secondApproval else e.managerApproval,
+                    accountantApproval = e.accountantApproval ?: if (actor.role == Role.ACCOUNTANT) secondApproval else e.accountantApproval
+                ) else e
+            },
+            purchases = state.purchases.map { p ->
+                if (p.voucherId == v.id) p.copy(
+                    status = DocStatus.APPROVED,
+                    managerApproval = p.managerApproval ?: if (actor.role == Role.MANAGER) secondApproval else p.managerApproval,
+                    accountantApproval = p.accountantApproval ?: if (actor.role == Role.ACCOUNTANT) secondApproval else p.accountantApproval
+                ) else p
+            },
             audit = state.audit + AuditEntry(eid(), actor.id, actor.name, "التوقيع الثاني",
                 v.type.label(), v.id, v.wellId, now,
                 "${v.number} · التوقيع الأول ${v.approverName} · الثاني ${actor.name}",
