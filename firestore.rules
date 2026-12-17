@@ -45,10 +45,16 @@ service cloud.firestore {
           || ('*' in allowedWellIds(wsId))
           || (!('*' in targetWells) && targetWells.hasOnly(allowedWellIds(wsId))));
     }
+    function memberAppRole(m) {
+      return ('appRole' in m && validAppRole(m.appRole))
+        ? m.appRole
+        : (m.get('role', 'member') == 'admin' ? 'MANAGER' : 'NONE');
+    }
+    // الأعضاء القدامى بدون appRole لا يُمنحون ALL إطلاقاً؛ المشرف القديم يرث MANAGER والمستخدم العادي NONE (قراءة فقط).
     function appRoleOf(wsId) {
       return isOwner(wsId)
         ? 'OWNER'
-        : (exists(memberPath(wsId)) ? get(memberPath(wsId)).data.get('appRole', 'ALL') : 'NONE');
+        : (exists(memberPath(wsId)) ? memberAppRole(get(memberPath(wsId)).data) : 'NONE');
     }
     function validAppRole(r) {
       return r in ['ALL', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'AUDITOR', 'STOREKEEPER', 'BENEFICIARY'];
@@ -68,15 +74,29 @@ service cloud.firestore {
     function lookupPath(codeHash) {
       return /databases/$(database)/documents/inviteLookups/$(codeHash);
     }
+    function attemptPath(codeHash, uid) {
+      return /databases/$(database)/documents/inviteLookups/$(codeHash)/attempts/$(uid);
+    }
+    function callerNotLockedOut(codeHash) {
+      return !exists(attemptPath(codeHash, request.auth.uid))
+        || (get(attemptPath(codeHash, request.auth.uid)).data.count is int
+          && get(attemptPath(codeHash, request.auth.uid)).data.count < 5);
+    }
     function noCredentialLeak(rawJson) {
       return !(rawJson.matches('.*"passwordHash"[ \\t\\n\\r]*:[ \\t\\n\\r]*"[^"]+".*'))
         && !(rawJson.matches('.*"sessionId"[ \\t\\n\\r]*:[ \\t\\n\\r]*"[^"]+".*'))
         && !(rawJson.matches('.*"isDeveloper"[ \\t\\n\\r]*:[ \\t\\n\\r]*true.*'));
     }
-    function roleCanWriteCollection(wsId, collection) {
+    function roleCanCreateCollection(wsId, collection, data) {
       let r = appRoleOf(wsId);
+      let op = r in ['OWNER', 'ALL', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'STOREKEEPER'];
+      let staff = op || r == 'AUDITOR';
       return r in ['OWNER', 'ALL']
-        || collection in ['audit', 'notifications', 'deviceChangeRequests', 'executedTransactions', 'counters']
+        || (collection == 'audit' && staff)
+        || (collection == 'executedTransactions' && op)
+        || (collection == 'counters' && (op || (r == 'BENEFICIARY' && data.wellId != '*' && data.key.matches('^waterReq:.*'))))
+        || (collection == 'notifications' && (staff || (r == 'BENEFICIARY' && data.wellId != '*')))
+        || (collection == 'deviceChangeRequests' && (staff || r == 'BENEFICIARY') && data.wellId != '*')
         || (r == 'MANAGER' && collection in [
           'wells', 'users', 'memberships', 'invitations', 'trustedDevices',
           'beneficiaries', 'beneficiaryRegistrations', 'suppliers', 'inventoryItems',
@@ -104,6 +124,56 @@ service cloud.firestore {
         || (r == 'AUDITOR' && collection in ['auditNotes', 'auditReports'])
         || (r == 'BENEFICIARY' && collection in ['waterRequests']);
     }
+    function roleCanUpdateCollection(wsId, collection, data) {
+      let r = appRoleOf(wsId);
+      let op = r in ['OWNER', 'ALL', 'MANAGER', 'ACCOUNTANT', 'TREASURER', 'OPERATOR', 'DISTRIBUTOR', 'STOREKEEPER'];
+      let staff = op || r == 'AUDITOR';
+      return !(collection in ['audit', 'executedTransactions'])
+        && (
+          r in ['OWNER', 'ALL']
+          || (collection == 'counters' && (op || (r == 'BENEFICIARY' && data.wellId != '*' && data.key.matches('^waterReq:.*'))))
+          || (collection == 'notifications' && staff)
+          || (collection == 'deviceChangeRequests' && r in ['MANAGER', 'TREASURER'])
+          || (r == 'MANAGER' && collection in [
+            'wells', 'users', 'memberships', 'invitations', 'trustedDevices',
+            'beneficiaries', 'beneficiaryRegistrations', 'suppliers', 'inventoryItems',
+            'vouchers', 'expenses', 'purchases', 'stockMovements', 'supplyOrders',
+            'pettyCashFunds', 'pettyCashRequests', 'maintenanceRecords'
+          ])
+          || (r == 'ACCOUNTANT' && collection in [
+            'suppliers', 'inventoryItems', 'vouchers', 'expenses', 'purchases',
+            'stockMovements', 'accountingEntries', 'invoices', 'statements',
+            'supplyOrders', 'pettyCashFunds', 'pettyCashRequests', 'pettyCashMovements'
+          ])
+          || (r == 'TREASURER' && collection in [
+            'users', 'memberships', 'trustedDevices', 'beneficiaries',
+            'beneficiaryRegistrations', 'waterRequests', 'vouchers', 'payments',
+            'meterReadings', 'shifts', 'deposits', 'expenses', 'purchases',
+            'supplyOrders', 'pettyCashFunds', 'pettyCashRequests',
+            'pettyCashMovements', 'accountingEntries'
+          ])
+          || (r == 'OPERATOR' && collection in [
+            'vouchers', 'pumpingSessions', 'meterReadings', 'maintenanceRecords',
+            'equipmentStatuses', 'operationReports', 'pettyCashRequests', 'pettyCashMovements'
+          ])
+          || (r == 'DISTRIBUTOR' && collection in ['vouchers', 'deliveries'])
+          || (r == 'STOREKEEPER' && collection in ['suppliers', 'inventoryItems', 'purchases', 'stockMovements', 'vouchers'])
+          || (r == 'AUDITOR' && collection in ['auditNotes', 'auditReports'])
+          || (r == 'BENEFICIARY' && collection in ['waterRequests'])
+        );
+    }
+    function isProtectedFromDelete(collection) {
+      return collection in [
+        'vouchers', 'payments', 'deposits', 'expenses', 'purchases',
+        'invoices', 'statements', 'supplyOrders',
+        'pettyCashFunds', 'pettyCashRequests', 'pettyCashMovements',
+        'accountingEntries', 'shifts',
+        'pumpingSessions', 'deliveries', 'meterReadings', 'operationReports',
+        'waterRequests', 'audit', 'auditNotes', 'auditReports',
+        'executedTransactions', 'counters', 'deviceChangeRequests', 'notifications',
+        'organizations', 'wells', 'users', 'memberships', 'invitations', 'trustedDevices'
+      ];
+    }
 
     match /workspaces/{wsId} {
       allow get: if isMember(wsId);
@@ -127,8 +197,8 @@ service cloud.firestore {
         allow list: if isAdmin(wsId);
 
         // 1) إنشاء عضوية المالك ذرياً عند إنشاء المساحة
-        // 2) إضافة عضو/مشرف من مدير المساحة
-        // 3) انضمام المدعو ذرياً عبر دعوة سحابية موثقة ومستخدمة مرة واحدة
+        // 2) إضافة عضو من المالك (أو موظف تشغيلي محدد البئر من المدير دون منح admin/MANAGER/ALL)
+        // 3) انضمام المدعو ذرياً عبر دعوة سحابية موثقة غير منتهية الصلاحية وغير مقفلة للمستخدم
         allow create: if validMemberKeys(request.resource.data)
           && memberEmail == memberEmail.lower()
           && request.resource.data.email == memberEmail
@@ -154,9 +224,18 @@ service cloud.firestore {
               && memberEmail != myEmail()
               && request.resource.data.addedBy == request.auth.uid
               && !('inviteToken' in request.resource.data)
-              && request.resource.data.role in ['admin', 'member']
-              && validAppRole(request.resource.data.get('appRole', 'ALL'))
-              && canManageTargetWells(wsId, request.resource.data.get('allowedWellIds', ['*']))
+              && ('appRole' in request.resource.data)
+              && validAppRole(request.resource.data.appRole)
+              && ('allowedWellIds' in request.resource.data)
+              && canManageTargetWells(wsId, request.resource.data.allowedWellIds)
+              && (
+                isOwner(wsId)
+                  ? (request.resource.data.role in ['admin', 'member'])
+                  : (
+                    request.resource.data.role == 'member'
+                    && !(request.resource.data.appRole in ['OWNER', 'MANAGER', 'ALL'])
+                  )
+              )
               && !('uid' in request.resource.data)
               && !('joinedAt' in request.resource.data)
               && (!('permissions' in request.resource.data) || request.resource.data.permissions is list)
@@ -171,7 +250,10 @@ service cloud.firestore {
               && exists(lookupPath(request.resource.data.inviteToken))
               && get(lookupPath(request.resource.data.inviteToken)).data.workspaceId == wsId
               && get(lookupPath(request.resource.data.inviteToken)).data.status == 'PENDING'
+              && get(lookupPath(request.resource.data.inviteToken)).data.expiresAtMs is int
+              && get(lookupPath(request.resource.data.inviteToken)).data.expiresAtMs > request.time.toMillis()
               && get(lookupPath(request.resource.data.inviteToken)).data.failedAttempts < 5
+              && callerNotLockedOut(request.resource.data.inviteToken)
               && getAfter(lookupPath(request.resource.data.inviteToken)).data.status == 'ACCEPTED'
               && getAfter(lookupPath(request.resource.data.inviteToken)).data.acceptedByUid == request.auth.uid
               && request.resource.data.addedBy == get(lookupPath(request.resource.data.inviteToken)).data.createdByUid
@@ -185,7 +267,7 @@ service cloud.firestore {
             )
           );
 
-        // 2) لا يمكن تغيير دور المالك أو ترقية النفس؛ يربط المدعو UID الخاص به فقط دون المساس بالدور أو الآبار
+        // 2) لا يمكن تغيير دور المالك أو ترقية عضو إلى admin/MANAGER/ALL دون المالك
         allow update: if validMemberKeys(request.resource.data)
           && memberEmail == memberEmail.lower()
           && request.resource.data.email == resource.data.email
@@ -204,9 +286,21 @@ service cloud.firestore {
               isAdmin(wsId)
               && memberEmail != myEmail()
               && resource.data.role != 'owner'
-              && request.resource.data.role in ['admin', 'member']
-              && validAppRole(request.resource.data.get('appRole', 'ALL'))
-              && canManageTargetWells(wsId, request.resource.data.get('allowedWellIds', ['*']))
+              && ('appRole' in request.resource.data)
+              && validAppRole(request.resource.data.appRole)
+              && ('allowedWellIds' in request.resource.data)
+              && canManageTargetWells(wsId, request.resource.data.allowedWellIds)
+              && (
+                isOwner(wsId)
+                  ? (request.resource.data.role in ['admin', 'member'])
+                  : (
+                    resource.data.role == 'member'
+                    && !(resource.data.get('appRole', 'NONE') in ['OWNER', 'MANAGER', 'ALL'])
+                    && canManageTargetWells(wsId, resource.data.get('allowedWellIds', []))
+                    && request.resource.data.role == 'member'
+                    && !(request.resource.data.appRole in ['OWNER', 'MANAGER', 'ALL'])
+                  )
+              )
               && request.resource.data.addedBy == request.auth.uid
               && request.resource.data.addedAt is timestamp
               && request.resource.data.addedAt <= request.time
@@ -219,7 +313,17 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isAdmin(wsId) && memberEmail != myEmail() && resource.data.role != 'owner';
+        allow delete: if isAdmin(wsId)
+          && memberEmail != myEmail()
+          && resource.data.role != 'owner'
+          && (
+            isOwner(wsId)
+            || (
+              resource.data.role == 'member'
+              && !(resource.data.get('appRole', 'NONE') in ['OWNER', 'MANAGER', 'ALL'])
+              && canManageTargetWells(wsId, resource.data.get('allowedWellIds', []))
+            )
+          );
       }
 
       match /health/{uid} {
@@ -236,7 +340,12 @@ service cloud.firestore {
       }
 
       match /invites/{inviteId} {
-        allow get, list: if isAdmin(wsId);
+        allow get, list: if isOwner(wsId)
+          || (
+            isAdmin(wsId)
+            && resource.data.role != 'MANAGER'
+            && hasWellAccess(wsId, resource.data.wellId)
+          );
         allow create: if isAdmin(wsId)
           && request.resource.data.keys().hasOnly([
             'inviteId', 'codeHash', 'workspaceId', 'orgId', 'wellId', 'type', 'role',
@@ -247,10 +356,15 @@ service cloud.firestore {
           && request.resource.data.workspaceId == wsId
           && request.resource.data.createdByUid == request.auth.uid
           && request.resource.data.status == 'PENDING'
+          && request.resource.data.expiresAtMs is int
+          && request.resource.data.expiresAtMs > request.time.toMillis()
           && validInvitableAppRole(request.resource.data.role)
           && (isOwner(wsId) || (request.resource.data.role != 'MANAGER' && hasWellAccess(wsId, request.resource.data.wellId)));
         allow update: if (
-          isAdmin(wsId)
+          (
+            isOwner(wsId)
+            || (isAdmin(wsId) && resource.data.role != 'MANAGER' && hasWellAccess(wsId, resource.data.wellId))
+          )
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
           && resource.data.status != 'ACCEPTED'
           && request.resource.data.status in ['CANCELLED', 'EXPIRED']
@@ -275,8 +389,9 @@ service cloud.firestore {
           && request.resource.data.key.size() > 0
           && request.resource.data.key.size() <= 1500
           && hasWellAccess(wsId, request.resource.data.wellId)
-          && roleCanWriteCollection(wsId, collection)
+          && roleCanCreateCollection(wsId, collection, request.resource.data)
           && request.resource.data.json is string
+          && request.resource.data.json.size() <= 524288
           && noCredentialLeak(request.resource.data.json)
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.updatedAt is timestamp
@@ -285,25 +400,23 @@ service cloud.firestore {
 
         allow update: if isMember(wsId)
           && request.resource.data.keys().hasOnly(['key', 'wellId', 'json', 'updatedAt', 'updatedBy', 'deviceId'])
-          && request.resource.data.key is string
-          && request.resource.data.key.size() > 0
-          && request.resource.data.key.size() <= 1500
-          && hasWellAccess(wsId, resource.data.wellId)
-          && hasWellAccess(wsId, request.resource.data.wellId)
+          && request.resource.data.key == resource.data.key
           && request.resource.data.wellId == resource.data.wellId
-          && roleCanWriteCollection(wsId, collection)
+          && hasWellAccess(wsId, resource.data.wellId)
+          && roleCanUpdateCollection(wsId, collection, request.resource.data)
           && request.resource.data.json is string
+          && request.resource.data.json.size() <= 524288
           && noCredentialLeak(request.resource.data.json)
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.updatedAt is timestamp
           && request.resource.data.updatedAt <= request.time
           && request.resource.data.deviceId is string;
 
-        // السجلات المالية والتدقيقية لا تُحذف من السحابة، والحذف محصور بدور العضو ونطاق البئر.
+        // السجلات المالية والتشغيلية والتدقيقية والتأسيسية لا تُحذف من السحابة؛ الإلغاء والتسوية عبر update فقط.
         allow delete: if isMember(wsId)
           && hasWellAccess(wsId, resource.data.wellId)
-          && roleCanWriteCollection(wsId, collection)
-          && !(collection in ['vouchers', 'payments', 'audit', 'accountingEntries', 'executedTransactions', 'counters']);
+          && roleCanUpdateCollection(wsId, collection, resource.data)
+          && !isProtectedFromDelete(collection);
       }
 
       // متسلسل أرقام ذري تزايدي (+1 فقط لكل معاملة خادم) يمنع تكرار أرقام السندات بين الأجهزة المتصلة.
@@ -333,7 +446,16 @@ service cloud.firestore {
 
     match /inviteLookups/{codeHash} {
       allow list: if false;
-      allow get: if verified();
+      allow get: if isAdmin(resource.data.workspaceId)
+        || (verified() && resource.data.get('acceptedByUid', '') == request.auth.uid)
+        || (
+          verified()
+          && resource.data.status == 'PENDING'
+          && resource.data.expiresAtMs is int
+          && resource.data.expiresAtMs > request.time.toMillis()
+          && resource.data.get('failedAttempts', 0) < 5
+          && callerNotLockedOut(codeHash)
+        );
       allow create: if isAdmin(request.resource.data.workspaceId)
         && request.resource.data.keys().hasOnly([
           'inviteId', 'codeHash', 'workspaceId', 'workspaceName', 'orgId', 'orgName',
@@ -345,27 +467,34 @@ service cloud.firestore {
         && request.resource.data.status == 'PENDING'
         && request.resource.data.failedAttempts == 0
         && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.expiresAtMs is int
+        && request.resource.data.expiresAtMs > request.time.toMillis()
         && request.resource.data.phoneHashes is list
         && request.resource.data.phoneHashes.size() >= 1
         && validInvitableAppRole(request.resource.data.role)
         && request.resource.data.cloudRole == (request.resource.data.role == 'MANAGER' ? 'admin' : 'member')
         && canManageTargetWells(request.resource.data.workspaceId, request.resource.data.allowedWellIds)
         && (isOwner(request.resource.data.workspaceId) || request.resource.data.role != 'MANAGER');
+      // ممنوع على أي طرف خارجي تعديل failedAttempts العام للدعوة (منع تعطيل الدعوة DoS)؛ القفل معزول لكل UID في attempts.
       allow update: if (
-        isAdmin(resource.data.workspaceId)
+        (
+          isOwner(resource.data.workspaceId)
+          || (
+            isAdmin(resource.data.workspaceId)
+            && resource.data.role != 'MANAGER'
+            && canManageTargetWells(resource.data.workspaceId, resource.data.allowedWellIds)
+          )
+        )
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
         && resource.data.status != 'ACCEPTED'
         && request.resource.data.status in ['CANCELLED', 'EXPIRED']
       ) || (
         verified()
         && resource.data.status == 'PENDING'
+        && resource.data.expiresAtMs is int
+        && resource.data.expiresAtMs > request.time.toMillis()
         && resource.data.failedAttempts < 5
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['failedAttempts'])
-        && request.resource.data.failedAttempts == resource.data.failedAttempts + 1
-      ) || (
-        verified()
-        && resource.data.status == 'PENDING'
-        && resource.data.failedAttempts < 5
+        && callerNotLockedOut(codeHash)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'usedAt', 'acceptedByUid', 'acceptedByEmail'])
         && request.resource.data.status == 'ACCEPTED'
         && request.resource.data.acceptedByUid == request.auth.uid
@@ -376,11 +505,54 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)/members/$(myEmail())).data.inviteToken == codeHash
       );
       allow delete: if false;
+
+      // عداد محاولات معزول لكل مستخدم لمنع حظر الدعوة على بقية المستخدمين.
+      match /attempts/{attemptUid} {
+        allow get: if verified() && request.auth.uid == attemptUid;
+        allow list: if false;
+        allow create: if verified()
+          && request.auth.uid == attemptUid
+          && exists(lookupPath(codeHash))
+          && get(lookupPath(codeHash)).data.status == 'PENDING'
+          && get(lookupPath(codeHash)).data.expiresAtMs is int
+          && get(lookupPath(codeHash)).data.expiresAtMs > request.time.toMillis()
+          && request.resource.data.keys().hasOnly(['uid', 'count', 'updatedAt'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.count == 1
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.updatedAt <= request.time;
+        allow update: if verified()
+          && request.auth.uid == attemptUid
+          && exists(lookupPath(codeHash))
+          && get(lookupPath(codeHash)).data.status == 'PENDING'
+          && get(lookupPath(codeHash)).data.expiresAtMs is int
+          && get(lookupPath(codeHash)).data.expiresAtMs > request.time.toMillis()
+          && request.resource.data.keys().hasOnly(['uid', 'count', 'updatedAt'])
+          && request.resource.data.uid == request.auth.uid
+          && resource.data.count is int
+          && resource.data.count >= 1
+          && resource.data.count < 5
+          && request.resource.data.count == resource.data.count + 1
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.updatedAt <= request.time;
+        allow delete: if false;
+      }
     }
 
     match /inviteLinks/{inviteId} {
       allow list: if false;
-      allow get: if verified();
+      allow get: if verified()
+        && exists(lookupPath(resource.data.codeHash))
+        && (
+          isAdmin(resource.data.workspaceId)
+          || (
+            get(lookupPath(resource.data.codeHash)).data.status == 'PENDING'
+            && get(lookupPath(resource.data.codeHash)).data.expiresAtMs is int
+            && get(lookupPath(resource.data.codeHash)).data.expiresAtMs > request.time.toMillis()
+            && get(lookupPath(resource.data.codeHash)).data.get('failedAttempts', 0) < 5
+            && callerNotLockedOut(resource.data.codeHash)
+          )
+        );
       allow create: if isAdmin(request.resource.data.workspaceId)
         && request.resource.data.keys().hasOnly(['inviteId', 'codeHash', 'workspaceId', 'createdByUid', 'createdAtMs'])
         && request.resource.data.inviteId == inviteId

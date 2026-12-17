@@ -1029,7 +1029,7 @@ test("15. Invite replay, role/well escalation on redeem, and 5-attempt lockout a
   });
   await assertFails(replayBatch.commit());
 
-  // 5-attempt failed phone lockout test on another invite
+  // Cross-user DoS on inviteLookups.failedAttempts is blocked; lockout is isolated per caller UID
   const lockHash = "hash_lock_test";
   await assertSucceeds(
     aliceDb.collection("inviteLookups").doc(lockHash).set({
@@ -1046,7 +1046,7 @@ test("15. Invite replay, role/well escalation on redeem, and 5-attempt lockout a
       cloudRole: "member",
       allowedWellIds: ["W-001"],
       allowedPermissions: [],
-      phoneHashes: ["ph_carol"],
+      phoneHashes: ["ph_dave"],
       targetName: "محاسب",
       createdBy: "DEV",
       createdByName: "المطوّر",
@@ -1057,11 +1057,61 @@ test("15. Invite replay, role/well escalation on redeem, and 5-attempt lockout a
       failedAttempts: 0,
     })
   );
+  // External attacker Carol CANNOT tamper with shared failedAttempts to lock the invite globally
+  await assertFails(carolDb.collection("inviteLookups").doc(lockHash).update({ failedAttempts: 5 }));
+
+  // Per-UID attempt counter locks out ONLY Carol after 5 wrong tries
+  const carolAttemptRef = carolDb.collection("inviteLookups").doc(lockHash).collection("attempts").doc(CAROL_UID);
   for (let i = 1; i <= 5; i++) {
-    await assertSucceeds(carolDb.collection("inviteLookups").doc(lockHash).update({ failedAttempts: i }));
+    await assertSucceeds(carolAttemptRef.set({ uid: CAROL_UID, count: i, updatedAt: recentTimestamp() }));
   }
-  // 6th attempt fails and redemption after 5 failures fails
-  await assertFails(carolDb.collection("inviteLookups").doc(lockHash).update({ failedAttempts: 6 }));
+  await assertFails(carolAttemptRef.set({ uid: CAROL_UID, count: 6, updatedAt: recentTimestamp() }));
+  await assertFails(carolDb.collection("inviteLookups").doc(lockHash).get());
+  const lockedRedeem = carolDb.batch();
+  lockedRedeem.update(carolDb.collection("inviteLookups").doc(lockHash), {
+    status: "ACCEPTED",
+    usedAt: recentTimestamp(),
+    acceptedByUid: CAROL_UID,
+    acceptedByEmail: CAROL_EMAIL,
+  });
+  lockedRedeem.set(carolDb.collection("workspaces").doc(WS_ID).collection("members").doc(CAROL_EMAIL), {
+    email: CAROL_EMAIL,
+    uid: CAROL_UID,
+    role: "member",
+    appRole: "ACCOUNTANT",
+    allowedWellIds: ["W-001"],
+    permissions: MEMBER_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: recentTimestamp(),
+    joinedAt: recentTimestamp(),
+    inviteToken: lockHash,
+  });
+  await assertFails(lockedRedeem.commit());
+
+  // Legitimate invitee Dave is NOT locked out by Carol's failed attempts and redeems cleanly
+  const daveDb = verifiedContext(DAVE_UID, DAVE_EMAIL).firestore();
+  await assertSucceeds(daveDb.collection("inviteLookups").doc(lockHash).get());
+  const daveTs = recentTimestamp();
+  const daveRedeem = daveDb.batch();
+  daveRedeem.update(daveDb.collection("inviteLookups").doc(lockHash), {
+    status: "ACCEPTED",
+    usedAt: daveTs,
+    acceptedByUid: DAVE_UID,
+    acceptedByEmail: DAVE_EMAIL,
+  });
+  daveRedeem.set(daveDb.collection("workspaces").doc(WS_ID).collection("members").doc(DAVE_EMAIL), {
+    email: DAVE_EMAIL,
+    uid: DAVE_UID,
+    role: "member",
+    appRole: "ACCOUNTANT",
+    allowedWellIds: ["W-001"],
+    permissions: MEMBER_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: daveTs,
+    joinedAt: daveTs,
+    inviteToken: lockHash,
+  });
+  await assertSucceeds(daveRedeem.commit());
 });
 
 test("16. Scoped Manager can invite well staff cleanly, cannot invite MANAGER or other wells, and staff stays isolated", async () => {
@@ -1324,5 +1374,489 @@ test("17. Admin can cancel a PENDING invite blocking subsequent redemption, and 
     inviteToken: cancelHash,
   });
   await assertFails(redeemCancelled.commit());
+});
+
+test("18. Non-owner scoped admin CANNOT create, promote, modify, or delete admin/MANAGER/ALL members", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore(); // Scoped W-001 admin/MANAGER
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة الترقيات",
+    }).commit()
+  );
+
+  // Owner promotes Bob to admin MANAGER of W-001
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL).set({
+      email: BOB_EMAIL,
+      role: "admin",
+      appRole: "MANAGER",
+      allowedWellIds: ["W-001"],
+      permissions: ADMIN_PERMISSIONS,
+      addedBy: ALICE_UID,
+      addedAt: recentTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL).update({
+      uid: BOB_UID,
+      joinedAt: recentTimestamp(),
+    })
+  );
+
+  // Exploit #1 blocked: Scoped admin Bob CANNOT create a new admin/MANAGER or ALL member directly
+  await assertFails(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(CAROL_EMAIL).set({
+      email: CAROL_EMAIL,
+      role: "admin",
+      appRole: "MANAGER",
+      allowedWellIds: ["W-001"],
+      permissions: ADMIN_PERMISSIONS,
+      addedBy: BOB_UID,
+      addedAt: recentTimestamp(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(CAROL_EMAIL).set({
+      email: CAROL_EMAIL,
+      role: "member",
+      appRole: "ALL",
+      allowedWellIds: ["W-001"],
+      permissions: MEMBER_PERMISSIONS,
+      addedBy: BOB_UID,
+      addedAt: recentTimestamp(),
+    })
+  );
+
+  // Bob CAN add normal staff Carol (TREASURER on W-001)
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(CAROL_EMAIL).set({
+      email: CAROL_EMAIL,
+      role: "member",
+      appRole: "TREASURER",
+      allowedWellIds: ["W-001"],
+      permissions: MEMBER_PERMISSIONS,
+      addedBy: BOB_UID,
+      addedAt: recentTimestamp(),
+    })
+  );
+
+  // Bob CANNOT promote Carol to admin/MANAGER/ALL via update
+  await assertFails(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(CAROL_EMAIL).update({
+      role: "admin",
+      appRole: "MANAGER",
+      allowedWellIds: ["W-001"],
+      permissions: ADMIN_PERMISSIONS,
+      addedBy: BOB_UID,
+      addedAt: recentTimestamp(),
+    })
+  );
+
+  // Owner Alice creates another admin Dave (W-002); Bob CANNOT edit or delete Dave
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc(WS_ID).collection("members").doc(DAVE_EMAIL).set({
+      email: DAVE_EMAIL,
+      role: "admin",
+      appRole: "MANAGER",
+      allowedWellIds: ["W-002"],
+      permissions: ADMIN_PERMISSIONS,
+      addedBy: ALICE_UID,
+      addedAt: recentTimestamp(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(DAVE_EMAIL).delete()
+  );
+  // Owner Alice CAN promote/delete admin Dave, and Bob CAN delete staff Carol in W-001
+  await assertSucceeds(bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(CAROL_EMAIL).delete());
+  await assertSucceeds(aliceDb.collection("workspaces").doc(WS_ID).collection("members").doc(DAVE_EMAIL).delete());
+});
+
+test("19. Financial & operational deletes blocked while approved cancellation/settlement updates succeed", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore(); // TREASURER W-001
+  const carolDb = verifiedContext(CAROL_UID, CAROL_EMAIL).firestore(); // OPERATOR W-001
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة السندات",
+    }).commit()
+  );
+  const addAndJoin = async (db, uid, email, appRole) => {
+    await assertSucceeds(
+      aliceDb.collection("workspaces").doc(WS_ID).collection("members").doc(email).set({
+        email,
+        role: "member",
+        appRole,
+        allowedWellIds: ["W-001"],
+        permissions: MEMBER_PERMISSIONS,
+        addedBy: ALICE_UID,
+        addedAt: recentTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      db.collection("workspaces").doc(WS_ID).collection("members").doc(email).update({
+        uid,
+        joinedAt: recentTimestamp(),
+      })
+    );
+  };
+  await addAndJoin(bobDb, BOB_UID, BOB_EMAIL, "TREASURER");
+  await addAndJoin(carolDb, CAROL_UID, CAROL_EMAIL, "OPERATOR");
+
+  const bobWs = bobDb.collection("workspaces").doc(WS_ID);
+  const carolWs = carolDb.collection("workspaces").doc(WS_ID);
+
+  // Create deposit, expense, voucher, and pumpingSession
+  await assertSucceeds(dataDoc(bobWs, "deposits", "DEP-1").set(dataPayload({ key: "DEP-1", uid: BOB_UID })));
+  await assertSucceeds(dataDoc(bobWs, "expenses", "EXP-1").set(dataPayload({ key: "EXP-1", uid: BOB_UID })));
+  await assertSucceeds(dataDoc(bobWs, "vouchers", "V-1").set(dataPayload({ key: "V-1", uid: BOB_UID, json: '{"id":"V-1","status":"APPROVED"}' })));
+  await assertSucceeds(dataDoc(carolWs, "pumpingSessions", "PS-1").set(dataPayload({ key: "PS-1", uid: CAROL_UID })));
+
+  // Exploit #2 & #3 blocked: Deleting financial or operational docs MUST fail
+  await assertFails(dataDoc(bobWs, "deposits", "DEP-1").delete());
+  await assertFails(dataDoc(bobWs, "expenses", "EXP-1").delete());
+  await assertFails(dataDoc(bobWs, "vouchers", "V-1").delete());
+  await assertFails(dataDoc(carolWs, "pumpingSessions", "PS-1").delete());
+
+  // Key mutation on update MUST fail
+  await assertFails(dataDoc(bobWs, "vouchers", "V-1").update(dataPayload({ key: "V-HIJACK", uid: BOB_UID })));
+
+  // Approved cancellation / settlement via update SUCCEEDS
+  await assertSucceeds(
+    dataDoc(bobWs, "vouchers", "V-1").update(
+      dataPayload({ key: "V-1", uid: BOB_UID, json: '{"id":"V-1","status":"CANCELLED"}' })
+    )
+  );
+  await assertSucceeds(
+    dataDoc(bobWs, "deposits", "DEP-1").update(
+      dataPayload({ key: "DEP-1", uid: BOB_UID, json: '{"id":"DEP-1","status":"SETTLED"}' })
+    )
+  );
+});
+
+test("20. Sensitive collections (counters, audit, executedTransactions, deviceChangeRequests) enforce role RBAC and immutability", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const benDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore(); // BENEFICIARY W-001
+  const audDb = verifiedContext(CAROL_UID, CAROL_EMAIL).firestore(); // AUDITOR W-001
+  const treDb = verifiedContext(DAVE_UID, DAVE_EMAIL).firestore(); // TREASURER W-001
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة التدقيق",
+    }).commit()
+  );
+  const addAndJoin = async (db, uid, email, appRole) => {
+    await assertSucceeds(
+      aliceDb.collection("workspaces").doc(WS_ID).collection("members").doc(email).set({
+        email, role: "member", appRole, allowedWellIds: ["W-001"],
+        permissions: MEMBER_PERMISSIONS, addedBy: ALICE_UID, addedAt: recentTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      db.collection("workspaces").doc(WS_ID).collection("members").doc(email).update({
+        uid, joinedAt: recentTimestamp(),
+      })
+    );
+  };
+  await addAndJoin(benDb, BOB_UID, BOB_EMAIL, "BENEFICIARY");
+  await addAndJoin(audDb, CAROL_UID, CAROL_EMAIL, "AUDITOR");
+  await addAndJoin(treDb, DAVE_UID, DAVE_EMAIL, "TREASURER");
+
+  const benWs = benDb.collection("workspaces").doc(WS_ID);
+  const audWs = audDb.collection("workspaces").doc(WS_ID);
+  const treWs = treDb.collection("workspaces").doc(WS_ID);
+
+  // Exploit #4 & #5 blocked: BENEFICIARY CANNOT write general counters, audit, or executedTransactions
+  await assertFails(dataDoc(benWs, "counters", "c1").set(dataPayload({ key: "c1", uid: BOB_UID, json: '{"key":"c1","value":999}' })));
+  await assertFails(dataDoc(benWs, "audit", "A-FAKE").set(dataPayload({ key: "A-FAKE", uid: BOB_UID })));
+  await assertFails(dataDoc(benWs, "executedTransactions", "voucher:V-1").set(dataPayload({ key: "voucher:V-1", uid: BOB_UID })));
+  await assertFails(dataDoc(benWs, "notifications", "N-ALL").set(dataPayload({ key: "N-ALL", wellId: "*", uid: BOB_UID })));
+
+  // BENEFICIARY CAN create waterRequests, waterReq: counter, and deviceChangeRequests (create only) on W-001
+  await assertSucceeds(dataDoc(benWs, "waterRequests", "WR-1").set(dataPayload({ key: "WR-1", uid: BOB_UID })));
+  await assertSucceeds(dataDoc(benWs, "counters", "waterReq:W-001|DEV1").set(dataPayload({ key: "waterReq:W-001|DEV1", uid: BOB_UID })));
+  await assertSucceeds(dataDoc(benWs, "deviceChangeRequests", "DCR-1").set(dataPayload({ key: "DCR-1", uid: BOB_UID })));
+  // BENEFICIARY CANNOT approve/update deviceChangeRequests (only MANAGER/TREASURER/OWNER can)
+  await assertFails(dataDoc(benWs, "deviceChangeRequests", "DCR-1").update(dataPayload({ key: "DCR-1", uid: BOB_UID, json: '{"status":"APPROVED"}' })));
+  await assertSucceeds(dataDoc(treWs, "deviceChangeRequests", "DCR-1").update(dataPayload({ key: "DCR-1", uid: DAVE_UID, json: '{"status":"APPROVED"}' })));
+
+  // AUDITOR CANNOT write counters or executedTransactions, CAN create audit & auditNotes, CANNOT update/overwrite existing audit
+  await assertFails(dataDoc(audWs, "counters", "c2").set(dataPayload({ key: "c2", uid: CAROL_UID })));
+  await assertFails(dataDoc(audWs, "executedTransactions", "tx-1").set(dataPayload({ key: "tx-1", uid: CAROL_UID })));
+  await assertSucceeds(dataDoc(audWs, "audit", "A-AUD-1").set(dataPayload({ key: "A-AUD-1", uid: CAROL_UID })));
+  await assertFails(dataDoc(audWs, "audit", "A-AUD-1").update(dataPayload({ key: "A-AUD-1", uid: CAROL_UID, json: '{"tampered":true}' })));
+
+  // TREASURER CAN create executedTransactions (once only; update/delete blocked)
+  await assertSucceeds(dataDoc(treWs, "executedTransactions", "tx-tre-1").set(dataPayload({ key: "tx-tre-1", uid: DAVE_UID })));
+  await assertFails(dataDoc(treWs, "executedTransactions", "tx-tre-1").update(dataPayload({ key: "tx-tre-1", uid: DAVE_UID })));
+  await assertFails(dataDoc(treWs, "executedTransactions", "tx-tre-1").delete());
+});
+
+test("21. Server enforces invite expiration on creation, lookup get, and redemption", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore();
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة الصلاحية",
+    }).commit()
+  );
+
+  // Admin CANNOT publish an already-expired invite
+  await assertFails(
+    aliceDb.collection("inviteLookups").doc("hash_create_expired").set({
+      inviteId: "INV-EXP-CREATE",
+      codeHash: "hash_create_expired",
+      workspaceId: WS_ID,
+      workspaceName: "منظومة الصلاحية",
+      orgId: "ORG-1",
+      orgName: "مؤسسة",
+      wellId: "W-001",
+      wellName: "بئر 1",
+      type: "STAFF",
+      role: "TREASURER",
+      cloudRole: "member",
+      allowedWellIds: ["W-001"],
+      allowedPermissions: [],
+      phoneHashes: ["ph_bob"],
+      targetName: "بوب",
+      createdBy: "DEV",
+      createdByName: "المطوّر",
+      createdByUid: ALICE_UID,
+      createdAtMs: 1000,
+      expiresAtMs: Date.now() - 60_000,
+      status: "PENDING",
+      failedAttempts: 0,
+    })
+  );
+
+  // Seed a historical expired PENDING invite via admin bypass (simulates invite that expired over time)
+  const expHash = "hash_expired_existing";
+  const expId = "INV-EXP-EXISTING";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.doc(`inviteLookups/${expHash}`).set({
+      inviteId: expId,
+      codeHash: expHash,
+      workspaceId: WS_ID,
+      workspaceName: "منظومة الصلاحية",
+      orgId: "ORG-1",
+      orgName: "مؤسسة",
+      wellId: "W-001",
+      wellName: "بئر 1",
+      type: "STAFF",
+      role: "TREASURER",
+      cloudRole: "member",
+      allowedWellIds: ["W-001"],
+      allowedPermissions: [],
+      phoneHashes: ["ph_bob"],
+      targetName: "بوب",
+      createdBy: "DEV",
+      createdByName: "المطوّر",
+      createdByUid: ALICE_UID,
+      createdAtMs: 1000,
+      expiresAtMs: Date.now() - 60_000,
+      status: "PENDING",
+      failedAttempts: 0,
+    });
+    await db.doc(`inviteLinks/${expId}`).set({
+      inviteId: expId,
+      codeHash: expHash,
+      workspaceId: WS_ID,
+      createdByUid: ALICE_UID,
+      createdAtMs: 1000,
+    });
+  });
+
+  // Exploit #6 blocked: Outsider CANNOT read or redeem expired invite
+  await assertFails(bobDb.collection("inviteLinks").doc(expId).get());
+  await assertFails(bobDb.collection("inviteLookups").doc(expHash).get());
+  const expRedeem = bobDb.batch();
+  const ts = recentTimestamp();
+  expRedeem.update(bobDb.collection("inviteLookups").doc(expHash), {
+    status: "ACCEPTED",
+    usedAt: ts,
+    acceptedByUid: BOB_UID,
+    acceptedByEmail: BOB_EMAIL,
+  });
+  expRedeem.set(bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL), {
+    email: BOB_EMAIL,
+    uid: BOB_UID,
+    role: "member",
+    appRole: "TREASURER",
+    allowedWellIds: ["W-001"],
+    permissions: MEMBER_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: ts,
+    joinedAt: ts,
+    inviteToken: expHash,
+  });
+  await assertFails(expRedeem.commit());
+});
+
+test("22. Scoped Manager CANNOT list, read, or cancel out-of-scope well or MANAGER invites", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore(); // Scoped W-001 MANAGER
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة عزل الدعوات",
+    }).commit()
+  );
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL).set({
+      email: BOB_EMAIL, role: "admin", appRole: "MANAGER", allowedWellIds: ["W-001"],
+      permissions: ADMIN_PERMISSIONS, addedBy: ALICE_UID, addedAt: recentTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL).update({
+      uid: BOB_UID, joinedAt: recentTimestamp(),
+    })
+  );
+
+  // Owner seeds W-001 staff invite, W-002 staff invite, and MANAGER invite
+  const seedInvite = (invId, hash, wellId, role) => {
+    const b = aliceDb.batch();
+    b.set(aliceDb.collection("workspaces").doc(WS_ID).collection("invites").doc(invId), {
+      inviteId: invId, codeHash: hash, workspaceId: WS_ID, orgId: "ORG-1",
+      wellId, type: role === "MANAGER" ? "MANAGER" : "STAFF", role,
+      targetName: invId, status: "PENDING", createdBy: "DEV", createdByName: "المطوّر",
+      createdByUid: ALICE_UID, createdAtMs: 1000, expiresAtMs: Date.now() + 86_400_000, allowedPermissions: [],
+    });
+    b.set(aliceDb.collection("inviteLookups").doc(hash), {
+      inviteId: invId, codeHash: hash, workspaceId: WS_ID, workspaceName: "منظومة عزل الدعوات",
+      orgId: "ORG-1", orgName: "مؤسسة", wellId, wellName: wellId,
+      type: role === "MANAGER" ? "MANAGER" : "STAFF", role,
+      cloudRole: role === "MANAGER" ? "admin" : "member",
+      allowedWellIds: [wellId], allowedPermissions: [], phoneHashes: ["ph_1"],
+      targetName: invId, createdBy: "DEV", createdByName: "المطوّر", createdByUid: ALICE_UID,
+      createdAtMs: 1000, expiresAtMs: Date.now() + 86_400_000, status: "PENDING", failedAttempts: 0,
+    });
+    return b.commit();
+  };
+  await assertSucceeds(seedInvite("INV-W1", "hash_w1", "W-001", "TREASURER"));
+  await assertSucceeds(seedInvite("INV-W2", "hash_w2", "W-002", "TREASURER"));
+  await assertSucceeds(seedInvite("INV-MGR", "hash_mgr", "*", "MANAGER"));
+
+  // Exploit #8 blocked: Unfiltered list or reading/cancelling W-002 or MANAGER invites MUST fail for scoped Bob
+  await assertFails(bobDb.collection("workspaces").doc(WS_ID).collection("invites").get());
+  await assertFails(bobDb.collection("workspaces").doc(WS_ID).collection("invites").doc("INV-W2").get());
+  await assertFails(bobDb.collection("workspaces").doc(WS_ID).collection("invites").doc("INV-MGR").get());
+  await assertFails(bobDb.collection("workspaces").doc(WS_ID).collection("invites").doc("INV-W2").update({ status: "CANCELLED" }));
+  await assertFails(bobDb.collection("inviteLookups").doc("hash_w2").update({ status: "CANCELLED" }));
+  await assertFails(bobDb.collection("inviteLookups").doc("hash_mgr").update({ status: "CANCELLED" }));
+
+  // Scoped query for W-001 non-MANAGER invites and cancelling W-001 staff invite SUCCEEDS
+  const w1Query = await assertSucceeds(
+    bobDb.collection("workspaces").doc(WS_ID).collection("invites")
+      .where("wellId", "==", "W-001")
+      .where("role", "==", "TREASURER")
+      .get()
+  );
+  if (w1Query.size !== 1) throw new Error("Expected 1 scoped W-001 invite");
+  await assertSucceeds(bobDb.collection("workspaces").doc(WS_ID).collection("invites").doc("INV-W1").update({ status: "CANCELLED" }));
+});
+
+test("23. Legacy members missing appRole never receive ALL, yet still join, pass health, and read safely", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const legacyMemberDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore();
+  const legacyAdminDb = verifiedContext(CAROL_UID, CAROL_EMAIL).firestore();
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة الأعضاء القدامى",
+    }).commit()
+  );
+
+  // Seed legacy member & legacy admin docs missing appRole (pre-migration shape) + sample data
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.doc(`workspaces/${WS_ID}/members/${BOB_EMAIL}`).set({
+      email: BOB_EMAIL,
+      role: "member",
+      permissions: MEMBER_PERMISSIONS,
+      addedBy: ALICE_UID,
+      addedAt: recentTimestamp(),
+    });
+    await db.doc(`workspaces/${WS_ID}/members/${CAROL_EMAIL}`).set({
+      email: CAROL_EMAIL,
+      uid: CAROL_UID,
+      role: "admin",
+      allowedWellIds: ["W-001"],
+      permissions: ADMIN_PERMISSIONS,
+      addedBy: ALICE_UID,
+      addedAt: recentTimestamp(),
+      joinedAt: recentTimestamp(),
+    });
+    await db.doc(`workspaces/${WS_ID}/data/vouchers/items/V-LEG`).set(
+      dataPayload({ key: "V-LEG", wellId: "W-001", uid: ALICE_UID })
+    );
+  });
+
+  // Legacy member missing appRole CANNOT create new members without appRole, CANNOT write data (gets NONE, never ALL)
+  await assertFails(
+    aliceDb.collection("workspaces").doc(WS_ID).collection("members").doc(DAVE_EMAIL).set({
+      email: DAVE_EMAIL,
+      role: "member",
+      allowedWellIds: ["W-001"],
+      permissions: MEMBER_PERMISSIONS,
+      addedBy: ALICE_UID,
+      addedAt: recentTimestamp(),
+    })
+  );
+  // Legacy member CAN still bind UID & join workspace, pass health check, and read data
+  await assertSucceeds(
+    legacyMemberDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL).update({
+      uid: BOB_UID,
+      joinedAt: recentTimestamp(),
+    })
+  );
+  await assertSucceeds(legacyMemberDb.collection("workspaces").doc(WS_ID).get());
+  await assertSucceeds(
+    legacyMemberDb.collection("workspaces").doc(WS_ID).collection("health").doc(BOB_UID).set({
+      uid: BOB_UID, checkedAt: recentTimestamp(), deviceId: "DEV-LEG",
+    })
+  );
+  await assertSucceeds(dataDoc(legacyMemberDb.collection("workspaces").doc(WS_ID), "vouchers", "V-LEG").get());
+  // Legacy member missing appRole CANNOT write vouchers or payments (no ALL escalation!)
+  await assertFails(
+    dataDoc(legacyMemberDb.collection("workspaces").doc(WS_ID), "payments", "P-LEG").set(
+      dataPayload({ key: "P-LEG", wellId: "W-001", uid: BOB_UID })
+    )
+  );
+
+  // Legacy admin missing appRole maps safely to MANAGER scoped to W-001 (CAN write expenses on W-001, CANNOT write payments)
+  await assertSucceeds(
+    dataDoc(legacyAdminDb.collection("workspaces").doc(WS_ID), "expenses", "E-LEG").set(
+      dataPayload({ key: "E-LEG", wellId: "W-001", uid: CAROL_UID })
+    )
+  );
+  await assertFails(
+    dataDoc(legacyAdminDb.collection("workspaces").doc(WS_ID), "payments", "P-LEG2").set(
+      dataPayload({ key: "P-LEG2", wellId: "W-001", uid: CAROL_UID })
+    )
+  );
 });
 

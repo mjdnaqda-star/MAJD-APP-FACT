@@ -636,7 +636,12 @@ class CloudSyncEngine(
                     db().collection("inviteLinks").document(parsed.inviteId).get(Source.SERVER).awaitTask()
                 }
                 val linkErr = linkSnapRes.exceptionOrNull()
-                if (linkErr != null) return null to firestoreError(linkErr)
+                if (linkErr != null) {
+                    val msg = if (linkErr.isPermissionDenied()) {
+                        "رابط الدعوة غير متاح حالياً (قد تكون الدعوة منتهية الصلاحية أو ملغاة أو مستخدمة أو محظورة)"
+                    } else firestoreError(linkErr)
+                    return null to msg
+                }
                 val linkSnap = linkSnapRes.getOrNull()
                 if (linkSnap == null || !linkSnap.exists()) {
                     return null to "رابط الدعوة غير صالح أو غير موجود على الخادم"
@@ -652,7 +657,12 @@ class CloudSyncEngine(
         val lookupSnapRes = runCatching {
             db().collection("inviteLookups").document(resolvedCodeHash).get(Source.SERVER).awaitTask()
         }
-        lookupSnapRes.exceptionOrNull()?.let { return null to firestoreError(it) }
+        lookupSnapRes.exceptionOrNull()?.let { err ->
+            val msg = if (err.isPermissionDenied()) {
+                "الدعوة غير متاحة حالياً (قد تكون منتهية الصلاحية أو ملغاة أو مستخدمة أو محظورة بعد محاولات خاطئة)"
+            } else firestoreError(err)
+            return null to msg
+        }
         val snap = lookupSnapRes.getOrNull()
         if (snap == null || !snap.exists()) {
             return null to "الدعوة غير موجودة على الخادم"
@@ -665,7 +675,13 @@ class CloudSyncEngine(
         val rawWell = snap.getString("wellId").orEmpty()
         val wellId = if (rawWell == "*" || rawWell.isBlank()) null else rawWell
         val expiresAt = snap.getLong("expiresAtMs") ?: 0L
-        val failedAttempts = (snap.getLong("failedAttempts") ?: 0L).toInt()
+        val globalAttempts = (snap.getLong("failedAttempts") ?: 0L).toInt()
+        val userAttempts = runCatching {
+            db().collection("inviteLookups").document(resolvedCodeHash)
+                .collection("attempts").document(user.uid).get(Source.SERVER).awaitTask()
+                .getLong("count")?.toInt() ?: 0
+        }.getOrDefault(0)
+        val failedAttempts = maxOf(globalAttempts, userAttempts)
         val preview = ServerInvitePreview(
             inviteId = snap.getString("inviteId").orEmpty(),
             codeHash = resolvedCodeHash,
@@ -718,8 +734,21 @@ class CloudSyncEngine(
         val candidateHashes = InviteLinks.phoneHashes(normalizedPhone)
         if (candidateHashes.isEmpty() || candidateHashes.none { it in preview.phoneHashes }) {
             runCatching {
-                db().collection("inviteLookups").document(preview.codeHash)
-                    .update("failedAttempts", FieldValue.increment(1L)).awaitTask()
+                val attemptRef = db().collection("inviteLookups").document(preview.codeHash)
+                    .collection("attempts").document(user.uid)
+                db().runTransaction { tx ->
+                    val cur = tx.get(attemptRef)
+                    val nextCount = ((cur.getLong("count") ?: 0L) + 1L).coerceAtMost(MAX_INVITE_PHONE_ATTEMPTS.toLong())
+                    tx.set(
+                        attemptRef,
+                        mapOf(
+                            "uid" to user.uid,
+                            "count" to nextCount,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    null
+                }.awaitTask()
             }
             return null to "رقم الهاتف لا يطابق رقم المدعو المسجل في الدعوة"
         }
@@ -1114,7 +1143,8 @@ class CloudSyncEngine(
                         }
                         val role = mDoc.getString("role") ?: "member"
                         val admin = role in setOf("owner", "admin")
-                        val resolvedAppRole = mDoc.getString("appRole")?.uppercase()?.takeIf { it in VALID_CLOUD_ROLES } ?: "ALL"
+                        val resolvedAppRole = mDoc.getString("appRole")?.uppercase()?.takeIf { it in VALID_CLOUD_ROLES }
+                            ?: if (admin) "MANAGER" else "NONE"
                         val rawWells = (mDoc.get("allowedWellIds") as? List<*>)
                             ?.mapNotNull { it as? String }
                             ?: listOf("*")
@@ -1165,10 +1195,11 @@ class CloudSyncEngine(
             .addSnapshotListener(worker) { snap, _ ->
                 val members = snap?.documents.orEmpty().map { doc ->
                     val rawWells = (doc.get("allowedWellIds") as? List<*>)?.mapNotNull { it as? String } ?: listOf("*")
+                    val mRole = doc.getString("role") ?: "member"
                     CloudMember(
                         email = doc.id,
-                        role = doc.getString("role") ?: "member",
-                        appRole = doc.getString("appRole") ?: "ALL",
+                        role = mRole,
+                        appRole = doc.getString("appRole") ?: if (mRole == "admin") "MANAGER" else "NONE",
                         allowedWellIds = normalizeAllowedWellIds(rawWells)
                     )
                 }.sortedBy { it.email }
@@ -1246,8 +1277,12 @@ class CloudSyncEngine(
         }
     }
 
-    private fun isRecordAllowedToPush(collection: String, record: CloudRecord): Boolean {
+    private fun isRecordAllowedToPush(collection: String, record: CloudRecord, key: String = ""): Boolean {
         if (!roleCanWriteCollection(currentAppRole, collection)) return false
+        if (currentAppRole == "BENEFICIARY") {
+            if (record.wellId == "*") return false
+            if (collection == "counters" && key.isNotEmpty() && !key.startsWith("waterReq:")) return false
+        }
         if (fullWellAccess || record.wellId == "*") return true
         return record.wellId in currentAllowedWells
     }
@@ -1261,13 +1296,13 @@ class CloudSyncEngine(
         localKeys.forEach { key ->
             val rec = col.encodeRecord(state, key, json) ?: return@forEach
             val isDirty = tag(col.name, key) in dirty
-            if ((key !in remoteKeys || isDirty) && isRecordAllowedToPush(col.name, rec)) {
+            if ((key !in remoteKeys || isDirty) && isRecordAllowedToPush(col.name, rec, key)) {
                 upserts[key] = rec
-            } else if (isDirty && !isRecordAllowedToPush(col.name, rec)) {
+            } else if (isDirty && !isRecordAllowedToPush(col.name, rec, key)) {
                 dirty -= tag(col.name, key)
             }
         }
-        val deletes = if (col.allowDelete && roleCanWriteCollection(currentAppRole, col.name)) {
+        val deletes = if (col.allowDelete && col.name !in PROTECTED_NO_DELETE_COLLECTIONS && roleCanWriteCollection(currentAppRole, col.name)) {
             dirty.asSequence()
                 .filter { it.startsWith(col.name + SEP) }
                 .map { it.substringAfter(SEP) }
@@ -1328,8 +1363,10 @@ class CloudSyncEngine(
         val rawDeltas = cloudCollections.mapNotNull { it.changes(prev, next, json) }
         if (rawDeltas.isEmpty()) return
         val filteredDeltas = rawDeltas.mapNotNull { d ->
-            val allowedUpserts = d.upserts.filterValues { rec -> isRecordAllowedToPush(d.name, rec) }
-            val canDelete = byName[d.name]?.allowDelete == true && roleCanWriteCollection(currentAppRole, d.name)
+            val allowedUpserts = d.upserts.filter { (k, rec) -> isRecordAllowedToPush(d.name, rec, k) }
+            val canDelete = byName[d.name]?.allowDelete == true &&
+                d.name !in PROTECTED_NO_DELETE_COLLECTIONS &&
+                roleCanWriteCollection(currentAppRole, d.name)
             val allowedDeletes = if (canDelete) d.deletes else emptyList()
             if (allowedUpserts.isEmpty() && allowedDeletes.isEmpty()) null
             else CollectionDelta(d.name, allowedUpserts, allowedDeletes)
@@ -1410,9 +1447,9 @@ class CloudSyncEngine(
             val deletes = mutableListOf<String>()
             keys.forEach { k ->
                 val rec = col.encodeRecord(state, k, json)
-                if (rec != null && isRecordAllowedToPush(colName, rec)) {
+                if (rec != null && isRecordAllowedToPush(colName, rec, k)) {
                     upserts[k] = rec
-                } else if (col.allowDelete && roleCanWriteCollection(currentAppRole, colName) && col.keys(state).none { it == k }) {
+                } else if (col.allowDelete && colName !in PROTECTED_NO_DELETE_COLLECTIONS && roleCanWriteCollection(currentAppRole, colName) && col.keys(state).none { it == k }) {
                     deletes += k
                 }
             }
@@ -1426,9 +1463,9 @@ class CloudSyncEngine(
         val device = runCatching { deviceId() }.getOrDefault("")
         data class Op(val collection: String, val key: String, val record: CloudRecord?)
         val ops = deltas.flatMap { d ->
-            val canDelete = byName[d.name]?.allowDelete == true
+            val canDelete = byName[d.name]?.allowDelete == true && d.name !in PROTECTED_NO_DELETE_COLLECTIONS
             d.upserts.mapNotNull { (k, rec) ->
-                if (!isRecordAllowedToPush(d.name, rec) || containsCredentialLeak(rec.json)) null
+                if (!isRecordAllowedToPush(d.name, rec, k) || containsCredentialLeak(rec.json)) null
                 else Op(d.name, k, rec)
             } + if (canDelete && roleCanWriteCollection(currentAppRole, d.name)) d.deletes.map { Op(d.name, it, null) } else emptyList()
         }
@@ -1617,10 +1654,30 @@ class CloudSyncEngine(
             return if (cleaned.isEmpty() || "*" in cleaned) listOf("*") else cleaned.take(9)
         }
 
+        private val PROTECTED_NO_DELETE_COLLECTIONS = setOf(
+            "vouchers", "payments", "deposits", "expenses", "purchases",
+            "invoices", "statements", "supplyOrders",
+            "pettyCashFunds", "pettyCashRequests", "pettyCashMovements",
+            "accountingEntries", "shifts",
+            "pumpingSessions", "deliveries", "meterReadings", "operationReports",
+            "waterRequests", "audit", "auditNotes", "auditReports",
+            "executedTransactions", "counters", "deviceChangeRequests", "notifications",
+            "organizations", "wells", "users", "memberships", "invitations", "trustedDevices"
+        )
+
         /** مصفوفة صلاحيات المزامنة على مستوى المجموعة لكل دور تشغيلي (تطابق firestore.rules حرفياً). */
         fun roleCanWriteCollection(appRole: String, collection: String): Boolean {
             if (appRole in setOf("OWNER", "ALL")) return true
-            if (collection in setOf("audit", "notifications", "deviceChangeRequests", "executedTransactions", "counters")) return true
+            if (appRole == "NONE") return false
+            val operationalWriter = appRole in setOf(
+                "MANAGER", "ACCOUNTANT", "TREASURER", "OPERATOR", "DISTRIBUTOR", "STOREKEEPER"
+            )
+            val staffOrAuditor = operationalWriter || appRole == "AUDITOR"
+            if (collection == "audit") return staffOrAuditor
+            if (collection == "executedTransactions") return operationalWriter
+            if (collection == "counters") return operationalWriter || appRole == "BENEFICIARY"
+            if (collection == "notifications") return staffOrAuditor || appRole == "BENEFICIARY"
+            if (collection == "deviceChangeRequests") return staffOrAuditor || appRole == "BENEFICIARY"
             return when (appRole) {
                 "MANAGER" -> collection in setOf(
                     "wells", "users", "memberships", "invitations", "trustedDevices",
