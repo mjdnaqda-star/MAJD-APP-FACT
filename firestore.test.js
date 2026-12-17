@@ -2794,4 +2794,84 @@ test("28. Treasurer payment/increase steps, overpayment blocking, dual-approved 
   );
 });
 
+test("29. OWNER can sync workspace-level org/audit/notifications while staff remain strictly isolated from wellId='*'", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore();
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "الجمعيه",
+    }).commit()
+  );
+  const aliceWs = aliceDb.collection("workspaces").doc(WS_ID);
+  await seedWells(aliceDb, WS_ID, ["W-001"], ALICE_UID);
 
+  // OWNER creates org and workspace-level audit/notification with wellId='*'
+  await assertSucceeds(
+    dataDoc(aliceWs, "organizations", "ORG-1").set(
+      dataPayload({ key: "ORG-1", wellId: "*", uid: ALICE_UID })
+    )
+  );
+  await assertSucceeds(
+    dataDoc(aliceWs, "audit", "A-ORG-1").set(
+      dataPayload({ key: "A-ORG-1", wellId: "*", uid: ALICE_UID })
+    )
+  );
+  await assertSucceeds(
+    dataDoc(aliceWs, "notifications", "N-ORG-1").set(
+      dataPayload({ key: "N-ORG-1", wellId: "*", uid: ALICE_UID })
+    )
+  );
+  // Even OWNER cannot use wellId='*' on well-scoped collections like wells or vouchers
+  await assertFails(
+    dataDoc(aliceWs, "wells", "W-BAD").set(
+      dataPayload({ key: "W-BAD", wellId: "*", uid: ALICE_UID })
+    )
+  );
+  await assertFails(
+    dataDoc(aliceWs, "vouchers", "V-BAD").set(
+      dataPayload({ key: "V-BAD", wellId: "*", uid: ALICE_UID, meta: waterVoucherMeta({ uid: ALICE_UID }) })
+    )
+  );
+
+  // Add Bob as MANAGER scoped strictly to W-001
+  const now = recentTimestamp();
+  await assertSucceeds(
+    aliceWs.collection("members").doc(BOB_EMAIL).set({
+      email: BOB_EMAIL,
+      role: "admin",
+      appRole: "MANAGER",
+      allowedWellIds: ["W-001"],
+      permissions: ADMIN_PERMISSIONS,
+      addedBy: ALICE_UID,
+      addedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL).update({
+      uid: BOB_UID,
+      joinedAt: now,
+    })
+  );
+  const bobWs = bobDb.collection("workspaces").doc(WS_ID);
+
+  // Bob (MANAGER) CANNOT write audit or notifications with wellId='*'
+  await assertFails(
+    dataDoc(bobWs, "audit", "A-BOB-STAR").set(
+      dataPayload({ key: "A-BOB-STAR", wellId: "*", uid: BOB_UID })
+    )
+  );
+  await assertFails(
+    dataDoc(bobWs, "notifications", "N-BOB-STAR").set(
+      dataPayload({ key: "N-BOB-STAR", wellId: "*", uid: BOB_UID })
+    )
+  );
+  // Bob CAN write audit scoped to his assigned well W-001
+  await assertSucceeds(
+    dataDoc(bobWs, "audit", "A-BOB-W1").set(
+      dataPayload({ key: "A-BOB-W1", wellId: "W-001", uid: BOB_UID })
+    )
+  );
+});

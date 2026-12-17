@@ -286,10 +286,39 @@ jobs:
           files: app/build/outputs/apk/release/app-release.apk
           generate_release_notes: true
 
+      - name: Deploy Firestore Security Rules (if FIREBASE_SERVICE_ACCOUNT is set)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        env:
+          FIREBASE_SA_SECRET: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          SA_VAL=$(printf '%s' "$FIREBASE_SA_SECRET" | tr -d '\r')
+          if [ -z "$SA_VAL" ]; then
+            echo "::notice::FIREBASE_SERVICE_ACCOUNT secret is not set; skipping automatic firestore.rules deployment. Publish firestore.rules in Firebase Console or add FIREBASE_SERVICE_ACCOUNT secret to GitHub."
+            exit 0
+          fi
+          SA_PATH="$RUNNER_TEMP/firebase-sa.json"
+          python3 - <<'PY' "$SA_PATH"
+          import base64, json, os, sys
+          raw = os.environ.get("FIREBASE_SA_SECRET", "").lstrip("\ufeff").strip()
+          out_path = sys.argv[1]
+          try:
+              data = json.loads(raw)
+          except Exception:
+              compact = "".join(raw.split())
+              pad = (-len(compact)) % 4
+              if pad:
+                  compact += "=" * pad
+              data = json.loads(base64.b64decode(compact, validate=True).decode("utf-8-sig"))
+          with open(out_path, "w", encoding="utf-8") as fh:
+              json.dump(data, fh)
+          os.chmod(out_path, 0o600)
+          PY
+          GOOGLE_APPLICATION_CREDENTIALS="$SA_PATH" npx --yes firebase-tools deploy --only firestore:rules --project water-management-mizan-2026 --non-interactive
+
       - name: Clean up sensitive temporary artifacts
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/release.keystore" debug.keystore
+          rm -f "$RUNNER_TEMP/release.keystore" "$RUNNER_TEMP/firebase-sa.json" debug.keystore
           if [ "${{ steps.firebase_config.outputs.created_from_secret }}" = "true" ]; then
             rm -f app/google-services.json
           fi

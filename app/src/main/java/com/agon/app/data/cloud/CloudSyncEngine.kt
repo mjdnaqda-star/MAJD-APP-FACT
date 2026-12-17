@@ -319,9 +319,11 @@ class CloudSyncEngine(
 
     private fun workspaceBatchPermissionError(err: Throwable, ws: String, ownerEmail: String, uid: String): String {
         if (err.isPermissionDenied()) {
-            return "تم رفض إنشاء مساحة العمل من قواعد Firestore (PERMISSION_DENIED) على المسارات: " +
+            val detail = err.localizedMessage?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            return "تم رفض إنشاء مساحة العمل من قواعد Firestore (PERMISSION_DENIED)$detail على المسارات: " +
                 "workspaces/$ws و workspaces/$ws/members/$ownerEmail و users/$uid/workspaces/$ws — " +
-                "تأكد من نشر firestore.rules على قاعدة (default) في المشروع السحابي ومن تفعيل البريد الإلكتروني."
+                "السبب المعتاد: قواعد firestore.rules المحدّثة لم تُنشر بعد على قاعدة (default) في مشروع Firebase ($configuredProjectId)، " +
+                "أو أن App Check مفعّل على Firestore في وحدة تحكم Firebase."
         }
         return firestoreError(err)
     }
@@ -376,7 +378,12 @@ class CloudSyncEngine(
         runCatching { batch.commit().awaitTask() }
             .exceptionOrNull()?.let { return@guardAvailable workspaceBatchPermissionError(it, ws, ownerEmail, user.uid) }
 
-        attachWorkspace(ws, workspaceName = name, notice = "تم إنشاء مساحة العمل بنجاح — المعرّف: $ws")
+        attachWorkspace(
+            ws = ws,
+            workspaceName = name,
+            notice = "تم إنشاء مساحة العمل بنجاح — المعرّف: $ws",
+            ownerUid = user.uid
+        )
         null
     }
 
@@ -472,7 +479,12 @@ class CloudSyncEngine(
         repo.applyRemote { st ->
             st.copy(organizations = st.organizations.map { if (it.id == org.id) updatedOrg else it })
         }
-        attachWorkspace(ws, workspaceName = wsName, notice = "تم تأسيس الاستضافة السحابية للمؤسسة تلقائياً: $ws")
+        attachWorkspace(
+            ws = ws,
+            workspaceName = wsName,
+            notice = "تم تأسيس الاستضافة السحابية للمؤسسة تلقائياً: $ws",
+            ownerUid = user.uid
+        )
         pushCollectionSubset(ws, "organizations", listOf(org.id))
         if (wellsForOrg.isNotEmpty()) {
             pushCollectionSubset(ws, "wells", wellsForOrg.map { it.id })
@@ -1116,7 +1128,8 @@ class CloudSyncEngine(
         if (!isAvailable) return null
         val ws = workspaceId ?: return null
         val uid = auth().currentUser?.uid ?: return null
-        val cleanWell = wellId.trim().ifBlank { "*" }
+        val cleanWell = wellId.trim()
+        if (cleanWell.isEmpty() || cleanWell == "*") return null
         val cleanKind = kind.trim().ifBlank { "SEQ" }
         val seqRef = db().collection("workspaces").document(ws)
             .collection("sequences").document(cloudDocId("$cleanWell|$cleanKind"))
@@ -1138,9 +1151,20 @@ class CloudSyncEngine(
         }.getOrNull()
     }
 
-    private suspend fun attachWorkspace(ws: String, workspaceName: String? = null, notice: String? = null) {
+    private suspend fun attachWorkspace(
+        ws: String,
+        workspaceName: String? = null,
+        notice: String? = null,
+        ownerUid: String? = null
+    ) {
         runOnWorker {
             workspaceId = ws
+            if (!ownerUid.isNullOrBlank()) {
+                currentWorkspaceOwnerUid = ownerUid
+                currentAppRole = "OWNER"
+                currentAllowedWells = listOf("*")
+                fullWellAccess = true
+            }
             prefs.edit().putString(KEY_WORKSPACE, ws).commit()
         }
         repo.applyRemote { it.copy(isRemoteSyncConfigured = true) }
@@ -1149,6 +1173,10 @@ class CloudSyncEngine(
                 it.copy(
                     workspaceId = ws,
                     workspaceName = workspaceName ?: it.workspaceName,
+                    isOwner = if (!ownerUid.isNullOrBlank()) true else it.isOwner,
+                    isAdmin = if (!ownerUid.isNullOrBlank()) true else it.isAdmin,
+                    appRole = if (!ownerUid.isNullOrBlank()) "OWNER" else it.appRole,
+                    allowedWellIds = if (!ownerUid.isNullOrBlank()) listOf("*") else it.allowedWellIds,
                     error = null,
                     notice = notice
                 )
@@ -1557,19 +1585,19 @@ class CloudSyncEngine(
                 byCollection.getOrPut(colName) { mutableListOf() } += key
             }
         }
-        val deltas = byCollection.mapNotNull { (colName, keys) ->
-            val col = byName[colName] ?: return@mapNotNull null
+        val deltas = cloudCollections.mapNotNull { col ->
+            val keys = byCollection[col.name] ?: return@mapNotNull null
             val upserts = LinkedHashMap<String, CloudRecord>()
             val deletes = mutableListOf<String>()
             keys.forEach { k ->
                 val rec = col.encodeRecord(state, k, json)
-                if (rec != null && isRecordAllowedToPush(colName, rec, k)) {
+                if (rec != null && isRecordAllowedToPush(col.name, rec, k)) {
                     upserts[k] = rec
-                } else if (col.allowDelete && colName !in PROTECTED_NO_DELETE_COLLECTIONS && roleCanWriteCollection(currentAppRole, colName) && col.keys(state).none { it == k }) {
+                } else if (col.allowDelete && col.name !in PROTECTED_NO_DELETE_COLLECTIONS && roleCanWriteCollection(currentAppRole, col.name) && col.keys(state).none { it == k }) {
                     deletes += k
                 }
             }
-            if (upserts.isEmpty() && deletes.isEmpty()) null else CollectionDelta(colName, upserts, deletes)
+            if (upserts.isEmpty() && deletes.isEmpty()) null else CollectionDelta(col.name, upserts, deletes)
         }
         if (deltas.isNotEmpty()) push(ws, deltas)
     }
@@ -1578,7 +1606,9 @@ class CloudSyncEngine(
         val uid = auth().currentUser?.uid ?: return
         val device = runCatching { deviceId() }.getOrDefault("")
         data class Op(val collection: String, val key: String, val record: CloudRecord?)
-        val ops = deltas.flatMap { d ->
+        val orderMap = cloudCollections.withIndex().associate { it.value.name to it.index }
+        val orderedDeltas = deltas.sortedBy { orderMap[it.name] ?: Int.MAX_VALUE }
+        val ops = orderedDeltas.flatMap { d ->
             val canDelete = byName[d.name]?.allowDelete == true && d.name !in PROTECTED_NO_DELETE_COLLECTIONS
             d.upserts.mapNotNull { (k, rec) ->
                 if (!isRecordAllowedToPush(d.name, rec, k) || containsCredentialLeak(rec.json)) null

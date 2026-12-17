@@ -1160,9 +1160,11 @@ service cloud.firestore {
     function hasExplicitWellAccessOrWorkspace(wsId, collection, wellId) {
       return hasExplicitWellAccess(wsId, wellId)
         || (
-          workspaceLevelCollection(collection)
-          && wellId == '*'
-          && (isOwner(wsId) || (collection in ['users', 'trustedDevices'] && appRoleOf(wsId) in ['MANAGER', 'TREASURER']))
+          wellId == '*'
+          && (
+            (workspaceLevelCollection(collection) && (isOwner(wsId) || (collection in ['users', 'trustedDevices'] && appRoleOf(wsId) in ['MANAGER', 'TREASURER'])))
+            || (isOwner(wsId) && collection in ['audit', 'executedTransactions', 'counters', 'notifications'])
+          )
         );
     }
 

@@ -792,7 +792,7 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                         vm.cloudEnsureDeveloperHosting(s.organizations.firstOrNull()?.id) { err ->
                             hostingBusy = false
                             hostingMsg = err ?: "تم ربط المؤسسة والآبار بمساحة العمل السحابية بنجاح"
-                            vm.showToast(hostingMsg)
+                            vm.showToast(if (err == null) hostingMsg else "تعذر ربط الاستضافة — راجع التفاصيل في بطاقة الاستضافة")
                         }
                     },
                     modifier = Modifier.testTag("btn_dev_auto_hosting"),
