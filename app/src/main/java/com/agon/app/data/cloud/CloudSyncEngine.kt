@@ -22,6 +22,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +40,12 @@ import kotlin.coroutines.resumeWithException
 
 enum class CloudPhase { NOT_CONFIGURED, SIGNED_OUT, NEEDS_VERIFICATION, NO_WORKSPACE, CONNECTING, ONLINE, ERROR }
 
-data class CloudMember(val email: String, val role: String)
+data class CloudMember(
+    val email: String,
+    val role: String,
+    val appRole: String = "ALL",
+    val allowedWellIds: List<String> = listOf("*")
+)
 
 data class CloudSyncStatus(
     val phase: CloudPhase = CloudPhase.NOT_CONFIGURED,
@@ -49,6 +55,8 @@ data class CloudSyncStatus(
     val workspaceName: String? = null,
     val isAdmin: Boolean = false,
     val isOwner: Boolean = false,
+    val appRole: String = "ALL",
+    val allowedWellIds: List<String> = emptyList(),
     val members: List<CloudMember> = emptyList(),
     val pendingBatches: Int = 0,
     val pendingLocalChanges: Int = 0,
@@ -66,10 +74,11 @@ private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { c
 /**
  * مزامنة ثنائية الاتجاه بين قاعدة Room المحلية و Cloud Firestore:
  * - Room تبقى المصدر المحلي ويعمل التطبيق كاملاً دون إنترنت.
- * - كل التزام محلي يُحوَّل إلى فروقات مستندات تُدفع إلى
- *   workspaces/{ws}/data/{collection}/items/{doc} (Firestore يحفظها محلياً حتى عودة الاتصال).
- * - مستمعو اللقطات يسحبون تعديلات الأجهزة الأخرى ويطبقونها ذرياً على Room.
- * - المفاتيح المعدّلة محلياً ولم تُؤكَّد بعد تُحفظ كـ "dirty" فتتغلب على النسخة السحابية عند إعادة الاتصال.
+ * - كل التزام محلي يُحوَّل إلى فروقات مستندات معزولة بالبئر (`wellId`) ومنقّاة من أي أسرار،
+ *   وتُدفع عبر صندوق الصادر (Outbox) المحفوظ فورياً على القرص إلى
+ *   `workspaces/{ws}/data/{collection}/items/{doc}`.
+ * - مستمعو اللقطات يستعلمون فقط عن الآبار المصرّح بها للعضو (`whereIn("wellId", ...)` مطابق لقواعد الأمان)
+ *   ويطبّقون التحديثات ذرياً على Room.
  */
 class CloudSyncEngine(
     context: Context,
@@ -97,6 +106,9 @@ class CloudSyncEngine(
     // الحقول التالية يصل إليها خيط العامل فقط.
     private var workspaceId: String? = prefs.getString(KEY_WORKSPACE, null)
     private val dirty: MutableSet<String> = HashSet(prefs.getStringSet(KEY_DIRTY, emptySet()).orEmpty())
+    private var currentAppRole: String = "ALL"
+    private var currentAllowedWells: List<String> = listOf("*")
+    private var fullWellAccess: Boolean = true
     private var running = false
     private val listeners = mutableListOf<ListenerRegistration>()
     private var membersListener: ListenerRegistration? = null
@@ -121,10 +133,29 @@ class CloudSyncEngine(
             }
             return
         }
-        repo.commitObserver = { prev, next -> worker.execute { onLocalCommit(prev, next) } }
+        bindRepositoryObserver()
         auth().addAuthStateListener { worker.execute { refreshAuthPhase() } }
         worker.execute { _status.update { it.copy(workspaceId = workspaceId, pendingLocalChanges = dirty.size) } }
         worker.execute { refreshAuthPhase() }
+    }
+
+    /** ربط مراقب التزامات Room بصندوق الصادر الدائم (متاح للاختبار والتحقق). */
+    fun bindRepositoryObserver() {
+        repo.commitObserver = { prev, next -> worker.execute { onLocalCommit(prev, next) } }
+    }
+
+    fun pendingDirtyKeysSnapshot(): Set<String> = HashSet(prefs.getStringSet(KEY_DIRTY, emptySet()).orEmpty())
+
+    fun attachWorkspaceForTest(ws: String) {
+        workspaceId = ws
+        prefs.edit().putString(KEY_WORKSPACE, ws).commit()
+        _status.update { it.copy(workspaceId = ws, pendingLocalChanges = dirty.size) }
+    }
+
+    fun flushWorkerForTest() {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        worker.execute { latch.countDown() }
+        latch.await(3, TimeUnit.SECONDS)
     }
 
     fun shutdown() {
@@ -181,7 +212,7 @@ class CloudSyncEngine(
             stopListening()
             workspaceId = null
             dirty.clear()
-            prefs.edit().remove(KEY_WORKSPACE).remove(KEY_DIRTY).apply()
+            prefs.edit().remove(KEY_WORKSPACE).remove(KEY_DIRTY).commit()
         }
         auth().signOut()
         runCatching {
@@ -239,6 +270,8 @@ class CloudSyncEngine(
                 "email" to ownerEmail,
                 "uid" to user.uid,
                 "role" to "owner",
+                "appRole" to "OWNER",
+                "allowedWellIds" to listOf("*"),
                 "permissions" to OWNER_PERMISSIONS,
                 "addedBy" to user.uid,
                 "addedAt" to FieldValue.serverTimestamp(),
@@ -316,6 +349,8 @@ class CloudSyncEngine(
                     "email" to myEmail,
                     "uid" to user.uid,
                     "role" to "owner",
+                    "appRole" to "OWNER",
+                    "allowedWellIds" to listOf("*"),
                     "permissions" to OWNER_PERMISSIONS,
                     "addedBy" to user.uid,
                     "addedAt" to FieldValue.serverTimestamp(),
@@ -349,12 +384,20 @@ class CloudSyncEngine(
         null
     }
 
-    suspend fun addMember(emailRaw: String, admin: Boolean): String? = guardAvailable {
+    suspend fun addMember(
+        emailRaw: String,
+        admin: Boolean,
+        appRoleRaw: String = "ALL",
+        allowedWellIdsRaw: List<String> = listOf("*")
+    ): String? = guardAvailable {
         val ws = workspaceId ?: return@guardAvailable "لا توجد مساحة عمل مربوطة"
         val user = auth().currentUser ?: return@guardAvailable "سجّل الدخول أولاً"
         val email = SecurityManager.sanitizeLoginId(emailRaw).lowercase()
         if (!EMAIL.matches(email)) return@guardAvailable "بريد إلكتروني غير صالح"
         if (email == user.email?.trim()?.lowercase()) return@guardAvailable "لا يمكنك تعديل صلاحياتك كعضو من هنا"
+        val appRole = appRoleRaw.trim().uppercase().takeIf { it in INVITABLE_APP_ROLES }
+            ?: return@guardAvailable "الدور التشغيلي المحدد غير صالح"
+        val allowedWells = normalizeAllowedWellIds(allowedWellIdsRaw)
         val role = if (admin) "admin" else "member"
         val perms = if (admin) ADMIN_PERMISSIONS else MEMBER_PERMISSIONS
         val memberRef = db().collection("workspaces").document(ws).collection("members").document(email)
@@ -363,6 +406,8 @@ class CloudSyncEngine(
             if (existing.getString("role") == "owner") return@guardAvailable "لا يمكن تعديل دور مالك المساحة"
             val updateData = mapOf(
                 "role" to role,
+                "appRole" to appRole,
+                "allowedWellIds" to allowedWells,
                 "permissions" to perms,
                 "addedBy" to user.uid,
                 "addedAt" to FieldValue.serverTimestamp()
@@ -373,6 +418,8 @@ class CloudSyncEngine(
             val createData = mapOf(
                 "email" to email,
                 "role" to role,
+                "appRole" to appRole,
+                "allowedWellIds" to allowedWells,
                 "permissions" to perms,
                 "addedBy" to user.uid,
                 "addedAt" to FieldValue.serverTimestamp()
@@ -394,10 +441,37 @@ class CloudSyncEngine(
         null
     }
 
+    /** حجز رقم متسلسل فريد ذرياً على خادم Firestore (`sequences`) لمنع أي تعارض بين الأجهزة المتصلة. */
+    suspend fun allocateCloudSequence(wellId: String, kind: String): Long? {
+        if (!isAvailable) return null
+        val ws = workspaceId ?: return null
+        val uid = auth().currentUser?.uid ?: return null
+        val cleanWell = wellId.trim().ifBlank { "*" }
+        val cleanKind = kind.trim().ifBlank { "SEQ" }
+        val seqRef = db().collection("workspaces").document(ws)
+            .collection("sequences").document(cloudDocId("$cleanWell|$cleanKind"))
+        return runCatching {
+            db().runTransaction { tx ->
+                val snap = tx.get(seqRef)
+                val next = (snap.getLong("value") ?: 0L) + 1L
+                tx.set(
+                    seqRef,
+                    mapOf(
+                        "wellId" to cleanWell,
+                        "value" to next,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedBy" to uid
+                    )
+                )
+                next
+            }.awaitTask()
+        }.getOrNull()
+    }
+
     private suspend fun attachWorkspace(ws: String, workspaceName: String? = null, notice: String? = null) {
         runOnWorker {
             workspaceId = ws
-            prefs.edit().putString(KEY_WORKSPACE, ws).apply()
+            prefs.edit().putString(KEY_WORKSPACE, ws).commit()
         }
         repo.applyRemote { it.copy(isRemoteSyncConfigured = true) }
         worker.execute {
@@ -452,22 +526,70 @@ class CloudSyncEngine(
                 return@addOnCompleteListener
             }
             val owner = doc.getString("ownerUid") == uid
-            _status.update { it.copy(workspaceName = doc.getString("name"), isOwner = owner, isAdmin = owner) }
-            if (owner) listenMembers(ws) else {
+            if (owner) {
+                currentAppRole = "OWNER"
+                currentAllowedWells = listOf("*")
+                fullWellAccess = true
+                _status.update {
+                    it.copy(
+                        workspaceName = doc.getString("name"),
+                        isOwner = true,
+                        isAdmin = true,
+                        appRole = "OWNER",
+                        allowedWellIds = listOf("*")
+                    )
+                }
+                listenMembers(ws)
+                attachCollectionListeners(ws, listOf("*"), fullAccess = true)
+            } else {
                 db().collection("workspaces").document(ws).collection("members").document(email).get()
                     .addOnCompleteListener(worker) { m ->
-                        val admin = m.isSuccessful && (m.result?.getString("role") in setOf("owner", "admin"))
-                        _status.update { it.copy(isAdmin = admin) }
-                        if (admin && running) listenMembers(ws)
+                        if (!running || workspaceId != ws) return@addOnCompleteListener
+                        val mDoc = if (m.isSuccessful) m.result else null
+                        if (mDoc == null || !mDoc.exists()) {
+                            fail("عضويتك غير موجودة في مساحة العمل أو تم سحبها")
+                            return@addOnCompleteListener
+                        }
+                        val role = mDoc.getString("role") ?: "member"
+                        val admin = role in setOf("owner", "admin")
+                        val resolvedAppRole = mDoc.getString("appRole")?.uppercase()?.takeIf { it in VALID_CLOUD_ROLES } ?: "ALL"
+                        val rawWells = (mDoc.get("allowedWellIds") as? List<*>)
+                            ?.mapNotNull { it as? String }
+                            ?: listOf("*")
+                        val normalizedWells = normalizeAllowedWellIds(rawWells)
+                        val hasAllWells = "*" in normalizedWells
+                        currentAppRole = resolvedAppRole
+                        currentAllowedWells = normalizedWells
+                        fullWellAccess = hasAllWells
+                        _status.update {
+                            it.copy(
+                                workspaceName = doc.getString("name"),
+                                isOwner = false,
+                                isAdmin = admin,
+                                appRole = resolvedAppRole,
+                                allowedWellIds = normalizedWells
+                            )
+                        }
+                        if (admin) listenMembers(ws)
+                        attachCollectionListeners(ws, normalizedWells, fullAccess = hasAllWells)
                     }
             }
         }
+    }
 
+    private fun attachCollectionListeners(ws: String, allowedWells: List<String>, fullAccess: Boolean) {
+        if (!running || workspaceId != ws) return
+        val filterWells = (allowedWells.filter { it != "*" }.take(9) + "*").distinct()
         cloudCollections.forEach { col ->
-            listeners += itemsRef(ws, col.name).addSnapshotListener(worker, MetadataChanges.INCLUDE) { snap, err ->
+            val query: Query = if (fullAccess) {
+                itemsRef(ws, col.name)
+            } else {
+                itemsRef(ws, col.name).whereIn("wellId", filterWells)
+            }
+            listeners += query.addSnapshotListener(worker, MetadataChanges.INCLUDE) { snap, err ->
                 if (!running || workspaceId != ws) return@addSnapshotListener
                 if (err != null) {
-                    fail(if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) "لا تملك صلاحية الوصول لبيانات مساحة العمل" else firestoreError(err))
+                    fail(if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) "لا تملك صلاحية الوصول لبيانات هذه البئر" else firestoreError(err))
                     return@addSnapshotListener
                 }
                 if (snap != null) onSnapshot(ws, col, snap)
@@ -479,7 +601,15 @@ class CloudSyncEngine(
         membersListener?.remove()
         membersListener = db().collection("workspaces").document(ws).collection("members")
             .addSnapshotListener(worker) { snap, _ ->
-                val members = snap?.documents.orEmpty().map { CloudMember(it.id, it.getString("role") ?: "member") }.sortedBy { it.email }
+                val members = snap?.documents.orEmpty().map { doc ->
+                    val rawWells = (doc.get("allowedWellIds") as? List<*>)?.mapNotNull { it as? String } ?: listOf("*")
+                    CloudMember(
+                        email = doc.id,
+                        role = doc.getString("role") ?: "member",
+                        appRole = doc.getString("appRole") ?: "ALL",
+                        allowedWellIds = normalizeAllowedWellIds(rawWells)
+                    )
+                }.sortedBy { it.email }
                 _status.update { it.copy(members = members) }
             }
     }
@@ -505,6 +635,9 @@ class CloudSyncEngine(
     /* ------------------------------ السحب من السحابة ------------------------------ */
 
     private fun onSnapshot(ws: String, col: CloudCollection<*>, snap: QuerySnapshot) {
+        if (snap.documentChanges.isNotEmpty()) {
+            flushFailures = 0
+        }
         for (change in snap.documentChanges) {
             val doc = change.document
             if (doc.metadata.hasPendingWrites()) continue
@@ -532,20 +665,34 @@ class CloudSyncEngine(
         scheduleFlush()
     }
 
+    private fun isRecordAllowedToPush(collection: String, record: CloudRecord): Boolean {
+        if (!roleCanWriteCollection(currentAppRole, collection)) return false
+        if (fullWellAccess || record.wellId == "*") return true
+        return record.wellId in currentAllowedWells
+    }
+
     /** أول لقطة من الخادم: دفع السجلات المحلية غير الموجودة سحابياً والتعديلات المحلية المعلّقة. */
     private fun reconcile(ws: String, col: CloudCollection<*>, snap: QuerySnapshot) {
         val state = repo.state.value
         val remoteKeys = snap.documents.mapNotNullTo(HashSet()) { it.getString("key") }
         val localKeys = col.keys(state)
-        val upserts = LinkedHashMap<String, String>()
+        val upserts = LinkedHashMap<String, CloudRecord>()
         localKeys.forEach { key ->
-            if (key !in remoteKeys || tag(col.name, key) in dirty) col.encode(state, key, json)?.let { upserts[key] = it }
+            val rec = col.encodeRecord(state, key, json) ?: return@forEach
+            val isDirty = tag(col.name, key) in dirty
+            if ((key !in remoteKeys || isDirty) && isRecordAllowedToPush(col.name, rec)) {
+                upserts[key] = rec
+            } else if (isDirty && !isRecordAllowedToPush(col.name, rec)) {
+                dirty -= tag(col.name, key)
+            }
         }
-        val deletes = dirty.asSequence()
-            .filter { it.startsWith(col.name + SEP) }
-            .map { it.substringAfter(SEP) }
-            .filter { it !in localKeys && it in remoteKeys }
-            .toList()
+        val deletes = if (col.allowDelete && roleCanWriteCollection(currentAppRole, col.name)) {
+            dirty.asSequence()
+                .filter { it.startsWith(col.name + SEP) }
+                .map { it.substringAfter(SEP) }
+                .filter { it !in localKeys && it in remoteKeys }
+                .toList()
+        } else emptyList()
         dirty.removeAll { it.startsWith(col.name + SEP) && it.substringAfter(SEP) !in localKeys && it.substringAfter(SEP) !in remoteKeys }
         if (upserts.isNotEmpty() || deletes.isNotEmpty()) push(ws, listOf(CollectionDelta(col.name, upserts, deletes)))
         else persistDirty()
@@ -595,34 +742,50 @@ class CloudSyncEngine(
 
     private fun onLocalCommit(prev: AppState, next: AppState) {
         val ws = workspaceId ?: return
-        val deltas = cloudCollections.mapNotNull { it.changes(prev, next, json) }
-        if (deltas.isEmpty()) return
-        deltas.forEach { d ->
+        val rawDeltas = cloudCollections.mapNotNull { it.changes(prev, next, json) }
+        if (rawDeltas.isEmpty()) return
+        val filteredDeltas = rawDeltas.mapNotNull { d ->
+            val allowedUpserts = d.upserts.filterValues { rec -> isRecordAllowedToPush(d.name, rec) }
+            val canDelete = byName[d.name]?.allowDelete == true && roleCanWriteCollection(currentAppRole, d.name)
+            val allowedDeletes = if (canDelete) d.deletes else emptyList()
+            if (allowedUpserts.isEmpty() && allowedDeletes.isEmpty()) null
+            else CollectionDelta(d.name, allowedUpserts, allowedDeletes)
+        }
+        if (filteredDeltas.isEmpty()) return
+        filteredDeltas.forEach { d ->
             d.upserts.keys.forEach { dirty += tag(d.name, it) }
-            if (byName[d.name]?.allowDelete == true) d.deletes.forEach { dirty += tag(d.name, it) }
+            d.deletes.forEach { dirty += tag(d.name, it) }
         }
         persistDirty()
-        if (running && auth().currentUser != null) push(ws, deltas)
+        if (running && auth().currentUser != null) push(ws, filteredDeltas)
     }
+
+    private fun containsCredentialLeak(rawJson: String): Boolean =
+        Regex("\"passwordHash\"\\s*:\\s*\"[^\"]+\"").containsMatchIn(rawJson) ||
+            Regex("\"sessionId\"\\s*:\\s*\"[^\"]+\"").containsMatchIn(rawJson) ||
+            Regex("\"isDeveloper\"\\s*:\\s*true").containsMatchIn(rawJson)
 
     private fun push(ws: String, deltas: List<CollectionDelta>) {
         val uid = auth().currentUser?.uid ?: return
         val device = runCatching { deviceId() }.getOrDefault("")
-        data class Op(val collection: String, val key: String, val raw: String?)
+        data class Op(val collection: String, val key: String, val record: CloudRecord?)
         val ops = deltas.flatMap { d ->
             val canDelete = byName[d.name]?.allowDelete == true
-            d.upserts.map { Op(d.name, it.key, it.value) } +
-                if (canDelete) d.deletes.map { Op(d.name, it, null) } else emptyList()
+            d.upserts.mapNotNull { (k, rec) ->
+                if (!isRecordAllowedToPush(d.name, rec) || containsCredentialLeak(rec.json)) null
+                else Op(d.name, k, rec)
+            } + if (canDelete && roleCanWriteCollection(currentAppRole, d.name)) d.deletes.map { Op(d.name, it, null) } else emptyList()
         }
         if (ops.isEmpty()) return
         ops.chunked(BATCH_LIMIT).forEach { chunk ->
             val batch = db().batch()
             chunk.forEach { op ->
                 val ref = itemsRef(ws, op.collection).document(cloudDocId(op.key))
-                if (op.raw == null) batch.delete(ref)
+                if (op.record == null) batch.delete(ref)
                 else batch.set(ref, mapOf(
                     "key" to op.key,
-                    "json" to op.raw,
+                    "wellId" to op.record.wellId,
+                    "json" to op.record.json,
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "updatedBy" to uid,
                     "deviceId" to device
@@ -654,8 +817,9 @@ class CloudSyncEngine(
         }
     }
 
+    /** حفظ فوري لصندوق الصادر على القرص عبر commit() داخل خيط العامل لمنع فقدان التعديلات عند إغلاق التطبيق. */
     private fun persistDirty() {
-        prefs.edit().putStringSet(KEY_DIRTY, HashSet(dirty)).apply()
+        prefs.edit().putStringSet(KEY_DIRTY, HashSet(dirty)).commit()
         _status.update { it.copy(pendingLocalChanges = dirty.size) }
     }
 
@@ -698,6 +862,52 @@ class CloudSyncEngine(
         private val ADMIN_PERMISSIONS = listOf("MANAGE_MEMBERS", "SYNC_READ", "SYNC_WRITE")
         private val MEMBER_PERMISSIONS = listOf("SYNC_READ", "SYNC_WRITE")
 
+        val INVITABLE_APP_ROLES = setOf(
+            "ALL", "MANAGER", "ACCOUNTANT", "TREASURER", "OPERATOR",
+            "DISTRIBUTOR", "AUDITOR", "STOREKEEPER", "BENEFICIARY"
+        )
+        val VALID_CLOUD_ROLES = INVITABLE_APP_ROLES + "OWNER"
+
+        fun normalizeAllowedWellIds(raw: List<String>): List<String> {
+            val cleaned = raw.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            return if (cleaned.isEmpty() || "*" in cleaned) listOf("*") else cleaned.take(9)
+        }
+
+        /** مصفوفة صلاحيات المزامنة على مستوى المجموعة لكل دور تشغيلي (تطابق firestore.rules حرفياً). */
+        fun roleCanWriteCollection(appRole: String, collection: String): Boolean {
+            if (appRole in setOf("OWNER", "ALL")) return true
+            if (collection in setOf("audit", "notifications", "deviceChangeRequests", "executedTransactions", "counters")) return true
+            return when (appRole) {
+                "MANAGER" -> collection in setOf(
+                    "wells", "users", "memberships", "invitations", "trustedDevices",
+                    "beneficiaries", "beneficiaryRegistrations", "suppliers", "inventoryItems",
+                    "vouchers", "expenses", "purchases", "stockMovements", "supplyOrders",
+                    "pettyCashFunds", "pettyCashRequests", "maintenanceRecords"
+                )
+                "ACCOUNTANT" -> collection in setOf(
+                    "suppliers", "inventoryItems", "vouchers", "expenses", "purchases",
+                    "stockMovements", "accountingEntries", "invoices", "statements",
+                    "supplyOrders", "pettyCashFunds", "pettyCashRequests", "pettyCashMovements"
+                )
+                "TREASURER" -> collection in setOf(
+                    "users", "memberships", "trustedDevices", "beneficiaries",
+                    "beneficiaryRegistrations", "waterRequests", "vouchers", "payments",
+                    "meterReadings", "shifts", "deposits", "expenses", "purchases",
+                    "supplyOrders", "pettyCashFunds", "pettyCashRequests",
+                    "pettyCashMovements", "accountingEntries"
+                )
+                "OPERATOR" -> collection in setOf(
+                    "vouchers", "pumpingSessions", "meterReadings", "maintenanceRecords",
+                    "equipmentStatuses", "operationReports", "pettyCashRequests", "pettyCashMovements"
+                )
+                "DISTRIBUTOR" -> collection in setOf("vouchers", "deliveries")
+                "STOREKEEPER" -> collection in setOf("suppliers", "inventoryItems", "purchases", "stockMovements", "vouchers")
+                "AUDITOR" -> collection in setOf("auditNotes", "auditReports")
+                "BENEFICIARY" -> collection in setOf("waterRequests")
+                else -> false
+            }
+        }
+
         fun sanitizeWorkspaceId(raw: String): String =
             SecurityManager.sanitizeInviteCode(raw)
 
@@ -729,7 +939,7 @@ class CloudSyncEngine(
 
         fun mapFirestoreError(t: Throwable): String = when {
             t is FirebaseFirestoreException && t.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                "تم رفض العملية من قواعد الأمان في Firestore — تأكد من نشر firestore.rules وتأكيد البريد الإلكتروني"
+                "تم رفض العملية من قواعد الأمان في Firestore — تأكد من نشر firestore.rules وتأكيد البريد الإلكتروني وصلاحية البئر"
             t is FirebaseFirestoreException && t.code == FirebaseFirestoreException.Code.UNAVAILABLE ->
                 "الخادم غير متاح حالياً — ستتم المزامنة عند عودة الاتصال"
             else -> t.message ?: "خطأ في Firestore"

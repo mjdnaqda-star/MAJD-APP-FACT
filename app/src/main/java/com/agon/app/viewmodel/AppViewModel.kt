@@ -70,7 +70,13 @@ class AppViewModel @JvmOverloads constructor(
     fun cloudSignOut(onDone: (String?) -> Unit) = cloudAction(onDone) { signOut() }
     fun cloudCreateWorkspace(name: String, onDone: (String?) -> Unit) = cloudAction(onDone) { createWorkspace(name) }
     fun cloudJoinWorkspace(id: String, onDone: (String?) -> Unit) = cloudAction(onDone) { joinWorkspace(id) }
-    fun cloudAddMember(email: String, admin: Boolean, onDone: (String?) -> Unit) = cloudAction(onDone) { addMember(email, admin) }
+    fun cloudAddMember(
+        email: String,
+        admin: Boolean,
+        appRole: String = "ALL",
+        allowedWellIds: List<String> = listOf("*"),
+        onDone: (String?) -> Unit
+    ) = cloudAction(onDone) { addMember(email, admin, appRole, allowedWellIds) }
     fun cloudRemoveMember(email: String, onDone: (String?) -> Unit) = cloudAction(onDone) { removeMember(email) }
 
     fun showToast(msg: String?) { _toast.value = msg }
@@ -130,10 +136,30 @@ class AppViewModel @JvmOverloads constructor(
     )
     private fun notify(title: String, body: String, roles: List<Role>, refId: String = "") =
         AppNotification(uid("N"), wellId, roles.map { it.name }, title, body, nowMillis(), refId = refId)
-    private fun nextNo(well: String, kind: String, counters: Map<String, Long>): Pair<String, Map<String, Long>> {
-        val key = "$well|$kind"
-        val n = (counters[key] ?: 0L) + 1L
-        return Pair("$well-$kind-${n.toString().padStart(6, '0')}", counters + (key to n))
+    private fun nextNo(
+        well: String,
+        kind: String,
+        counters: Map<String, Long>,
+        existingState: AppState = state.value
+    ): Pair<String, Map<String, Long>> {
+        val tag = SecurityManager.shortDeviceTag(currentDeviceId)
+        val key = if (tag.isNotEmpty()) "$well|$kind|$tag" else "$well|$kind"
+        val prefix = if (tag.isNotEmpty()) "$well-$kind-$tag" else "$well-$kind"
+        var n = (counters[key] ?: 0L) + 1L
+        var candidate: String
+        while (true) {
+            candidate = "$prefix-${n.toString().padStart(6, '0')}"
+            val exists = existingState.vouchers.any { it.number == candidate } ||
+                existingState.payments.any { it.number == candidate } ||
+                existingState.deliveries.any { it.number == candidate } ||
+                existingState.expenses.any { it.number == candidate } ||
+                existingState.purchases.any { it.number == candidate } ||
+                existingState.invoices.any { it.number == candidate } ||
+                existingState.supplyOrders.any { it.number == candidate }
+            if (!exists) break
+            n++
+        }
+        return Pair(candidate, counters + (key to n))
     }
 
     fun clearBlockedDevicePrompt() {
@@ -767,7 +793,7 @@ class AppViewModel @JvmOverloads constructor(
         val baseRef = linkedBase?.let { " · مرجع السند الأصلي: ${it.number} (${it.id})" } ?: ""
 
         val ok = repo.transactGuarded(VoucherExecution.keyFor(id), state.value.actor(), Res.WATER_VOUCHER, Cap.APPROVE, wid) { s ->
-            val (no, counters) = nextNo(well.code, type.name, s.counters)
+            val (no, counters) = nextNo(well.code, type.name, s.counters, s)
             val detail = buildString {
                 append("الطريقة: ${well.saleMethod.label()}")
                 if (well.saleMethod != SaleMethod.QUANTITY) append(" · المدة: $duration")
@@ -901,7 +927,7 @@ class AppViewModel @JvmOverloads constructor(
         val now = nowMillis()
         val reqRole = approverRoleFor(type, role)
         repo.mutate { s ->
-            val (no, counters) = nextNo(well.code, type.name, s.counters)
+            val (no, counters) = nextNo(well.code, type.name, s.counters, s)
             val v = Voucher(
                 id = id, number = no, wellId = wid, orgId = well.orgId, type = type,
                 beneficiaryId = beneficiaryId, beneficiaryName = beneficiaryName.trim(),
@@ -1263,11 +1289,11 @@ class AppViewModel @JvmOverloads constructor(
         val actor = state.value.actor()
         val now = nowMillis()
         val deliveryId = uid("D")
-        val (deliveryNo, _) = nextNo(currentWell?.code ?: "W", "DLV", state.value.counters)
+        val (deliveryNo, _) = nextNo(currentWell?.code ?: "W", "DLV", state.value.counters, state.value)
         val preview = DeliveryExecution.apply(state.value, actor, voucherId, qty, responsible, note, deliveryId, deliveryNo, now)
         if (preview is DeliveryOutcome.Denied) return preview.reason
         val ok = repo.transactGuarded(DeliveryExecution.deliveryKey(deliveryNo), actor, Res.DELIVERY, Cap.CREATE, v.wellId) { s ->
-            val (no, counters) = nextNo(currentWell?.code ?: "W", "DLV", s.counters)
+            val (no, counters) = nextNo(currentWell?.code ?: "W", "DLV", s.counters, s)
             when (val step = DeliveryExecution.apply(s, actor, voucherId, qty, responsible, note, deliveryId, no, now)) {
                 is DeliveryOutcome.Success -> step.state.copy(counters = counters)
                 is DeliveryOutcome.Denied -> s
@@ -1285,7 +1311,7 @@ class AppViewModel @JvmOverloads constructor(
     private fun approval() = Approval(session?.userId ?: "-", actorName, nowMillis())
     private fun buildDisbursementVoucher(st: AppState, wid: String, amount: Long, name: String, method: PaymentMethod, refId: String): Pair<Voucher, Map<String, Long>> {
         val well = st.wells.firstOrNull { it.id == wid }
-        val (no, counters) = nextNo(well?.code ?: "W", "DIS", st.counters)
+        val (no, counters) = nextNo(well?.code ?: "W", "DIS", st.counters, st)
         val v = Voucher(uid("V"), no, wid, well?.orgId ?: "", VoucherType.DISBURSEMENT, null, name,
             amount, 0L, 0L, well?.currency ?: Currency.YER, method, 1, well?.unitName ?: "",
             well?.pricePerUnit ?: 0L, well?.energy ?: EnergyType.DIESEL, well?.saleMethod ?: SaleMethod.QUANTITY,
@@ -1423,7 +1449,7 @@ class AppViewModel @JvmOverloads constructor(
             val newId = uid("I")
             val items = if (existing != null) s.inventoryItems.map { if (it.id == existing.id) it.copy(qty = it.qty + qty) else it }
                 else s.inventoryItems + InventoryItem(newId, p.wellId, itemName, p.unit, qty, 0, "المخزن الرئيسي")
-            val (no, counters) = nextNo(currentWell?.code ?: "W", "RCV", s.counters)
+            val (no, counters) = nextNo(currentWell?.code ?: "W", "RCV", s.counters, s)
             val fullReceived = p.receivedQty + qty >= p.qty
             val nextIds = if (fullReceived && p.voucherId != null) s.executedTransactionIds + VoucherExecution.receiveKey(p.voucherId) else s.executedTransactionIds
             s.copy(
@@ -2081,13 +2107,16 @@ class AppViewModel @JvmOverloads constructor(
         val wid = wellId ?: return "اختر البئر"
         val actor = state.value.actor()
         val id = uid("INV")
-        val (no, counters) = nextNo(currentWell?.code ?: "W", "FAC", state.value.counters)
-        repo.mutate { st -> st.copy(
-            invoices = st.invoices + Invoice(id, wid, no, party.trim(), amount,
-                currentWell?.currency ?: Currency.YER, description.trim(), actor.id, actor.name,
-                nowMillis(), listOfNotNull(attachment.trim().takeIf { it.isNotBlank() })),
-            counters = counters,
-            audit = st.audit + audit("إصدار فاتورة", "فاتورة", id, "$no · ${formatMoney(amount)}", wid)) }
+        repo.mutate { st ->
+            val (no, counters) = nextNo(currentWell?.code ?: "W", "FAC", st.counters, st)
+            st.copy(
+                invoices = st.invoices + Invoice(id, wid, no, party.trim(), amount,
+                    currentWell?.currency ?: Currency.YER, description.trim(), actor.id, actor.name,
+                    nowMillis(), listOfNotNull(attachment.trim().takeIf { it.isNotBlank() })),
+                counters = counters,
+                audit = st.audit + audit("إصدار فاتورة", "فاتورة", id, "$no · ${formatMoney(amount)}", wid)
+            )
+        }
         return null
     }
 
@@ -2224,7 +2253,7 @@ class AppViewModel @JvmOverloads constructor(
         val wid = wellId ?: return "اختر البئر"
         val actor = state.value.actor(); val id = uid("SO")
         repo.mutate { st ->
-            val (no, counters) = nextNo(currentWell?.code ?: "W", "SUP", st.counters)
+            val (no, counters) = nextNo(currentWell?.code ?: "W", "SUP", st.counters, st)
             st.copy(
                 supplyOrders = st.supplyOrders + SupplyOrder(id, wid, no, amount,
                     currentWell?.currency ?: Currency.YER, purpose.trim(), actor.id, actor.name, nowMillis()),

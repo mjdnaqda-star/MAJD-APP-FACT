@@ -3,6 +3,8 @@ package com.agon.app.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,7 +54,7 @@ fun CloudSyncCard(vm: AppViewModel) {
                 Text("أرسلنا رابط تفعيل إلى ${status.email.orEmpty()}. افتح الرابط ثم اضغط \"تحققت من بريدي\".", style = MaterialTheme.typography.bodyMedium)
                 PrimaryButton("تحققت من بريدي", { run { vm.cloudCheckVerification(it) } }, enabled = !busy, icon = Icons.Default.MarkEmailRead)
                 SecondaryButton("إعادة إرسال رابط التفعيل", { run { vm.cloudResendVerification { e -> it(e ?: "تم إرسال رابط جديد") } } }, enabled = !busy, icon = Icons.Default.Email)
-                SecondaryButton("تسجيل الخروج من الحساب السحابي", { run { vm.cloudSignOut(it) } }, enabled = !busy, icon = Icons.Default.Logout)
+                SecondaryButton("تسجيل الخروج من الحساب السحابي", { run { vm.cloudSignOut(it) } }, enabled = !busy, icon = Icons.AutoMirrored.Filled.Logout)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val errText = message ?: status.error
                 errText?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -119,13 +121,25 @@ fun CloudSyncCard(vm: AppViewModel) {
                 if (status.phase == CloudPhase.ERROR) {
                     SecondaryButton("إعادة المحاولة", { run { vm.cloudCheckVerification(it) } }, enabled = !busy, icon = Icons.Default.Refresh)
                 }
-                if (status.isAdmin) MembersSection(
-                    members = status.members,
-                    currentEmail = status.email.orEmpty(),
-                    busy = busy,
-                    onAdd = { e, admin -> run { vm.cloudAddMember(e, admin, it) } },
-                    onRemove = { e -> run { vm.cloudRemoveMember(e, it) } }
+                InfoRow("دور المزامنة السحابي", cloudRoleLabelAr(status.appRole))
+                InfoRow(
+                    "الآبار المصرح بها سحابياً",
+                    if (status.allowedWellIds.isEmpty() || "*" in status.allowedWellIds) "جميع الآبار"
+                    else status.allowedWellIds.joinToString("، ")
                 )
+                if (status.isAdmin) {
+                    val wellsState by vm.state.collectAsState()
+                    MembersSection(
+                        members = status.members,
+                        wells = wellsState.wells,
+                        currentEmail = status.email.orEmpty(),
+                        busy = busy,
+                        onAdd = { e, admin, appRole, wellIds ->
+                            run { vm.cloudAddMember(e, admin, appRole, wellIds, it) }
+                        },
+                        onRemove = { e -> run { vm.cloudRemoveMember(e, it) } }
+                    )
+                }
                 SecondaryButton("فصل هذا الجهاز عن السحابة", { run { vm.cloudSignOut(it) } }, enabled = !busy, icon = Icons.Default.CloudOff)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -196,7 +210,7 @@ internal fun CloudSignedOutForm(
                 },
                 modifier = Modifier.weight(1f).testTag("btn_cloud_sign_in"),
                 enabled = !busy,
-                icon = Icons.Default.Login
+                icon = Icons.AutoMirrored.Filled.Login
             )
             SecondaryButton(
                 "حساب جديد",
@@ -333,17 +347,43 @@ internal fun CloudWorkspaceForm(
     }
 }
 
+private fun cloudRoleLabelAr(code: String): String = when (code.uppercase()) {
+    "OWNER" -> "مالك المساحة (كل الصلاحيات)"
+    "ALL" -> "جميع الأدوار"
+    "MANAGER" -> "المدير"
+    "TREASURER" -> "أمين الصندوق"
+    "ACCOUNTANT" -> "المحاسب"
+    "OPERATOR" -> "موظف التشغيل"
+    "DISTRIBUTOR" -> "الموزع"
+    "STOREKEEPER" -> "أمين المخزن"
+    "AUDITOR" -> "المدقق"
+    "BENEFICIARY" -> "المستفيد"
+    else -> code
+}
+
 @Composable
 private fun MembersSection(
     members: List<com.agon.app.data.cloud.CloudMember>,
+    wells: List<com.agon.app.data.Well>,
     currentEmail: String,
     busy: Boolean,
-    onAdd: (String, Boolean) -> Unit,
+    onAdd: (String, Boolean, String, List<String>) -> Unit,
     onRemove: (String) -> Unit
 ) {
     val focusManager = LocalFocusManager.current
     var email by remember { mutableStateOf("") }
     var admin by remember { mutableStateOf(false) }
+    val roleOptions = listOf("ALL", "TREASURER", "ACCOUNTANT", "MANAGER", "OPERATOR", "DISTRIBUTOR", "STOREKEEPER", "AUDITOR", "BENEFICIARY")
+    var selectedRole by remember { mutableStateOf("ALL") }
+    val allWellsOption = "جميع الآبار"
+    val wellLabels = remember(wells) { listOf(allWellsOption) + wells.map { "${it.name} (${it.code})" } }
+    var selectedWellLabel by remember(wells) { mutableStateOf(allWellsOption) }
+    val selectedWellIds: List<String> = remember(selectedWellLabel, wells) {
+        if (selectedWellLabel == allWellsOption) listOf("*")
+        else listOfNotNull(wells.firstOrNull { "${it.name} (${it.code})" == selectedWellLabel }?.id)
+            .ifEmpty { listOf("*") }
+    }
+
     HorizontalDivider()
     SectionTitle("الأعضاء المصرح لهم بالمزامنة", Icons.Default.Group)
     AppTextField(
@@ -357,12 +397,28 @@ private fun MembersSection(
         onImeAction = {
             focusManager.clearFocus()
             if (!busy && email.isNotBlank()) {
-                onAdd(email, admin)
+                onAdd(email, admin, selectedRole, selectedWellIds)
                 email = ""
                 admin = false
             }
         },
         autoCorrect = false
+    )
+    if (wells.isNotEmpty()) {
+        Text("نطاق البئر المصرّح به:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ChipSelector(
+            items = wellLabels,
+            selected = selectedWellLabel,
+            onSelect = { selectedWellLabel = it }
+        )
+    }
+    Text("دور العضو في المزامنة:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    ChipSelector(
+        items = roleOptions.map(::cloudRoleLabelAr),
+        selected = cloudRoleLabelAr(selectedRole),
+        onSelect = { label ->
+            selectedRole = roleOptions.firstOrNull { cloudRoleLabelAr(it) == label } ?: "ALL"
+        }
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text("صلاحية إدارة الأعضاء", style = MaterialTheme.typography.bodyMedium)
@@ -372,7 +428,7 @@ private fun MembersSection(
         "إضافة عضو",
         {
             focusManager.clearFocus()
-            onAdd(email, admin)
+            onAdd(email, admin, selectedRole, selectedWellIds)
             email = ""
             admin = false
         },
@@ -381,15 +437,17 @@ private fun MembersSection(
     )
     if (members.isEmpty()) Text("لا يوجد أعضاء بعد غير المالك.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     members.forEach { m ->
-        val roleLabel = when (m.role) {
+        val baseRole = when (m.role) {
             "owner" -> "مالك المساحة"
             "admin" -> "مدير أعضاء"
             else -> "عضو"
         }
+        val wellsDesc = if ("*" in m.allowedWellIds || m.allowedWellIds.isEmpty()) "جميع الآبار" else m.allowedWellIds.joinToString("، ")
+        val summary = "$baseRole · ${cloudRoleLabelAr(m.appRole)} · $wellsDesc"
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(m.email, style = MaterialTheme.typography.bodyMedium)
-                Text(roleLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (m.role != "owner" && !m.email.equals(currentEmail, ignoreCase = true)) {
                 IconButton(onClick = { onRemove(m.email) }, enabled = !busy) {

@@ -43,10 +43,25 @@ data class UserProfileStatement(
 
 object BeneficiaryExecution {
 
-    fun nextCounter(state: AppState, key: String, prefix: String): Pair<Map<String, Long>, String> {
-        val nextNum = (state.counters[key] ?: 0L) + 1L
-        val updated = state.counters + (key to nextNum)
-        val formatted = "$prefix-" + nextNum.toString().padStart(4, '0')
+    fun nextCounter(
+        state: AppState,
+        key: String,
+        prefix: String,
+        deviceId: String = state.session?.deviceId.orEmpty()
+    ): Pair<Map<String, Long>, String> {
+        val deviceTag = SecurityManager.shortDeviceTag(deviceId)
+        val counterKey = if (deviceTag.isNotEmpty() && !key.endsWith("|$deviceTag")) "$key|$deviceTag" else key
+        val effectivePrefix = if (deviceTag.isNotEmpty()) "$prefix-$deviceTag" else prefix
+        var nextNum = (state.counters[counterKey] ?: 0L) + 1L
+        var formatted: String
+        while (true) {
+            formatted = "$effectivePrefix-" + nextNum.toString().padStart(4, '0')
+            val collision = state.waterRequests.any { it.requestNumber == formatted } ||
+                state.vouchers.any { it.number == formatted }
+            if (!collision) break
+            nextNum++
+        }
+        val updated = state.counters + (counterKey to nextNum)
         return updated to formatted
     }
 

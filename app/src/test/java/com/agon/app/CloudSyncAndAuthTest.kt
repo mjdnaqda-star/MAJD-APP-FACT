@@ -401,11 +401,20 @@ class CloudSyncAndAuthTest {
         assertEquals("يجب تغطية كل المجموعات الـ 38 في المزامنة السحابية", 38, cloudCollections.size)
         assertEquals("يجب أن تنتج فروقات لكل الـ 38 مجموعة عند امتلائها", 38, deltas.size)
 
+        // التحقق من عدم تسريب أي passwordHash أو sessionId أو isDeveloper:true إلى السحابة
+        val usersDelta = deltas.first { it.name == "users" }
+        assertTrue(usersDelta.upserts.values.all { it.wellId == "*" })
+        assertTrue(usersDelta.upserts.values.none { it.json.contains(STAFF_PASSWORD_HASH) })
+        assertTrue(usersDelta.upserts.values.none { it.json.contains("\"isDeveloper\":true") })
+        val regDelta = deltas.first { it.name == "beneficiaryRegistrations" }
+        assertTrue(regDelta.upserts.values.all { it.wellId == WELL_ID })
+        assertTrue(regDelta.upserts.values.none { it.json.contains(STAFF_PASSWORD_HASH) })
+
         // المحاكاة الحرفية لتطبيق CloudSyncEngine على الجهاز الثاني (Room B)
         val ok = repoB.applyRemote { st ->
             deltas.fold(st) { acc, d ->
                 val col = cloudCollections.first { it.name == d.name }
-                col.applyRemote(acc, d.upserts, d.deletes.toSet(), json)
+                col.applyRemote(acc, d.upserts.mapValues { it.value.json }, d.deletes.toSet(), json)
             }
         }
         assertTrue("تطبيق المزامنة السحابية على Room الجهاز الثاني يجب أن ينجح", ok)
@@ -416,6 +425,7 @@ class CloudSyncAndAuthTest {
         assertEquals(1, b.organizations.size)
         assertEquals(1, b.wells.size)
         assertEquals(8, b.users.size)
+        assertTrue("يجب ألا تنتقل بصمات كلمات المرور عبر المزامنة السحابية", b.users.all { it.passwordHash.isEmpty() })
         assertEquals(8, b.memberships.size)
         assertEquals(1, b.vouchers.size)
         assertEquals(1, b.payments.size)
@@ -471,7 +481,7 @@ class CloudSyncAndAuthTest {
                 repoB.applyRemote { st ->
                     deltas.fold(st) { acc, d ->
                         val col = cloudCollections.first { it.name == d.name }
-                        col.applyRemote(acc, d.upserts, d.deletes.toSet(), json)
+                        col.applyRemote(acc, d.upserts.mapValues { it.value.json }, d.deletes.toSet(), json)
                     }
                 }
             )
@@ -530,10 +540,18 @@ class CloudSyncAndAuthTest {
         assertTrue(
             repoB.applyRemote { st ->
                 deltas.fold(st) { acc, d ->
-                    cloudCollections.first { it.name == d.name }.applyRemote(acc, d.upserts, d.deletes.toSet(), json)
+                    cloudCollections.first { it.name == d.name }.applyRemote(
+                        acc, d.upserts.mapValues { it.value.json }, d.deletes.toSet(), json
+                    )
                 }
             }
         )
+
+        // التحقق من أن المزامنة السحابية لم تنقل أي passwordHash؛ ثم تهيئة اعتماد الدخول المحلي على الجهاز B
+        assertTrue(repoB.state.value.users.all { it.passwordHash.isEmpty() })
+        repoB.mutate { st ->
+            st.copy(users = st.users.map { if (it.id == "U-TRS") it.copy(passwordHash = STAFF_PASSWORD_HASH) else it })
+        }
 
         val vmB = AppViewModel(app, repoB)
         assertNull(vmB.login("0500000003", "123456")) // أمين صندوق البئر W-001 فقط
@@ -550,5 +568,208 @@ class CloudSyncAndAuthTest {
             repoB.state.value, repoB.state.value.actor(), Res.WATER_VOUCHER, Cap.APPROVE, wellBId
         )
         assertTrue(crossWellCheck is PolicyResult.Denied)
+    }
+
+    @Test(timeout = 30_000)
+    fun cloudSerializationStripsSecretsAndPreservesLocalCredentialsOnRemoteMerge() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+        val localState = seededTestState().copy(
+            users = seededTestState().users + User(
+                id = "U-LOCAL-DEV",
+                name = "مستخدم محلي",
+                phone = "0508887766",
+                loginId = "local@water.sys",
+                passwordHash = STAFF_PASSWORD_HASH,
+                isDeveloper = true,
+                createdAt = 50L
+            ),
+            audit = listOf(
+                AuditEntry(
+                    id = "AUD-SEC-1", actorId = "U-TRS", actorName = "أمين الصندوق",
+                    action = "دخول", entity = "جلسة", entityId = "U-TRS",
+                    wellId = WELL_ID, at = 51L, sessionId = "SID-SENSITIVE-TOKEN"
+                )
+            )
+        )
+
+        val deltas = cloudCollections.mapNotNull { it.changes(initialState(), localState, json) }
+        val usersDelta = deltas.first { it.name == "users" }
+        val devRecord = usersDelta.upserts.getValue("U-LOCAL-DEV")
+        assertEquals("*", devRecord.wellId)
+        assertFalse(devRecord.json.contains(STAFF_PASSWORD_HASH))
+        assertFalse(devRecord.json.contains("\"isDeveloper\":true"))
+        assertTrue(devRecord.json.contains("\"passwordHash\":\"\""))
+
+        val auditDelta = deltas.first { it.name == "audit" }
+        val auditRecord = auditDelta.upserts.getValue("AUD-SEC-1")
+        assertEquals(WELL_ID, auditRecord.wellId)
+        assertFalse(auditRecord.json.contains("SID-SENSITIVE-TOKEN"))
+        assertTrue(auditRecord.json.contains("\"sessionId\":\"\""))
+
+        // دمج تحديث سحابي للمستخدم (مثلاً تغيير الاسم من جهاز آخر) يجب أن يحافظ على passwordHash المحلي
+        val updatedRemoteJson = devRecord.json.replace("مستخدم محلي", "مستخدم محدّث سحابياً")
+        val usersCol = cloudCollections.first { it.name == "users" }
+        val mergedState = usersCol.applyRemote(
+            localState,
+            mapOf("U-LOCAL-DEV" to updatedRemoteJson),
+            emptySet(),
+            json
+        )
+        val mergedUser = mergedState.users.first { it.id == "U-LOCAL-DEV" }
+        assertEquals("مستخدم محدّث سحابياً", mergedUser.name)
+        assertEquals(STAFF_PASSWORD_HASH, mergedUser.passwordHash)
+        assertTrue(mergedUser.isDeveloper)
+    }
+
+    @Test(timeout = 30_000)
+    fun concurrentOfflineVouchersAndRequestsFromTwoDevicesSyncWithoutNumberCollisionOrDuplicates() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+        val secPrefs = context.getSharedPreferences("water_device_identity", Context.MODE_PRIVATE)
+
+        // جهاز A برمز جهاز ثابت
+        secPrefs.edit().putString("install_device_token", "DEVT-PHONE-AAAA1111").commit()
+        val repoA = newRepo("concA")
+        repoA.mutate { seededTestState() }
+        val vmA = AppViewModel(app, repoA)
+        assertNull(vmA.login("0500000003", "123456"))
+        val resA = vmA.createAndApproveWaterVoucher(VoucherType.WATER, "B-BEN", "مستفيد الاختبار", PaymentMethod.CASH, "1")
+        assertTrue(resA.isSuccess)
+        val vA = resA.getOrThrow()
+        assertNull(vmA.recordPayment(vA.id, "B-BEN", null, null, null, "250", "دفعة جهاز A"))
+        vmA.logout()
+        assertNull(vmA.login("0500000008", "123456"))
+        val reqOutA = BeneficiaryExecution.createWaterOrderRequest(
+            state = repoA.state.value,
+            actor = repoA.state.value.actor(),
+            requestType = WaterRequestType.WATER,
+            linkedVoucherId = null,
+            qtyDecimalInput = "1",
+            durationMinutes = 0L,
+            liters = 0L,
+            paymentMethod = PaymentMethod.DEFERRED,
+            notes = "طلب جهاز A",
+            now = nowMillis()
+        ) as BeneficiaryOutcome.Success
+        repoA.mutate { reqOutA.state }
+
+        // جهاز B منفصل دون اتصال يبدأ من الحالة الابتدائية نفسها وبرمز جهاز مختلف
+        secPrefs.edit().putString("install_device_token", "DEVT-PHONE-BBBB2222").commit()
+        val repoB = newRepo("concB")
+        repoB.mutate { seededTestState() }
+        val vmB = AppViewModel(app, repoB)
+        assertNull(vmB.login("0500000003", "123456"))
+        val resB = vmB.createAndApproveWaterVoucher(VoucherType.WATER, "B-BEN", "مستفيد الاختبار", PaymentMethod.CASH, "1")
+        assertTrue(resB.isSuccess)
+        val vB = resB.getOrThrow()
+        assertNull(vmB.recordPayment(vB.id, "B-BEN", null, null, null, "300", "دفعة جهاز B"))
+        vmB.logout()
+        assertNull(vmB.login("0500000008", "123456"))
+        val reqOutB = BeneficiaryExecution.createWaterOrderRequest(
+            state = repoB.state.value,
+            actor = repoB.state.value.actor(),
+            requestType = WaterRequestType.WATER,
+            linkedVoucherId = null,
+            qtyDecimalInput = "2",
+            durationMinutes = 0L,
+            liters = 0L,
+            paymentMethod = PaymentMethod.DEFERRED,
+            notes = "طلب جهاز B",
+            now = nowMillis()
+        ) as BeneficiaryOutcome.Success
+        repoB.mutate { reqOutB.state }
+
+        // أرقام السندات والطلبات يجب أن تكون مختلفة تماماً بين الجهازين رغم عملهما دون اتصال ومن العداد 0
+        assertNotEquals("رقم سند الجهاز A و B يجب أن يختلفا", vA.number, vB.number)
+        val reqA = repoA.state.value.waterRequests.single()
+        val reqB = repoB.state.value.waterRequests.single()
+        assertNotEquals("رقم طلب الجهاز A و B يجب أن يختلفا", reqA.requestNumber, reqB.requestNumber)
+
+        val base = seededTestState()
+        val deltasA = cloudCollections.mapNotNull { it.changes(base, repoA.state.value, json) }
+        val deltasB = cloudCollections.mapNotNull { it.changes(base, repoB.state.value, json) }
+
+        // مزامنة الجهاز A -> B ثم B -> A داخل Room SQLite الحقيقية
+        assertTrue(
+            repoB.applyRemote { st ->
+                deltasA.fold(st) { acc, d ->
+                    cloudCollections.first { it.name == d.name }.applyRemote(
+                        acc, d.upserts.mapValues { it.value.json }, d.deletes.toSet(), json
+                    )
+                }
+            }
+        )
+        assertTrue(
+            repoA.applyRemote { st ->
+                deltasB.fold(st) { acc, d ->
+                    cloudCollections.first { it.name == d.name }.applyRemote(
+                        acc, d.upserts.mapValues { it.value.json }, d.deletes.toSet(), json
+                    )
+                }
+            }
+        )
+
+        runBlocking {
+            repoA.reloadFromDatabase()
+            repoB.reloadFromDatabase()
+        }
+
+        // كلا الجهازين يملكان نفس مجموع السندات والمدفوعات والطلبات بلا أي تعارض UNIQUE أو فقدان أو تكرار
+        assertEquals(2, repoA.state.value.vouchers.size)
+        assertEquals(2, repoB.state.value.vouchers.size)
+        assertEquals(2, repoA.state.value.payments.size)
+        assertEquals(2, repoB.state.value.payments.size)
+        assertEquals(2, repoA.state.value.waterRequests.size)
+        assertEquals(2, repoB.state.value.waterRequests.size)
+        assertEquals(
+            repoA.state.value.vouchers.map { it.number }.toSet(),
+            repoB.state.value.vouchers.map { it.number }.toSet()
+        )
+    }
+
+    @Test(timeout = 20_000)
+    fun outboxPersistsPendingOperationsAcrossSyncEngineRestart() {
+        context.getSharedPreferences("cloud_sync_state", Context.MODE_PRIVATE).edit().clear().commit()
+        val repo = newRepo("outbox")
+        repo.mutate { seededTestState() }
+
+        val engine1 = CloudSyncEngine(context, repo) { "DEV-OUTBOX-1" }
+        engine1.attachWorkspaceForTest("WS-OUTBOX01")
+        engine1.bindRepositoryObserver()
+
+        val vm = AppViewModel(app, repo)
+        assertNull(vm.login("0500000003", "123456"))
+        val res = vm.createAndApproveWaterVoucher(VoucherType.WATER, "B-BEN", "مستفيد الاختبار", PaymentMethod.CASH, "1")
+        assertTrue(res.isSuccess)
+        val createdVoucherId = res.getOrThrow().id
+        engine1.flushWorkerForTest()
+
+        val pendingBeforeRestart = engine1.pendingDirtyKeysSnapshot()
+        assertTrue("يجب تسجيل السند في صندوق الصادر قبل الإغلاق", pendingBeforeRestart.any { it.endsWith(createdVoucherId) })
+        assertTrue(engine1.status.value.pendingLocalChanges > 0)
+        engine1.shutdown()
+
+        // محاكاة إعادة تشغيل التطبيق بإنشاء CloudSyncEngine جديد على نفس Context
+        val engine2 = CloudSyncEngine(context, repo) { "DEV-OUTBOX-1" }
+        val pendingAfterRestart = engine2.pendingDirtyKeysSnapshot()
+        assertEquals(pendingBeforeRestart, pendingAfterRestart)
+        assertTrue(pendingAfterRestart.any { it.endsWith(createdVoucherId) })
+        engine2.shutdown()
+    }
+
+    @Test
+    fun cloudRoleWriteMatrixMatchesOperationalBoundaries() {
+        assertTrue(CloudSyncEngine.roleCanWriteCollection("OWNER", "organizations"))
+        assertTrue(CloudSyncEngine.roleCanWriteCollection("OWNER", "payments"))
+        assertTrue(CloudSyncEngine.roleCanWriteCollection("TREASURER", "vouchers"))
+        assertTrue(CloudSyncEngine.roleCanWriteCollection("TREASURER", "payments"))
+        assertFalse(CloudSyncEngine.roleCanWriteCollection("TREASURER", "deliveries"))
+        assertFalse(CloudSyncEngine.roleCanWriteCollection("TREASURER", "wells"))
+        assertTrue(CloudSyncEngine.roleCanWriteCollection("DISTRIBUTOR", "deliveries"))
+        assertFalse(CloudSyncEngine.roleCanWriteCollection("DISTRIBUTOR", "payments"))
+        assertTrue(CloudSyncEngine.roleCanWriteCollection("AUDITOR", "auditNotes"))
+        assertFalse(CloudSyncEngine.roleCanWriteCollection("AUDITOR", "vouchers"))
+        assertFalse(CloudSyncEngine.roleCanWriteCollection("AUDITOR", "payments"))
+        assertTrue(CloudSyncEngine.roleCanWriteCollection("BENEFICIARY", "waterRequests"))
+        assertFalse(CloudSyncEngine.roleCanWriteCollection("BENEFICIARY", "vouchers"))
     }
 }

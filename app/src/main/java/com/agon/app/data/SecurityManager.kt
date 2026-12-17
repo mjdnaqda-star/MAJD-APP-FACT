@@ -133,6 +133,13 @@ object SecurityManager {
         return generated
     }
 
+    /** معرّف جهاز مختصر ثابت (4 محارف Hex) لعزل تسلسل الأرقام والعدادات بين الأجهزة دون اتصال. */
+    fun shortDeviceTag(deviceId: String): String {
+        val clean = normalizeDigits(deviceId).trim()
+        if (clean.isBlank()) return ""
+        return hash(clean).take(4).uppercase()
+    }
+
     fun deviceLabel(): String = listOfNotNull(
         Build.MANUFACTURER?.takeIf { it.isNotBlank() },
         Build.MODEL?.takeIf { it.isNotBlank() }
