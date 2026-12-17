@@ -16,8 +16,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.agon.app.data.InviteLinks
 import com.agon.app.data.Role
 import com.agon.app.data.Routes
+import com.agon.app.data.SecurityManager
+import com.agon.app.data.cloud.CloudPhase
+import com.agon.app.data.cloud.ServerInvitePreview
+import com.agon.app.data.formatTime
 import com.agon.app.data.label
 import com.agon.app.data.landingRouteFor
 import com.agon.app.ui.components.*
@@ -32,6 +37,7 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
     val isLoggingIn by vm.isLoggingIn.collectAsState()
     val blockedUserId by vm.blockedDeviceUserId.collectAsState()
     val blockedReason by vm.blockedDeviceReason.collectAsState()
+    val pendingInviteToken by vm.pendingInviteToken.collectAsState()
     val focusManager = LocalFocusManager.current
     var loginId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -41,6 +47,12 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
     var showBenRegister by remember { mutableStateOf(false) }
     var showDeviceChange by remember { mutableStateOf(false) }
     var showCloud by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingInviteToken) {
+        if (!pendingInviteToken.isNullOrBlank()) {
+            showInvite = true
+        }
+    }
 
     fun triggerLogin() {
         if (isLoggingIn) return
@@ -179,7 +191,16 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
         }
     }
 
-    if (showInvite) InviteDialog(vm, onDismiss = { showInvite = false })
+    if (showInvite) {
+        InviteDialog(
+            vm = vm,
+            initialToken = pendingInviteToken,
+            onDismiss = {
+                showInvite = false
+                vm.clearPendingInviteToken()
+            }
+        )
+    }
     if (showRecover) RecoverDialog(vm, onDismiss = { showRecover = false })
     if (showBenRegister) BeneficiaryRegisterDialog(vm, s.wells, onDismiss = { showBenRegister = false })
     if (showDeviceChange && blockedUserId != null) {
@@ -293,46 +314,207 @@ private fun DeviceChangeRequestDialog(vm: AppViewModel, targetUserId: String, on
 }
 
 @Composable
-private fun InviteDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+private fun InviteDialog(
+    vm: AppViewModel,
+    initialToken: String? = null,
+    onDismiss: () -> Unit
+) {
     val focusManager = LocalFocusManager.current
-    var code by remember { mutableStateOf("") }
+    val cloudStatus by vm.cloudStatus.collectAsState()
+    val localInvites = vm.state.collectAsState().value.invitations
+
+    var codeOrLink by remember(initialToken) { mutableStateOf(initialToken.orEmpty()) }
     var phone by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
+    var serverPreview by remember { mutableStateOf<ServerInvitePreview?>(null) }
+    var cloudEmail by remember { mutableStateOf("") }
+    var cloudPassword by remember { mutableStateOf("") }
+    var cloudAuthMsg by remember { mutableStateOf<String?>(null) }
+
+    val parsed = remember(codeOrLink) { InviteLinks.parseInviteTokenFromInput(codeOrLink) }
+    val hasLocalInvite = remember(parsed, localInvites) {
+        parsed.code.isNotBlank() && localInvites.any {
+            SecurityManager.sanitizeInviteCode(it.code) == parsed.code
+        }
+    }
+    val cloudSignedInAndVerified = cloudStatus.phase !in setOf(
+        CloudPhase.NOT_CONFIGURED,
+        CloudPhase.SIGNED_OUT,
+        CloudPhase.NEEDS_VERIFICATION
+    )
+
+    fun triggerVerifyServer() {
+        if (busy || codeOrLink.isBlank()) return
+        busy = true
+        error = null
+        vm.verifyInviteFromCloud(codeOrLink) { preview, err ->
+            busy = false
+            serverPreview = preview
+            if (err != null) error = err
+        }
+    }
+
+    LaunchedEffect(initialToken, cloudSignedInAndVerified) {
+        if (!initialToken.isNullOrBlank() && !hasLocalInvite && cloudSignedInAndVerified && serverPreview == null) {
+            triggerVerifyServer()
+        }
+    }
 
     fun submitAccept() {
+        if (busy) return
         focusManager.clearFocus()
-        val e = vm.acceptInvite(code, phone, name, password)
-        if (e != null) error = e else { error = null; done = true }
+        error = null
+        if (hasLocalInvite) {
+            val e = vm.acceptInvite(parsed.code.ifBlank { codeOrLink }, phone, name, password)
+            if (e != null) error = e else {
+                done = true
+                vm.clearPendingInviteToken()
+            }
+        } else {
+            if (cloudStatus.phase == CloudPhase.NOT_CONFIGURED) {
+                error = "رمز الدعوة غير موجود محلياً، ولم يتم إعداد Firebase للتحقق من الخادم"
+                return
+            }
+            if (!cloudSignedInAndVerified) {
+                error = "سجّل الدخول بالبريد السحابي وأكّده أعلاه للتحقق من الدعوة عبر الخادم"
+                return
+            }
+            busy = true
+            vm.acceptInviteFromCloud(codeOrLink, phone, name, password) { err ->
+                busy = false
+                if (err != null) error = err else {
+                    done = true
+                    vm.clearPendingInviteToken()
+                }
+            }
+        }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (done) "تم إنشاء الحساب" else "قبول دعوة انضمام") },
+        title = { Text(if (done) "تم قبول الدعوة وربط المساحة" else "قبول دعوة انضمام") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (done) {
-                    Text("تم التحقق من الرمز ومطابقة الهاتف وإنشاء العضوية. يمكنك الآن تسجيل الدخول.", color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "تم التحقق من الدعوة ومطابقة الهاتف وربط مساحة العمل السحابية وإنشاء العضوية بنجاح. يمكنك الآن تسجيل الدخول.",
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 } else {
-                    Text("مطابقة الرمز مع رقم الهاتف المحدد، واستخدام مرة واحدة فقط.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    AppTextField(code, { code = it }, "رمز الدعوة (INV-…)", icon = Icons.Default.Key, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
-                    AppTextField(phone, { phone = it }, "رقم الهاتف المرتبط بالدعوة", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
-                    AppTextField(name, { name = it }, "الاسم الكامل", icon = Icons.Default.Person, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
-                    AppTextField(password, { password = it }, "تعيين كلمة مرور", icon = Icons.Default.Lock, password = true, imeAction = ImeAction.Done, onImeAction = { submitAccept() }, autoCorrect = false)
+                    Text(
+                        "أدخل رمز الدعوة أو الصق الرابط المباشر، مع رقم الهاتف المحدد (استخدام مرة واحدة فقط).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    AppTextField(
+                        codeOrLink,
+                        { codeOrLink = it; error = null; serverPreview = null },
+                        "رمز الدعوة أو الرابط المباشر",
+                        icon = Icons.Default.Key,
+                        enabled = !busy,
+                        imeAction = ImeAction.Next,
+                        onImeAction = { focusManager.moveFocus(FocusDirection.Down) },
+                        autoCorrect = false
+                    )
+                    if (!hasLocalInvite && cloudStatus.phase != CloudPhase.NOT_CONFIGURED) {
+                        if (!cloudSignedInAndVerified) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "للتحقق من الدعوة عبر خادم Firebase، سجّل الدخول ببريدك الإلكتروني:",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (cloudStatus.phase == CloudPhase.NEEDS_VERIFICATION) {
+                                        Text(
+                                            "أرسلنا رابط تفعيل إلى ${cloudStatus.email.orEmpty()}. افتحه ثم اضغط تحققت.",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        PrimaryButton("تحققت من بريدي", {
+                                            busy = true; cloudAuthMsg = null
+                                            vm.cloudCheckVerification { err -> busy = false; cloudAuthMsg = err }
+                                        }, enabled = !busy, icon = Icons.Default.MarkEmailRead)
+                                        SecondaryButton("إعادة إرسال التفعيل", {
+                                            busy = true; cloudAuthMsg = null
+                                            vm.cloudResendVerification { err -> busy = false; cloudAuthMsg = err ?: "تم إرسال رابط التفعيل" }
+                                        }, enabled = !busy, icon = Icons.Default.Email)
+                                    } else {
+                                        AppTextField(
+                                            cloudEmail, { cloudEmail = it; cloudAuthMsg = null },
+                                            "البريد الإلكتروني السحابي", icon = Icons.Default.Email,
+                                            keyboardType = KeyboardType.Email, enabled = !busy, autoCorrect = false
+                                        )
+                                        AppTextField(
+                                            cloudPassword, { cloudPassword = it; cloudAuthMsg = null },
+                                            "كلمة مرور الحساب السحابي", icon = Icons.Default.Lock,
+                                            password = true, enabled = !busy, autoCorrect = false
+                                        )
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            PrimaryButton("دخول سحابي", {
+                                                busy = true; cloudAuthMsg = null
+                                                vm.cloudSignIn(cloudEmail, cloudPassword) { err -> busy = false; cloudAuthMsg = err }
+                                            }, modifier = Modifier.weight(1f), enabled = !busy)
+                                            SecondaryButton("تسجيل جديد", {
+                                                busy = true; cloudAuthMsg = null
+                                                vm.cloudRegister(cloudEmail, cloudPassword) { err -> busy = false; cloudAuthMsg = err }
+                                            }, modifier = Modifier.weight(1f), enabled = !busy)
+                                        }
+                                    }
+                                    cloudAuthMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                                }
+                            }
+                        } else {
+                            SecondaryButton(
+                                text = "التحقق من الدعوة عبر الخادم",
+                                onClick = { triggerVerifyServer() },
+                                modifier = Modifier.testTag("btn_verify_cloud_invite"),
+                                enabled = !busy && codeOrLink.isNotBlank(),
+                                icon = Icons.Default.VerifiedUser
+                            )
+                        }
+                    }
+                    serverPreview?.let { p ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("معاينة الدعوة من الخادم:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                InfoRow("المؤسسة", p.orgName.ifBlank { p.orgId })
+                                InfoRow("البئر", p.wellName.ifBlank { p.wellId ?: "تفويض إنشاء بئر" })
+                                InfoRow("الدور", p.role.label())
+                                InfoRow("مساحة العمل", p.workspaceId)
+                                InfoRow("تنتهي في", formatTime(p.expiresAt))
+                            }
+                        }
+                    }
+                    AppTextField(phone, { phone = it; error = null }, "رقم الهاتف المرتبط بالدعوة", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, enabled = !busy, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) }, autoCorrect = false)
+                    AppTextField(name, { name = it; error = null }, "الاسم الكامل", icon = Icons.Default.Person, enabled = !busy, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
+                    AppTextField(password, { password = it; error = null }, "تعيين كلمة مرور", icon = Icons.Default.Lock, password = true, enabled = !busy, imeAction = ImeAction.Done, onImeAction = { submitAccept() }, autoCorrect = false)
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (error != null) Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    PrimaryButton("قبول الدعوة وإنشاء الحساب", { submitAccept() }, modifier = Modifier.testTag("btn_accept_invite"), icon = Icons.Default.Check)
-                    SecondaryButton("رفض الدعوة", {
-                        focusManager.clearFocus()
-                        val e = vm.rejectInvite(code, phone)
-                        if (e != null) error = e else onDismiss()
-                    }, icon = Icons.Default.Close)
+                    PrimaryButton("قبول الدعوة وإنشاء الحساب", { submitAccept() }, modifier = Modifier.testTag("btn_accept_invite"), enabled = !busy, icon = Icons.Default.Check)
+                    if (hasLocalInvite) {
+                        SecondaryButton("رفض الدعوة", {
+                            focusManager.clearFocus()
+                            val e = vm.rejectInvite(parsed.code.ifBlank { codeOrLink }, phone)
+                            if (e != null) error = e else onDismiss()
+                        }, enabled = !busy, icon = Icons.Default.Close)
+                    }
                 }
             }
         },
         confirmButton = { if (done) Button(onClick = onDismiss) { Text("حسنًا") } },
-        dismissButton = { if (!done) TextButton(onClick = onDismiss) { Text("إغلاق") } }
+        dismissButton = { if (!done) TextButton(onClick = onDismiss, enabled = !busy) { Text("إغلاق") } }
     )
 }
 

@@ -1,5 +1,6 @@
 package com.agon.app
 
+import android.content.Intent
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
@@ -42,14 +43,25 @@ import com.agon.app.ui.components.SecondaryButton
 import com.agon.app.ui.screens.*
 import com.agon.app.ui.theme.AgonAppTheme
 import com.agon.app.viewmodel.AppViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val incomingInviteUri = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        incomingInviteUri.value = intent?.dataString
         setContent {
             val vm: AppViewModel = viewModel()
+            val pendingUri by incomingInviteUri.collectAsState()
+            LaunchedEffect(pendingUri) {
+                pendingUri?.let { uri ->
+                    vm.handleIncomingInviteUri(uri)
+                    incomingInviteUri.value = null
+                }
+            }
             val state by vm.state.collectAsState()
             val darkTheme = when (state.settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -60,6 +72,12 @@ class MainActivity : ComponentActivity() {
                 AgonAppTheme(darkTheme = darkTheme) { RootApp(vm) }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        incomingInviteUri.value = intent.dataString
     }
 }
 

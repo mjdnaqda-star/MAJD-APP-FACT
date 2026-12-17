@@ -52,7 +52,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BackupSnapshotEntity::class,
         DraftEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(RoomConverters::class)
@@ -122,6 +122,22 @@ abstract class WaterDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE organizations ADD COLUMN workspaceId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE invitations ADD COLUMN workspaceId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE invitations ADD COLUMN inviteLink TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE invitations ADD COLUMN codeHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE invitations ADD COLUMN acceptedByUid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE invitations ADD COLUMN acceptedAt INTEGER")
+                db.execSQL("ALTER TABLE invitations ADD COLUMN failedAttempts INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN collectionName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN lastError TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE sync_queue ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): WaterDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDiskDatabase(context.applicationContext).also { INSTANCE = it }
@@ -129,14 +145,14 @@ abstract class WaterDatabase : RoomDatabase() {
 
         fun buildDiskDatabase(context: Context, name: String = DB_NAME): WaterDatabase =
             Room.databaseBuilder(context.applicationContext, WaterDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(foreignKeyCallback)
                 .build()
 
         fun buildInMemoryDatabase(context: Context): WaterDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, WaterDatabase::class.java)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(foreignKeyCallback)
                 .build()
     }

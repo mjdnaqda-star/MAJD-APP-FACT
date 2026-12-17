@@ -756,8 +756,75 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 val e = vm.createOrganization(orgName, orgCode)
                 if (e != null) msg = e else { msg = "تم إنشاء المؤسسة"; orgName = ""; orgCode = "" }
             }, icon = Icons.Default.Add)
-            s.organizations.forEach { InfoRow(it.code, it.name) }
+            s.organizations.forEach { org ->
+                InfoRow(org.code, "${org.name}${if (org.workspaceId.isNotBlank()) " · ${org.workspaceId}" else ""}")
+            }
         }
+        val cloudStatus by vm.cloudStatus.collectAsState()
+        val inviteSyncErr by vm.cloudInviteSyncError.collectAsState()
+        LaunchedEffect(inviteSyncErr) {
+            inviteSyncErr?.let { err ->
+                vm.showToast(err)
+                vm.clearCloudInviteSyncError()
+            }
+        }
+        AppCard {
+            var hostingBusy by remember { mutableStateOf(false) }
+            var hostingMsg by remember { mutableStateOf<String?>(null) }
+            SectionTitle("الاستضافة السحابية ومساحة العمل التلقائية", Icons.Default.CloudDone)
+            Text(
+                "عند تسجيل دخولك السحابي وإنشاء المؤسسة والبئر، يتم تأسيس مساحة العمل وربطها بالاستضافة تلقائياً دون إدخال أي معرّف يدوياً.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (s.organizations.isEmpty()) {
+                Text("أنشئ مؤسسة أولاً لتأسيس مساحة العمل المرتبطة بها.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                s.organizations.forEach { org ->
+                    val wsLabel = org.workspaceId.ifBlank { cloudStatus.workspaceId ?: "غير مربوطة بعد" }
+                    InfoRow("مساحة عمل (${org.name})", wsLabel)
+                }
+                PrimaryButton(
+                    text = if (hostingBusy) "جارٍ تأسيس/ربط الاستضافة..." else "تفعيل / ربط الاستضافة تلقائياً للمؤسسة",
+                    onClick = {
+                        hostingBusy = true
+                        hostingMsg = null
+                        vm.cloudEnsureDeveloperHosting(s.organizations.firstOrNull()?.id) { err ->
+                            hostingBusy = false
+                            hostingMsg = err ?: "تم ربط المؤسسة والآبار بمساحة العمل السحابية بنجاح"
+                            vm.showToast(hostingMsg)
+                        }
+                    },
+                    modifier = Modifier.testTag("btn_dev_auto_hosting"),
+                    enabled = !hostingBusy,
+                    icon = Icons.Default.CloudUpload
+                )
+            }
+            if (cloudStatus.workspaceId != null) {
+                SecondaryButton(
+                    text = "فحص الاتصال الفعلي بخادم Firestore",
+                    onClick = {
+                        hostingBusy = true
+                        vm.cloudVerifyConnectivity { err ->
+                            hostingBusy = false
+                            hostingMsg = err ?: "الخادم متصل ويعمل بنجاح"
+                            vm.showToast(hostingMsg)
+                        }
+                    },
+                    modifier = Modifier.testTag("btn_dev_verify_server"),
+                    enabled = !hostingBusy,
+                    icon = Icons.Default.VerifiedUser
+                )
+            }
+            hostingMsg?.let {
+                Text(
+                    it,
+                    color = if (it.startsWith("تم") || it.startsWith("الخادم")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        CloudSyncCard(vm)
         AppCard {
             SectionTitle("إدارة المنصة", Icons.Default.AdminPanelSettings)
             PrimaryButton("الآبار وإعداداتها", { onNavigate(Routes.WELLS) }, icon = Icons.Default.WaterDrop)
@@ -840,6 +907,17 @@ fun InvitesScreen(vm: AppViewModel) {
         }
     }
 
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+    val context = LocalContext.current
+    val cloudStatus by vm.cloudStatus.collectAsState()
+    val cloudInviteErr by vm.cloudInviteSyncError.collectAsState()
+    LaunchedEffect(cloudInviteErr) {
+        cloudInviteErr?.let { err ->
+            vm.showToast(err)
+            vm.clearCloudInviteSyncError()
+        }
+    }
+
     val visible = s.invitations.filter {
         isDev || (vm.role == Role.MANAGER && it.wellId == vm.wellId && it.role != Role.MANAGER && it.role != Role.DEVELOPER)
     }
@@ -889,18 +967,36 @@ fun InvitesScreen(vm: AppViewModel) {
                 DropdownPicker("الدور", operationalRoles.filter { it != Role.MANAGER }.map { it to it.label() }, staffRole, { staffRole = it })
                 InfoRow("البئر", vm.currentWell?.let { "${it.name} (${it.code})" } ?: "-")
             }
+            if (cloudStatus.workspaceId == null) {
+                Text(
+                    "ملاحظة: الجهاز غير مربوط بمساحة عمل سحابية حالياً؛ ستُحفظ الدعوة محلياً ولن تصل لهاتف آخر إلا بعد ربط الاستضافة السحابية.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Warning
+                )
+            }
             if (msg != null) Text(msg ?: "", color = if (msg!!.startsWith("تم")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             if (!canCreate) {
                 Text(denialReason ?: "لا تملك صلاحية إنشاء الدعوات.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else PrimaryButton(if (isDev) "إنشاء دعوة مدير" else "إنشاء دعوة فريدة", {
                 val e = if (isDev) vm.createManagerInvite(orgId, if (allowCreate) null else wellId, phone, allowCreate, targetName, selectedPerms.toList())
                 else vm.createStaffInvite(phone, staffRole, targetName, vm.wellId)
-                if (e != null) msg = e else { msg = "تم إنشاء الدعوة — انسخ الرمز وأرسله للمدعو"; phone = ""; targetName = "" }
+                if (e != null) msg = e else {
+                    msg = if (cloudStatus.workspaceId != null) {
+                        "تم إنشاء الدعوة ورفعها للخادم — شارك الرمز أو الرابط المباشر مع المدعو"
+                    } else {
+                        "تم إنشاء الدعوة محلياً — انسخ الرمز أو فعّل الاستضافة السحابية لمشاركتها عبر الأجهزة"
+                    }
+                    phone = ""
+                    targetName = ""
+                }
             }, icon = Icons.Default.Send)
         }
         SectionTitle("الدعوات (${visible.size})", Icons.Default.ListAlt)
         if (visible.isEmpty()) EmptyState("لا توجد دعوات في نطاق صلاحيتك.", Icons.Default.QrCode)
         visible.sortedByDescending { it.createdAt }.forEach { inv ->
+            val directLink = inv.inviteLink.ifBlank { InviteLinks.buildInviteUrl(inv.id) }
+            val orgName = s.organizations.firstOrNull { it.id == inv.orgId }?.name ?: "-"
+            val wellLabel = s.wells.firstOrNull { it.id == inv.wellId }?.name ?: "تفويض إنشاء"
             AppCard {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     SelectionContainer {
@@ -916,7 +1012,14 @@ fun InvitesScreen(vm: AppViewModel) {
                 InfoRow("الهاتف", inv.phone)
                 InfoRow("الدور", inv.role.label())
                 InfoRow("النوع", inv.type.label())
-                InfoRow("البئر / المؤسسة", "${s.wells.firstOrNull { it.id == inv.wellId }?.name ?: "تفويض إنشاء"} / ${s.organizations.firstOrNull { it.id == inv.orgId }?.name ?: "-"}")
+                InfoRow("البئر / المؤسسة", "$wellLabel / $orgName")
+                Text("الرابط المباشر للدعوة:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SelectionContainer {
+                    Text(directLink, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                if (inv.workspaceId.isNotBlank()) {
+                    InfoRow("مساحة العمل السحابية", inv.workspaceId)
+                }
                 if (inv.role == Role.MANAGER) {
                     val permsText = if (inv.allowedPermissions.isEmpty()) "القياسية للمدير"
                     else "${inv.allowedPermissions.size} صلاحيات: " + inv.allowedPermissions.take(3).mapNotNull { runCatching { Perm.valueOf(it).label() }.getOrNull() }.joinToString("، ")
@@ -924,6 +1027,44 @@ fun InvitesScreen(vm: AppViewModel) {
                 }
                 InfoRow("تنتهي في", formatTime(inv.expiresAt))
                 InfoRow("محاولات", inv.attempts.size.toString())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(
+                        "نسخ الرمز",
+                        {
+                            clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(inv.code))
+                            vm.showToast("تم نسخ رمز الدعوة: ${inv.code}")
+                        },
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Default.ContentCopy
+                    )
+                    SecondaryButton(
+                        "نسخ الرابط",
+                        {
+                            clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(directLink))
+                            vm.showToast("تم نسخ رابط الدعوة المباشر")
+                        },
+                        modifier = Modifier.weight(1f),
+                        icon = Icons.Default.Link
+                    )
+                }
+                PrimaryButton(
+                    "مشاركة الدعوة (الرمز والرابط)",
+                    {
+                        val shareText = buildString {
+                            appendLine("دعوة انضمام إلى منظومة إدارة المياه ($orgName)")
+                            appendLine("الدور: ${inv.role.label()} · البئر: $wellLabel")
+                            appendLine("رمز الدعوة: ${inv.code}")
+                            appendLine("الرابط المباشر: $directLink")
+                            append("الفتح داخل التطبيق: ${InviteLinks.buildAppSchemeUrl(inv.id)}")
+                        }
+                        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(intent, "مشاركة الدعوة"))
+                    },
+                    icon = Icons.Default.Share
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (inv.status == InviteStatus.PENDING && vm.canCancelInvite(inv)) {
                         SecondaryButton("إلغاء الدعوة", { vm.showToast(vm.cancelInvite(inv.id) ?: "تم الإلغاء") }, modifier = Modifier.weight(1f), icon = Icons.Default.Cancel)
@@ -1544,20 +1685,27 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
         AppCard {
             val queue = vm.syncQueueItems()
             val cloud by vm.cloudStatus.collectAsState()
+            val actuallySynced = cloud.phase == com.agon.app.data.cloud.CloudPhase.ONLINE &&
+                cloud.pendingLocalChanges == 0 && cloud.failedLocalChanges == 0 && cloud.pendingBatches == 0
             SectionTitle("التخزين المحلي وقائمة المزامنة (Offline-First)", Icons.Default.Sync)
-            val modeLabel = when (cloud.phase) {
-                com.agon.app.data.cloud.CloudPhase.ONLINE -> "متصل بـ Firebase Firestore (متزامن)"
-                com.agon.app.data.cloud.CloudPhase.CONNECTING -> "جارٍ الاتصال بـ Firebase Firestore..."
-                com.agon.app.data.cloud.CloudPhase.ERROR -> "مربوط بـ Firebase Firestore (متوقف بسبب خطأ)"
-                com.agon.app.data.cloud.CloudPhase.SIGNED_OUT,
-                com.agon.app.data.cloud.CloudPhase.NEEDS_VERIFICATION,
-                com.agon.app.data.cloud.CloudPhase.NO_WORKSPACE -> "Firebase مهيأ (بانتظار إكمال ربط الحساب/المساحة)"
-                com.agon.app.data.cloud.CloudPhase.NOT_CONFIGURED -> "تخزين محلي فقط (Firebase غير مهيأ)"
+            val modeLabel = when {
+                cloud.failedLocalChanges > 0 -> "مربوط بـ Firebase (فشل ${cloud.failedLocalChanges} عملية)"
+                cloud.phase == com.agon.app.data.cloud.CloudPhase.ONLINE && cloud.pendingLocalChanges > 0 ->
+                    "مربوط بـ Firebase (بانتظار رفع ${cloud.pendingLocalChanges} تعديل)"
+                actuallySynced -> "متصل بـ Firebase Firestore (متزامن)"
+                cloud.phase == com.agon.app.data.cloud.CloudPhase.CONNECTING -> "جارٍ الاتصال بـ Firebase Firestore..."
+                cloud.phase == com.agon.app.data.cloud.CloudPhase.ERROR -> "مربوط بـ Firebase Firestore (متوقف بسبب خطأ)"
+                cloud.phase in setOf(
+                    com.agon.app.data.cloud.CloudPhase.SIGNED_OUT,
+                    com.agon.app.data.cloud.CloudPhase.NEEDS_VERIFICATION,
+                    com.agon.app.data.cloud.CloudPhase.NO_WORKSPACE
+                ) -> "Firebase مهيأ (بانتظار إكمال ربط الحساب/المساحة)"
+                else -> "تخزين محلي فقط (Firebase غير مهيأ)"
             }
-            val actualStatus = when (cloud.phase) {
-                com.agon.app.data.cloud.CloudPhase.ONLINE -> "تم تأكيد مزامنة السجلات مع الخادم، وكل تعديل جديد يُحفظ محلياً أولاً"
-                com.agon.app.data.cloud.CloudPhase.NOT_CONFIGURED -> "جميع التعديلات محفوظة محلياً بأمان ولا تُدّعى مزامنة سحابية قبل التهيئة"
-                else -> "جميع التعديلات محفوظة محلياً بأمان في قائمة الانتظار وستُرفع عند اكتمال الاتصال والتأكيد"
+            val actualStatus = when {
+                actuallySynced -> "تم تأكيد مزامنة السجلات مع الخادم، وكل تعديل جديد يُحفظ محلياً أولاً"
+                cloud.phase == com.agon.app.data.cloud.CloudPhase.NOT_CONFIGURED -> "جميع التعديلات محفوظة محلياً بأمان ولا تُدّعى مزامنة سحابية قبل التهيئة"
+                else -> "جميع التعديلات محفوظة محلياً بأمان في صندوق الصادر وستُرفع عند اكتمال الاتصال وتأكيد الخادم"
             }
             InfoRow("وضع التشغيل الحالي", modeLabel)
             InfoRow("عمليات في قائمة الانتظار", queue.size.toString())

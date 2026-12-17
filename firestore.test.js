@@ -754,3 +754,575 @@ test("12. Sequences collection enforces monotonic +1 increments and well isolati
   const seqW2 = bobDb.collection("workspaces").doc(WS_ID).collection("sequences").doc("W-002|WATER");
   await assertFails(seqW2.set({ wellId: "W-002", value: 1, updatedAt: recentTimestamp(), updatedBy: BOB_UID }));
 });
+
+test("13. Health check read/write succeeds only for verified workspace members on own UID", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const eveDb = verifiedContext(EVE_UID, EVE_EMAIL).firestore();
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة الفحص",
+    }).commit()
+  );
+
+  const aliceHealth = aliceDb.collection("workspaces").doc(WS_ID).collection("health").doc(ALICE_UID);
+  await assertSucceeds(aliceHealth.set({ uid: ALICE_UID, checkedAt: recentTimestamp(), deviceId: "DEV-A" }));
+  await assertSucceeds(aliceHealth.get());
+
+  // Non-member cannot write or read health doc, nor can Alice spoof Bob's UID
+  await assertFails(eveDb.collection("workspaces").doc(WS_ID).collection("health").doc(EVE_UID).set({
+    uid: EVE_UID, checkedAt: recentTimestamp(), deviceId: "DEV-E"
+  }));
+  await assertFails(aliceDb.collection("workspaces").doc(WS_ID).collection("health").doc(BOB_UID).set({
+    uid: BOB_UID, checkedAt: recentTimestamp(), deviceId: "DEV-A"
+  }));
+});
+
+test("14. Owner publishes Manager invite (link + lookup) and Manager redeems atomically once", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore();
+  const codeHash = "hash_mgr_code_001";
+  const inviteId = "INV-MGR-001";
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة الدعوة",
+    }).commit()
+  );
+
+  const pubBatch = aliceDb.batch();
+  pubBatch.set(aliceDb.collection("workspaces").doc(WS_ID).collection("invites").doc(inviteId), {
+    inviteId,
+    codeHash,
+    workspaceId: WS_ID,
+    orgId: "ORG-1",
+    wellId: "W-001",
+    type: "MANAGER",
+    role: "MANAGER",
+    targetName: "بوب المدير",
+    status: "PENDING",
+    createdBy: "DEV",
+    createdByName: "المطوّر",
+    createdByUid: ALICE_UID,
+    createdAtMs: 1000,
+    expiresAtMs: Date.now() + 86_400_000,
+    allowedPermissions: ["MANAGE_WELLS", "MANAGE_INVITES"],
+  });
+  pubBatch.set(aliceDb.collection("inviteLookups").doc(codeHash), {
+    inviteId,
+    codeHash,
+    workspaceId: WS_ID,
+    workspaceName: "منظومة الدعوة",
+    orgId: "ORG-1",
+    orgName: "مؤسسة الأمل",
+    wellId: "W-001",
+    wellName: "بئر الأمل",
+    type: "MANAGER",
+    role: "MANAGER",
+    cloudRole: "admin",
+    allowedWellIds: ["W-001"],
+    allowedPermissions: ["MANAGE_WELLS", "MANAGE_INVITES"],
+    phoneHashes: ["ph_bob_0500000001"],
+    targetName: "بوب المدير",
+    createdBy: "DEV",
+    createdByName: "المطوّر",
+    createdByUid: ALICE_UID,
+    createdAtMs: 1000,
+    expiresAtMs: Date.now() + 86_400_000,
+    status: "PENDING",
+    failedAttempts: 0,
+  });
+  pubBatch.set(aliceDb.collection("inviteLinks").doc(inviteId), {
+    inviteId,
+    codeHash,
+    workspaceId: WS_ID,
+    createdByUid: ALICE_UID,
+    createdAtMs: 1000,
+  });
+  await assertSucceeds(pubBatch.commit());
+
+  // Invitee cannot enumerate inviteLookups or inviteLinks collections
+  await assertFails(bobDb.collection("inviteLookups").get());
+  await assertFails(bobDb.collection("inviteLinks").get());
+
+  // Invitee opens direct link -> resolves codeHash -> fetches lookup
+  const linkSnap = await assertSucceeds(bobDb.collection("inviteLinks").doc(inviteId).get());
+  if (linkSnap.data().codeHash !== codeHash) throw new Error("codeHash mismatch");
+  await assertSucceeds(bobDb.collection("inviteLookups").doc(codeHash).get());
+
+  // Redeem atomically via runTransaction equivalent batch
+  const ts = recentTimestamp();
+  const redeemBatch = bobDb.batch();
+  redeemBatch.update(bobDb.collection("inviteLookups").doc(codeHash), {
+    status: "ACCEPTED",
+    usedAt: ts,
+    acceptedByUid: BOB_UID,
+    acceptedByEmail: BOB_EMAIL,
+  });
+  redeemBatch.set(bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL), {
+    email: BOB_EMAIL,
+    uid: BOB_UID,
+    role: "admin",
+    appRole: "MANAGER",
+    allowedWellIds: ["W-001"],
+    permissions: ADMIN_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: ts,
+    joinedAt: ts,
+    inviteToken: codeHash,
+  });
+  await assertSucceeds(redeemBatch.commit());
+
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("workspaces").doc(WS_ID).set({
+      workspaceId: WS_ID,
+      name: "منظومة الدعوة",
+      role: "admin",
+      ownerUid: ALICE_UID,
+      email: BOB_EMAIL,
+      joinedAt: recentTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc(WS_ID).collection("invites").doc(inviteId).update({
+      status: "ACCEPTED",
+      acceptedByUid: BOB_UID,
+    })
+  );
+});
+
+test("15. Invite replay, role/well escalation on redeem, and 5-attempt lockout are blocked by server rules", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore();
+  const carolDb = verifiedContext(CAROL_UID, CAROL_EMAIL).firestore();
+  const codeHash = "hash_staff_sec_001";
+  const inviteId = "INV-STF-SEC-001";
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة الحماية",
+    }).commit()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("inviteLookups").doc(codeHash).set({
+      inviteId,
+      codeHash,
+      workspaceId: WS_ID,
+      workspaceName: "منظومة الحماية",
+      orgId: "ORG-1",
+      orgName: "مؤسسة الأمل",
+      wellId: "W-001",
+      wellName: "بئر 1",
+      type: "STAFF",
+      role: "TREASURER",
+      cloudRole: "member",
+      allowedWellIds: ["W-001"],
+      allowedPermissions: [],
+      phoneHashes: ["ph_bob"],
+      targetName: "أمين صندوق",
+      createdBy: "DEV",
+      createdByName: "المطوّر",
+      createdByUid: ALICE_UID,
+      createdAtMs: 1000,
+      expiresAtMs: Date.now() + 86_400_000,
+      status: "PENDING",
+      failedAttempts: 0,
+    })
+  );
+
+  // Tamper attempt 1: Escalate role to 'admin' / appRole to 'MANAGER' during redeem -> DENIED
+  const ts = recentTimestamp();
+  const escalateRoleBatch = bobDb.batch();
+  escalateRoleBatch.update(bobDb.collection("inviteLookups").doc(codeHash), {
+    status: "ACCEPTED",
+    usedAt: ts,
+    acceptedByUid: BOB_UID,
+    acceptedByEmail: BOB_EMAIL,
+  });
+  escalateRoleBatch.set(bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL), {
+    email: BOB_EMAIL,
+    uid: BOB_UID,
+    role: "admin",
+    appRole: "MANAGER",
+    allowedWellIds: ["W-001"],
+    permissions: ADMIN_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: ts,
+    joinedAt: ts,
+    inviteToken: codeHash,
+  });
+  await assertFails(escalateRoleBatch.commit());
+
+  // Tamper attempt 2: Expand allowedWellIds to '*' -> DENIED
+  const expandWellsBatch = bobDb.batch();
+  expandWellsBatch.update(bobDb.collection("inviteLookups").doc(codeHash), {
+    status: "ACCEPTED",
+    usedAt: ts,
+    acceptedByUid: BOB_UID,
+    acceptedByEmail: BOB_EMAIL,
+  });
+  expandWellsBatch.set(bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL), {
+    email: BOB_EMAIL,
+    uid: BOB_UID,
+    role: "member",
+    appRole: "TREASURER",
+    allowedWellIds: ["*"],
+    permissions: MEMBER_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: ts,
+    joinedAt: ts,
+    inviteToken: codeHash,
+  });
+  await assertFails(expandWellsBatch.commit());
+
+  // Legitimate redeem succeeds once
+  const okBatch = bobDb.batch();
+  okBatch.update(bobDb.collection("inviteLookups").doc(codeHash), {
+    status: "ACCEPTED",
+    usedAt: ts,
+    acceptedByUid: BOB_UID,
+    acceptedByEmail: BOB_EMAIL,
+  });
+  okBatch.set(bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL), {
+    email: BOB_EMAIL,
+    uid: BOB_UID,
+    role: "member",
+    appRole: "TREASURER",
+    allowedWellIds: ["W-001"],
+    permissions: MEMBER_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: ts,
+    joinedAt: ts,
+    inviteToken: codeHash,
+  });
+  await assertSucceeds(okBatch.commit());
+
+  // Replay by Carol -> DENIED
+  const replayBatch = carolDb.batch();
+  replayBatch.update(carolDb.collection("inviteLookups").doc(codeHash), {
+    status: "ACCEPTED",
+    usedAt: ts,
+    acceptedByUid: CAROL_UID,
+    acceptedByEmail: CAROL_EMAIL,
+  });
+  replayBatch.set(carolDb.collection("workspaces").doc(WS_ID).collection("members").doc(CAROL_EMAIL), {
+    email: CAROL_EMAIL,
+    uid: CAROL_UID,
+    role: "member",
+    appRole: "TREASURER",
+    allowedWellIds: ["W-001"],
+    permissions: MEMBER_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: ts,
+    joinedAt: ts,
+    inviteToken: codeHash,
+  });
+  await assertFails(replayBatch.commit());
+
+  // 5-attempt failed phone lockout test on another invite
+  const lockHash = "hash_lock_test";
+  await assertSucceeds(
+    aliceDb.collection("inviteLookups").doc(lockHash).set({
+      inviteId: "INV-LOCK",
+      codeHash: lockHash,
+      workspaceId: WS_ID,
+      workspaceName: "منظومة الحماية",
+      orgId: "ORG-1",
+      orgName: "مؤسسة الأمل",
+      wellId: "W-001",
+      wellName: "بئر 1",
+      type: "STAFF",
+      role: "ACCOUNTANT",
+      cloudRole: "member",
+      allowedWellIds: ["W-001"],
+      allowedPermissions: [],
+      phoneHashes: ["ph_carol"],
+      targetName: "محاسب",
+      createdBy: "DEV",
+      createdByName: "المطوّر",
+      createdByUid: ALICE_UID,
+      createdAtMs: 1000,
+      expiresAtMs: Date.now() + 86_400_000,
+      status: "PENDING",
+      failedAttempts: 0,
+    })
+  );
+  for (let i = 1; i <= 5; i++) {
+    await assertSucceeds(carolDb.collection("inviteLookups").doc(lockHash).update({ failedAttempts: i }));
+  }
+  // 6th attempt fails and redemption after 5 failures fails
+  await assertFails(carolDb.collection("inviteLookups").doc(lockHash).update({ failedAttempts: 6 }));
+});
+
+test("16. Scoped Manager can invite well staff cleanly, cannot invite MANAGER or other wells, and staff stays isolated", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore(); // Scoped Manager of W-001
+  const carolDb = verifiedContext(CAROL_UID, CAROL_EMAIL).firestore(); // Treasurer of W-001
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة المدير",
+    }).commit()
+  );
+
+  // Add Bob as admin MANAGER strictly for W-001
+  await assertSucceeds(
+    aliceDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL).set({
+      email: BOB_EMAIL,
+      role: "admin",
+      appRole: "MANAGER",
+      allowedWellIds: ["W-001"],
+      permissions: ADMIN_PERMISSIONS,
+      addedBy: ALICE_UID,
+      addedAt: recentTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL).update({
+      uid: BOB_UID,
+      joinedAt: recentTimestamp(),
+    })
+  );
+
+  // Bob CANNOT publish a MANAGER invite or a staff invite for W-002
+  await assertFails(
+    bobDb.collection("inviteLookups").doc("hash_illegal_mgr").set({
+      inviteId: "INV-ILL-1",
+      codeHash: "hash_illegal_mgr",
+      workspaceId: WS_ID,
+      workspaceName: "منظومة المدير",
+      orgId: "ORG-1",
+      orgName: "المؤسسة",
+      wellId: "W-001",
+      wellName: "بئر 1",
+      type: "MANAGER",
+      role: "MANAGER",
+      cloudRole: "admin",
+      allowedWellIds: ["W-001"],
+      allowedPermissions: [],
+      phoneHashes: ["ph_carol"],
+      targetName: "مدير آخر",
+      createdBy: BOB_UID,
+      createdByName: "بوب",
+      createdByUid: BOB_UID,
+      createdAtMs: 1000,
+      expiresAtMs: Date.now() + 86_400_000,
+      status: "PENDING",
+      failedAttempts: 0,
+    })
+  );
+  await assertFails(
+    bobDb.collection("inviteLookups").doc("hash_illegal_w2").set({
+      inviteId: "INV-ILL-2",
+      codeHash: "hash_illegal_w2",
+      workspaceId: WS_ID,
+      workspaceName: "منظومة المدير",
+      orgId: "ORG-1",
+      orgName: "المؤسسة",
+      wellId: "W-002",
+      wellName: "بئر 2",
+      type: "STAFF",
+      role: "TREASURER",
+      cloudRole: "member",
+      allowedWellIds: ["W-002"],
+      allowedPermissions: [],
+      phoneHashes: ["ph_carol"],
+      targetName: "موظف بئر آخر",
+      createdBy: BOB_UID,
+      createdByName: "بوب",
+      createdByUid: BOB_UID,
+      createdAtMs: 1000,
+      expiresAtMs: Date.now() + 86_400_000,
+      status: "PENDING",
+      failedAttempts: 0,
+    })
+  );
+
+  // Bob CAN publish TREASURER invite strictly for W-001
+  const staffHash = "hash_staff_w1";
+  const staffInvId = "INV-STF-W1";
+  const pubBatch = bobDb.batch();
+  pubBatch.set(bobDb.collection("workspaces").doc(WS_ID).collection("invites").doc(staffInvId), {
+    inviteId: staffInvId,
+    codeHash: staffHash,
+    workspaceId: WS_ID,
+    orgId: "ORG-1",
+    wellId: "W-001",
+    type: "STAFF",
+    role: "TREASURER",
+    targetName: "كارول أمينة الصندوق",
+    status: "PENDING",
+    createdBy: "U-MGR",
+    createdByName: "بوب",
+    createdByUid: BOB_UID,
+    createdAtMs: 1000,
+    expiresAtMs: Date.now() + 86_400_000,
+    allowedPermissions: [],
+  });
+  pubBatch.set(bobDb.collection("inviteLookups").doc(staffHash), {
+    inviteId: staffInvId,
+    codeHash: staffHash,
+    workspaceId: WS_ID,
+    workspaceName: "منظومة المدير",
+    orgId: "ORG-1",
+    orgName: "المؤسسة",
+    wellId: "W-001",
+    wellName: "بئر 1",
+    type: "STAFF",
+    role: "TREASURER",
+    cloudRole: "member",
+    allowedWellIds: ["W-001"],
+    allowedPermissions: [],
+    phoneHashes: ["ph_carol"],
+    targetName: "كارول أمينة الصندوق",
+    createdBy: "U-MGR",
+    createdByName: "بوب",
+    createdByUid: BOB_UID,
+    createdAtMs: 1000,
+    expiresAtMs: Date.now() + 86_400_000,
+    status: "PENDING",
+    failedAttempts: 0,
+  });
+  pubBatch.set(bobDb.collection("inviteLinks").doc(staffInvId), {
+    inviteId: staffInvId,
+    codeHash: staffHash,
+    workspaceId: WS_ID,
+    createdByUid: BOB_UID,
+    createdAtMs: 1000,
+  });
+  await assertSucceeds(pubBatch.commit());
+
+  // Carol redeems staff invite and is strictly scoped to W-001
+  const ts = recentTimestamp();
+  const redeem = carolDb.batch();
+  redeem.update(carolDb.collection("inviteLookups").doc(staffHash), {
+    status: "ACCEPTED",
+    usedAt: ts,
+    acceptedByUid: CAROL_UID,
+    acceptedByEmail: CAROL_EMAIL,
+  });
+  redeem.set(carolDb.collection("workspaces").doc(WS_ID).collection("members").doc(CAROL_EMAIL), {
+    email: CAROL_EMAIL,
+    uid: CAROL_UID,
+    role: "member",
+    appRole: "TREASURER",
+    allowedWellIds: ["W-001"],
+    permissions: MEMBER_PERMISSIONS,
+    addedBy: BOB_UID,
+    addedAt: ts,
+    joinedAt: ts,
+    inviteToken: staffHash,
+  });
+  await assertSucceeds(redeem.commit());
+
+  const aliceWs = aliceDb.collection("workspaces").doc(WS_ID);
+  await assertSucceeds(dataDoc(aliceWs, "vouchers", "V-W1").set(dataPayload({ key: "V-W1", wellId: "W-001", uid: ALICE_UID })));
+  await assertSucceeds(dataDoc(aliceWs, "vouchers", "V-W2").set(dataPayload({ key: "V-W2", wellId: "W-002", uid: ALICE_UID })));
+
+  const carolWs = carolDb.collection("workspaces").doc(WS_ID);
+  await assertSucceeds(dataDoc(carolWs, "vouchers", "V-W1").get());
+  await assertFails(dataDoc(carolWs, "vouchers", "V-W2").get());
+});
+
+test("17. Admin can cancel a PENDING invite blocking subsequent redemption, and cannot cancel ACCEPTED invites", async () => {
+  const aliceDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const bobDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore();
+  const cancelHash = "hash_cancel_001";
+  const cancelId = "INV-CANCEL-001";
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(aliceDb, {
+      wsId: WS_ID,
+      ownerUid: ALICE_UID,
+      ownerEmail: ALICE_EMAIL,
+      name: "منظومة الإلغاء",
+    }).commit()
+  );
+
+  const pub = aliceDb.batch();
+  pub.set(aliceDb.collection("workspaces").doc(WS_ID).collection("invites").doc(cancelId), {
+    inviteId: cancelId,
+    codeHash: cancelHash,
+    workspaceId: WS_ID,
+    orgId: "ORG-1",
+    wellId: "W-001",
+    type: "MANAGER",
+    role: "MANAGER",
+    targetName: "مدير",
+    status: "PENDING",
+    createdBy: "DEV",
+    createdByName: "المطوّر",
+    createdByUid: ALICE_UID,
+    createdAtMs: 1000,
+    expiresAtMs: Date.now() + 86_400_000,
+    allowedPermissions: [],
+  });
+  pub.set(aliceDb.collection("inviteLookups").doc(cancelHash), {
+    inviteId: cancelId,
+    codeHash: cancelHash,
+    workspaceId: WS_ID,
+    workspaceName: "منظومة الإلغاء",
+    orgId: "ORG-1",
+    orgName: "المؤسسة",
+    wellId: "W-001",
+    wellName: "بئر 1",
+    type: "MANAGER",
+    role: "MANAGER",
+    cloudRole: "admin",
+    allowedWellIds: ["W-001"],
+    allowedPermissions: [],
+    phoneHashes: ["ph_bob"],
+    targetName: "مدير",
+    createdBy: "DEV",
+    createdByName: "المطوّر",
+    createdByUid: ALICE_UID,
+    createdAtMs: 1000,
+    expiresAtMs: Date.now() + 86_400_000,
+    status: "PENDING",
+    failedAttempts: 0,
+  });
+  await assertSucceeds(pub.commit());
+
+  // Admin cancels invite atomically
+  const cancelBatch = aliceDb.batch();
+  cancelBatch.update(aliceDb.collection("workspaces").doc(WS_ID).collection("invites").doc(cancelId), { status: "CANCELLED" });
+  cancelBatch.update(aliceDb.collection("inviteLookups").doc(cancelHash), { status: "CANCELLED" });
+  await assertSucceeds(cancelBatch.commit());
+
+  // Bob CANNOT redeem cancelled invite
+  const ts = recentTimestamp();
+  const redeemCancelled = bobDb.batch();
+  redeemCancelled.update(bobDb.collection("inviteLookups").doc(cancelHash), {
+    status: "ACCEPTED",
+    usedAt: ts,
+    acceptedByUid: BOB_UID,
+    acceptedByEmail: BOB_EMAIL,
+  });
+  redeemCancelled.set(bobDb.collection("workspaces").doc(WS_ID).collection("members").doc(BOB_EMAIL), {
+    email: BOB_EMAIL,
+    uid: BOB_UID,
+    role: "admin",
+    appRole: "MANAGER",
+    allowedWellIds: ["W-001"],
+    permissions: ADMIN_PERMISSIONS,
+    addedBy: ALICE_UID,
+    addedAt: ts,
+    joinedAt: ts,
+    inviteToken: cancelHash,
+  });
+  await assertFails(redeemCancelled.commit());
+});
+

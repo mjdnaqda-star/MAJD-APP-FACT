@@ -134,11 +134,21 @@ data class SyncQueueEntity(
     val createdAt: Long,
     val status: SyncItemStatus,
     val deviceId: String,
-    val transactionKey: String
+    val transactionKey: String,
+    val collectionName: String = "",
+    val attempts: Int = 0,
+    val lastError: String = "",
+    val updatedAt: Long = createdAt
 )
 
-fun SyncQueueItem.toEntity() = SyncQueueEntity(id, entityType, entityId, action, wellId.nullIfBlank(), createdAt, status, deviceId, transactionKey)
-fun SyncQueueEntity.toDomain() = SyncQueueItem(id, entityType, entityId, action, wellId, createdAt, status, deviceId, transactionKey)
+fun SyncQueueItem.toEntity() = SyncQueueEntity(
+    id, entityType, entityId, action, wellId.nullIfBlank(), createdAt, status, deviceId, transactionKey,
+    collectionName, attempts, lastError, updatedAt
+)
+fun SyncQueueEntity.toDomain() = SyncQueueItem(
+    id, entityType, entityId, action, wellId, createdAt, status, deviceId, transactionKey,
+    collectionName, attempts, lastError, updatedAt
+)
 
 @Entity(tableName = "backups")
 data class BackupSnapshotEntity(

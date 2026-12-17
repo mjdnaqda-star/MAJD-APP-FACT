@@ -5,8 +5,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.agon.app.BuildConfig
 import com.agon.app.data.*
+import com.agon.app.data.cloud.CloudPhase
 import com.agon.app.data.cloud.CloudSyncEngine
 import com.agon.app.data.cloud.CloudSyncStatus
+import com.agon.app.data.cloud.ServerInvitePreview
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +42,10 @@ class AppViewModel @JvmOverloads constructor(
     val blockedDeviceReason: StateFlow<String?> = _blockedDeviceReason.asStateFlow()
     private val _isLoggingIn = MutableStateFlow(false)
     val isLoggingIn: StateFlow<Boolean> = _isLoggingIn.asStateFlow()
+    private val _pendingInviteToken = MutableStateFlow<String?>(null)
+    val pendingInviteToken: StateFlow<String?> = _pendingInviteToken.asStateFlow()
+    private val _cloudInviteSyncError = MutableStateFlow<String?>(null)
+    val cloudInviteSyncError: StateFlow<String?> = _cloudInviteSyncError.asStateFlow()
 
     val currentDeviceId: String by lazy { SecurityManager.getOrCreateDeviceToken(app.applicationContext) }
     val currentDeviceLabel: String by lazy { SecurityManager.deviceLabel() }
@@ -78,6 +84,106 @@ class AppViewModel @JvmOverloads constructor(
         onDone: (String?) -> Unit
     ) = cloudAction(onDone) { addMember(email, admin, appRole, allowedWellIds) }
     fun cloudRemoveMember(email: String, onDone: (String?) -> Unit) = cloudAction(onDone) { removeMember(email) }
+    fun cloudVerifyConnectivity(onDone: (String?) -> Unit) = cloudAction(onDone) { verifyServerConnectivity() }
+    fun cloudRetryPendingSync(onDone: (String?) -> Unit) = cloudAction(onDone) { retryPendingSync() }
+
+    fun cloudEnsureDeveloperHosting(orgId: String? = null, onDone: (String?) -> Unit) {
+        viewModelScope.launch {
+            val st = state.value
+            val org = if (!orgId.isNullOrBlank()) {
+                st.organizations.firstOrNull { it.id == orgId }
+            } else {
+                st.organizations.firstOrNull()
+            }
+            if (org == null) {
+                onDone("أنشئ مؤسسة أولاً قبل ربط الاستضافة السحابية")
+                return@launch
+            }
+            val wellsForOrg = st.wells.filter { it.orgId == org.id }
+            val (_, err) = cloud.ensureOrganizationWorkspace(org, wellsForOrg)
+            onDone(err)
+        }
+    }
+
+    fun handleIncomingInviteUri(uriString: String?) {
+        if (uriString.isNullOrBlank()) return
+        val parsed = InviteLinks.parseInviteTokenFromInput(uriString)
+        if (!parsed.inviteId.isNullOrBlank() || parsed.code.isNotBlank()) {
+            _pendingInviteToken.value = uriString.trim()
+        }
+    }
+
+    fun clearPendingInviteToken() {
+        _pendingInviteToken.value = null
+    }
+
+    fun clearCloudInviteSyncError() {
+        _cloudInviteSyncError.value = null
+    }
+
+    fun verifyInviteFromCloud(tokenOrCode: String, onDone: (ServerInvitePreview?, String?) -> Unit) {
+        viewModelScope.launch {
+            val res = runCatching { cloud.verifyInviteOnServer(tokenOrCode) }
+                .getOrElse { null to (it.message ?: "تعذر التحقق من الدعوة عبر الخادم") }
+            onDone(res.first, res.second)
+        }
+    }
+
+    fun acceptInviteFromCloud(
+        tokenOrCode: String,
+        phone: String,
+        name: String,
+        password: String,
+        onDone: (String?) -> Unit
+    ) {
+        if (name.trim().length < 2) {
+            onDone("أدخل الاسم الكامل")
+            return
+        }
+        if (password.length < 6) {
+            onDone("كلمة المرور يجب أن تكون 6 أحرف على الأقل")
+            return
+        }
+        if (SecurityManager.normalizePhone(phone).length < 6) {
+            onDone("أدخل رقم الهاتف المرتبط بالدعوة")
+            return
+        }
+        viewModelScope.launch {
+            val (remoteRes, err) = runCatching { cloud.acceptInviteOnServer(tokenOrCode, phone) }
+                .getOrElse { null to (it.message ?: "تعذر قبول الدعوة عبر الخادم") }
+            if (err != null || remoteRes == null) {
+                onDone(err ?: "تعذر قبول الدعوة")
+                return@launch
+            }
+            val localErr = withContext(Dispatchers.IO) {
+                repo.ensureLoaded()
+                val now = nowMillis()
+                repo.executeInvite(key = "invite-accept:${remoteRes.invite.id}") { st ->
+                    InviteExecution.acceptRemoteVerifiedInvite(
+                        state = st,
+                        remoteInvite = remoteRes.invite,
+                        orgSeed = remoteRes.orgSeed,
+                        wellSeed = remoteRes.wellSeed,
+                        phoneRaw = remoteRes.phoneNormalized,
+                        name = name,
+                        password = password,
+                        userId = uid("U"),
+                        membershipId = uid("M"),
+                        notificationId = uid("N"),
+                        deviceId = currentDeviceId,
+                        deviceLabel = currentDeviceLabel,
+                        now = now,
+                        auditId = uid("A"),
+                        acceptedByUid = remoteRes.acceptedByUid
+                    )
+                }
+            }
+            if (localErr == null) {
+                _pendingInviteToken.value = null
+            }
+            onDone(localErr)
+        }
+    }
 
     fun showToast(msg: String?) { _toast.value = msg }
     fun clearToast() { _toast.value = null }
@@ -367,7 +473,18 @@ class AppViewModel @JvmOverloads constructor(
         if (name.isBlank()) return "أدخل اسم المؤسسة"
         val org = Organization(uid("ORG"), name.trim(), code.ifBlank { uid("CODE") }, nowMillis())
         repo.mutate { s -> s.copy(organizations = s.organizations + org, audit = s.audit + audit("إنشاء مؤسسة", "مؤسسة", org.id, org.name, null)) }
-        return repo.lastStorageError.value?.let { "تعذر حفظ المؤسسة: رمز المؤسسة مكرر أو غير صالح" }
+        val storageErr = repo.lastStorageError.value?.let { "تعذر حفظ المؤسسة: رمز المؤسسة مكرر أو غير صالح" }
+        if (storageErr == null && cloud.isAvailable) {
+            val phase = cloudStatus.value.phase
+            if (phase in setOf(CloudPhase.NO_WORKSPACE, CloudPhase.CONNECTING, CloudPhase.ONLINE)) {
+                viewModelScope.launch {
+                    val wellsForOrg = state.value.wells.filter { it.orgId == org.id }
+                    val (_, err) = cloud.ensureOrganizationWorkspace(org, wellsForOrg)
+                    if (err != null) _cloudInviteSyncError.value = err
+                }
+            }
+        }
+        return storageErr
     }
 
     fun createWell(name: String, code: String, orgId: String, location: String, managerName: String, managerPhone: String, energy: EnergyType, saleMethod: SaleMethod, currency: Currency, priceText: String, unit: String, timePriceText: String = "0"): String? {
@@ -401,7 +518,21 @@ class AppViewModel @JvmOverloads constructor(
                 notifications = s.notifications + notify("بئر جديد", well.name, listOf(Role.DEVELOPER, Role.MANAGER), well.id)
             )
         }
-        return repo.lastStorageError.value?.let { "تعذر حفظ البئر: رمز البئر مكرر أو مرتبط بمؤسسة غير صالحة" }
+        val storageErr = repo.lastStorageError.value?.let { "تعذر حفظ البئر: رمز البئر مكرر أو مرتبط بمؤسسة غير صالحة" }
+        if (storageErr == null && cloud.isAvailable) {
+            val phase = cloudStatus.value.phase
+            if (phase in setOf(CloudPhase.NO_WORKSPACE, CloudPhase.CONNECTING, CloudPhase.ONLINE)) {
+                val org = state.value.organizations.firstOrNull { it.id == well.orgId }
+                if (org != null) {
+                    viewModelScope.launch {
+                        val wellsForOrg = state.value.wells.filter { it.orgId == org.id }
+                        val (_, err) = cloud.ensureOrganizationWorkspace(org, wellsForOrg)
+                        if (err != null) _cloudInviteSyncError.value = err
+                    }
+                }
+            }
+        }
+        return storageErr
     }
 
     fun updateWell(well: Well): String? {
@@ -446,7 +577,8 @@ class AppViewModel @JvmOverloads constructor(
     ): String? {
         val actor = state.value.actor()
         val now = nowMillis()
-        return repo.executeInvite { st ->
+        val inviteId = uid("INV")
+        val err = repo.executeInvite { st ->
             InviteExecution.createManagerInvite(
                 state = st,
                 actor = actor,
@@ -456,12 +588,34 @@ class AppViewModel @JvmOverloads constructor(
                 allowCreateWell = allowCreateWell,
                 managerName = managerName,
                 allowedPermissions = allowedPermissions,
-                inviteId = uid("INV"),
+                inviteId = inviteId,
                 code = secureCode("INV-MGR"),
                 now = now,
                 auditId = uid("A")
             )
         }
+        if (err == null && cloud.isAvailable) {
+            val phase = cloudStatus.value.phase
+            if (phase in setOf(CloudPhase.NO_WORKSPACE, CloudPhase.CONNECTING, CloudPhase.ONLINE)) {
+                viewModelScope.launch {
+                    val st = state.value
+                    var inv = st.invitations.firstOrNull { it.id == inviteId } ?: return@launch
+                    val org = st.organizations.firstOrNull { it.id == inv.orgId }
+                    if (org != null && org.workspaceId.isBlank()) {
+                        val (ws, wsErr) = cloud.ensureOrganizationWorkspace(org, st.wells.filter { it.orgId == org.id })
+                        if (wsErr != null) {
+                            _cloudInviteSyncError.value = wsErr
+                            return@launch
+                        }
+                        if (!ws.isNullOrBlank()) inv = inv.copy(workspaceId = ws)
+                    }
+                    val orgName = org?.name.orEmpty()
+                    val wellName = inv.wellId?.let { wid -> st.wells.firstOrNull { it.id == wid }?.name }.orEmpty()
+                    cloud.publishInviteToCloud(inv, orgName, wellName)?.let { _cloudInviteSyncError.value = it }
+                }
+            }
+        }
+        return err
     }
 
     fun createStaffInvite(
@@ -472,7 +626,8 @@ class AppViewModel @JvmOverloads constructor(
     ): String? {
         val actor = state.value.actor()
         val now = nowMillis()
-        return repo.executeInvite { st ->
+        val inviteId = uid("INV")
+        val err = repo.executeInvite { st ->
             InviteExecution.createStaffInvite(
                 state = st,
                 actor = actor,
@@ -480,18 +635,31 @@ class AppViewModel @JvmOverloads constructor(
                 phone = phone,
                 targetRole = targetRole,
                 targetName = targetName,
-                inviteId = uid("INV"),
+                inviteId = inviteId,
                 code = secureCode("INV-STF"),
                 now = now,
                 auditId = uid("A")
             )
         }
+        if (err == null && cloud.isAvailable) {
+            val phase = cloudStatus.value.phase
+            if (phase in setOf(CloudPhase.CONNECTING, CloudPhase.ONLINE)) {
+                viewModelScope.launch {
+                    val st = state.value
+                    val inv = st.invitations.firstOrNull { it.id == inviteId } ?: return@launch
+                    val orgName = st.organizations.firstOrNull { it.id == inv.orgId }?.name.orEmpty()
+                    val wellName = inv.wellId?.let { wid -> st.wells.firstOrNull { it.id == wid }?.name }.orEmpty()
+                    cloud.publishInviteToCloud(inv, orgName, wellName)?.let { _cloudInviteSyncError.value = it }
+                }
+            }
+        }
+        return err
     }
 
     fun cancelInvite(id: String): String? {
         val actor = state.value.actor()
         val now = nowMillis()
-        return repo.executeInvite { st ->
+        val err = repo.executeInvite { st ->
             InviteExecution.cancelInvite(
                 state = st,
                 actor = actor,
@@ -500,25 +668,54 @@ class AppViewModel @JvmOverloads constructor(
                 auditId = uid("A")
             )
         }
+        if (err == null && cloud.isAvailable) {
+            val phase = cloudStatus.value.phase
+            if (phase in setOf(CloudPhase.CONNECTING, CloudPhase.ONLINE)) {
+                viewModelScope.launch {
+                    state.value.invitations.firstOrNull { it.id == id }?.let { inv ->
+                        cloud.syncInviteStatusToCloud(inv)?.let { _cloudInviteSyncError.value = it }
+                    }
+                }
+            }
+        }
+        return err
     }
 
     /** إعادة إصدار دعوة برمز آمن جديد مع إلغاء الدعوة السابقة تلقائياً. */
     fun reissueInvite(id: String): String? {
         val actor = state.value.actor()
         val now = nowMillis()
-        return repo.executeInvite { st ->
+        val replacementId = uid("INV")
+        val err = repo.executeInvite { st ->
             val existing = st.invitations.firstOrNull { it.id == id }
             val prefix = if (existing?.role == Role.MANAGER) "INV-MGR" else "INV-STF"
             InviteExecution.reissueInvite(
                 state = st,
                 actor = actor,
                 inviteId = id,
-                replacementId = uid("INV"),
+                replacementId = replacementId,
                 replacementCode = secureCode(prefix),
                 now = now,
                 auditId = uid("A")
             )
         }
+        if (err == null && cloud.isAvailable) {
+            val phase = cloudStatus.value.phase
+            if (phase in setOf(CloudPhase.CONNECTING, CloudPhase.ONLINE)) {
+                viewModelScope.launch {
+                    val st = state.value
+                    st.invitations.firstOrNull { it.id == id }?.let { oldInv ->
+                        cloud.syncInviteStatusToCloud(oldInv)
+                    }
+                    st.invitations.firstOrNull { it.id == replacementId }?.let { newInv ->
+                        val orgName = st.organizations.firstOrNull { it.id == newInv.orgId }?.name.orEmpty()
+                        val wellName = newInv.wellId?.let { wid -> st.wells.firstOrNull { it.id == wid }?.name }.orEmpty()
+                        cloud.publishInviteToCloud(newInv, orgName, wellName)?.let { _cloudInviteSyncError.value = it }
+                    }
+                }
+            }
+        }
+        return err
     }
 
     /** التحقق الصحيح من رمز الدعوة عند التسجيل: ذري، مرة واحدة، ومقيد بالهاتف والمؤسسة والبئر والدور. */

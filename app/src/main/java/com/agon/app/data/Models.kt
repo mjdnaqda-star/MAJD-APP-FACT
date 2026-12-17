@@ -35,7 +35,7 @@ import java.util.Locale
 @Serializable enum class WaterRequestStatus {
     DRAFT, SUBMITTED, UNDER_REVIEW, RETURNED_FOR_EDIT, REJECTED, CANCELLED_BEFORE_APPROVAL, APPROVED
 }
-@Serializable enum class SyncItemStatus { LOCAL_SAVED, PENDING_SYNC, SYNCED }
+@Serializable enum class SyncItemStatus { LOCAL_SAVED, PENDING_SYNC, FAILED, SYNCED }
 enum class VoucherClassification(val label: String) {
     ALL("الكل"),
     APPROVED("المعتمدة"),
@@ -123,6 +123,7 @@ fun DeviceRequestStatus.label() = when (this) {
 fun SyncItemStatus.label() = when (this) {
     SyncItemStatus.LOCAL_SAVED -> "محفوظ محلياً"
     SyncItemStatus.PENDING_SYNC -> "بانتظار المزامنة"
+    SyncItemStatus.FAILED -> "فشلت المزامنة"
     SyncItemStatus.SYNCED -> "متزامن"
 }
 fun EnergyType.label() = when (this) {
@@ -300,7 +301,8 @@ fun parseDecimalSafe(input: String): BigDecimal = try {
 /* ------------------------------- الكيانات --------------------------------- */
 
 @Serializable data class Organization(
-    val id: String, val name: String, val code: String, val createdAt: Long, val active: Boolean = true
+    val id: String, val name: String, val code: String, val createdAt: Long, val active: Boolean = true,
+    val workspaceId: String = ""
 )
 
 @Serializable data class Well(
@@ -336,7 +338,13 @@ fun parseDecimalSafe(input: String): BigDecimal = try {
     val expiresAt: Long, val createdBy: String, val createdByName: String,
     val usedAt: Long? = null, val attempts: List<String> = emptyList(),
     val targetName: String = "", val reissuedFromId: String? = null,
-    val allowedPermissions: List<String> = emptyList()
+    val allowedPermissions: List<String> = emptyList(),
+    val workspaceId: String = "",
+    val inviteLink: String = "",
+    val codeHash: String = "",
+    val acceptedByUid: String = "",
+    val acceptedAt: Long? = null,
+    val failedAttempts: Int = 0
 )
 
 @Serializable data class Beneficiary(
@@ -686,12 +694,14 @@ fun parseDecimalSafe(input: String): BigDecimal = try {
     val operationId: String = "", val editHistory: List<String> = emptyList()
 )
 
-/** سجل حالة المزامنة المحلية (Offline-First — لا يزعم مزامنة سحابية وهمية). */
+/** سجل حالة المزامنة المحلية وصندوق الصادر الدائم (Offline-First). */
 @Serializable data class SyncQueueItem(
     val id: String, val entityType: String, val entityId: String, val action: String,
     val wellId: String?, val createdAt: Long,
     val status: SyncItemStatus = SyncItemStatus.LOCAL_SAVED,
-    val deviceId: String = "", val transactionKey: String = ""
+    val deviceId: String = "", val transactionKey: String = "",
+    val collectionName: String = "", val attempts: Int = 0,
+    val lastError: String = "", val updatedAt: Long = createdAt
 )
 
 @Serializable data class AppState(

@@ -34,11 +34,12 @@ data class OrganizationEntity(
     val name: String,
     val code: String,
     val createdAt: Long,
-    val active: Boolean
+    val active: Boolean,
+    val workspaceId: String = ""
 )
 
-fun Organization.toEntity() = OrganizationEntity(id, name, code, createdAt, active)
-fun OrganizationEntity.toDomain() = Organization(id, name, code, createdAt, active)
+fun Organization.toEntity() = OrganizationEntity(id, name, code, createdAt, active, workspaceId)
+fun OrganizationEntity.toDomain() = Organization(id, name, code, createdAt, active, workspaceId)
 
 @Entity(
     tableName = "wells",
@@ -195,19 +196,27 @@ data class InvitationEntity(
     val attempts: List<String>,
     val targetName: String,
     val reissuedFromId: String?,
-    val allowedPermissions: List<String>
+    val allowedPermissions: List<String>,
+    val workspaceId: String = "",
+    val inviteLink: String = "",
+    val codeHash: String = "",
+    val acceptedByUid: String = "",
+    val acceptedAt: Long? = null,
+    val failedAttempts: Int = 0
 )
 
 fun Invitation.toEntity() = InvitationEntity(
     id, code, phone, role, orgId, wellId.nullIfBlank(), type, status, createdAt,
     expiresAt, createdBy, createdByName, usedAt, attempts, targetName,
-    reissuedFromId.nullIfBlank(), allowedPermissions
+    reissuedFromId.nullIfBlank(), allowedPermissions,
+    workspaceId, inviteLink, codeHash, acceptedByUid, acceptedAt, failedAttempts
 )
 
 fun InvitationEntity.toDomain() = Invitation(
     id, code, phone, role, orgId, wellId, type, status, createdAt,
     expiresAt, createdBy, createdByName, usedAt, attempts, targetName,
-    reissuedFromId, allowedPermissions
+    reissuedFromId, allowedPermissions,
+    workspaceId, inviteLink, codeHash, acceptedByUid, acceptedAt, failedAttempts
 )
 
 @Entity(

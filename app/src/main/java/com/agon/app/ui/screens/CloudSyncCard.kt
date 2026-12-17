@@ -84,10 +84,19 @@ fun CloudSyncCard(vm: AppViewModel) {
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             CloudPhase.CONNECTING, CloudPhase.ONLINE, CloudPhase.ERROR -> {
-                val phaseLabel = when (status.phase) {
-                    CloudPhase.CONNECTING -> "جارٍ الاتصال والمزامنة الأولى..."
-                    CloudPhase.ONLINE -> "متصل ومتزامن"
+                val hasPending = status.pendingLocalChanges > 0 || status.pendingBatches > 0
+                val hasFailed = status.failedLocalChanges > 0
+                val phaseLabel = when {
+                    status.phase == CloudPhase.ERROR -> "متوقف بسبب خطأ"
+                    hasFailed -> "متوقف / فشل ${status.failedLocalChanges} عملية"
+                    status.phase == CloudPhase.CONNECTING -> "جارٍ الاتصال والمزامنة الأولى..."
+                    hasPending -> "بانتظار رفع ${status.pendingLocalChanges} تعديل"
+                    status.phase == CloudPhase.ONLINE -> "متصل ومتزامن"
                     else -> "متوقف بسبب خطأ"
+                }
+                val phaseColor = when {
+                    status.phase == CloudPhase.ERROR || hasFailed -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.primary
                 }
                 status.notice?.let { noticeText ->
                     Surface(
@@ -103,10 +112,10 @@ fun CloudSyncCard(vm: AppViewModel) {
                         )
                     }
                 }
-                InfoRow("الحالة", phaseLabel, if (status.phase == CloudPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                InfoRow("الحالة", phaseLabel, phaseColor)
                 InfoRow("الحساب", status.email.orEmpty())
                 InfoRow("مساحة العمل", status.workspaceName ?: "-")
-                Text("معرّف مساحة العمل (شاركه مع الأجهزة الأخرى):", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("معرّف مساحة العمل (ثابت للمؤسسة):", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SelectionContainer {
                     Text(
                         status.workspaceId.orEmpty(),
@@ -116,10 +125,36 @@ fun CloudSyncCard(vm: AppViewModel) {
                     )
                 }
                 InfoRow("تعديلات محلية بانتظار الرفع", status.pendingLocalChanges.toString())
+                InfoRow(
+                    "عمليات متعثرة / فاشلة",
+                    status.failedLocalChanges.toString(),
+                    if (hasFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                )
                 InfoRow("آخر مزامنة", if (status.lastSyncAt > 0L) com.agon.app.data.formatTime(status.lastSyncAt) else "-")
+                if (status.lastServerCheckAt > 0L) {
+                    InfoRow("آخر فحص خادم فعلي", com.agon.app.data.formatTime(status.lastServerCheckAt))
+                }
                 status.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                if (status.phase == CloudPhase.ERROR) {
-                    SecondaryButton("إعادة المحاولة", { run { vm.cloudCheckVerification(it) } }, enabled = !busy, icon = Icons.Default.Refresh)
+                status.lastErrorDetail?.takeIf { it.isNotBlank() && it != status.error }?.let { detail ->
+                    Text("التفاصيل: $detail", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(
+                        "فحص الاتصال بالخادم",
+                        { run { vm.cloudVerifyConnectivity(it) } },
+                        modifier = Modifier.weight(1f).testTag("btn_cloud_verify_server"),
+                        enabled = !busy,
+                        icon = Icons.Default.VerifiedUser
+                    )
+                    if (hasPending || hasFailed || status.phase == CloudPhase.ERROR) {
+                        SecondaryButton(
+                            "إعادة محاولة المزامنة",
+                            { run { vm.cloudRetryPendingSync(it) } },
+                            modifier = Modifier.weight(1f).testTag("btn_cloud_retry_sync"),
+                            enabled = !busy,
+                            icon = Icons.Default.Refresh
+                        )
+                    }
                 }
                 InfoRow("دور المزامنة السحابي", cloudRoleLabelAr(status.appRole))
                 InfoRow(

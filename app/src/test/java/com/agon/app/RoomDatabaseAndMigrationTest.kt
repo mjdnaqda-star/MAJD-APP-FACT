@@ -497,4 +497,76 @@ class RoomDatabaseAndMigrationTest {
         assertEquals(MigrationOutcome.AlreadyMigrated, repo.lastMigrationOutcome.value)
         assertEquals(1, repo.state.value.vouchers.size)
     } }
+
+    @Test
+    fun `migration 2 to 3 alters tables non-destructively and preserves all existing rows`() { runBlocking {
+        // Generate exact baseline table & index DDL from Room so all 41 tables, FKs, and indices match v2
+        val (_, refDb) = openDiskDb()
+        val refWritable = refDb.openHelper.writableDatabase
+        val ddlStatements = mutableListOf<String>()
+        val cursor = refWritable.query(
+            "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'room_%' AND name NOT LIKE 'android_%' ORDER BY CASE WHEN type='table' THEN 0 ELSE 1 END"
+        )
+        while (cursor.moveToNext()) {
+            val tableName = cursor.getString(1)
+            var sql = cursor.getString(2)
+            if (tableName == "organizations") {
+                sql = sql.replace(", `workspaceId` TEXT NOT NULL", "")
+            } else if (tableName == "invitations") {
+                sql = sql
+                    .replace(", `workspaceId` TEXT NOT NULL", "")
+                    .replace(", `inviteLink` TEXT NOT NULL", "")
+                    .replace(", `codeHash` TEXT NOT NULL", "")
+                    .replace(", `acceptedByUid` TEXT NOT NULL", "")
+                    .replace(", `acceptedAt` INTEGER", "")
+                    .replace(", `failedAttempts` INTEGER NOT NULL", "")
+            } else if (tableName == "sync_queue") {
+                sql = sql
+                    .replace(", `collectionName` TEXT NOT NULL", "")
+                    .replace(", `attempts` INTEGER NOT NULL", "")
+                    .replace(", `lastError` TEXT NOT NULL", "")
+                    .replace(", `updatedAt` INTEGER NOT NULL", "")
+            }
+            ddlStatements += sql
+        }
+        cursor.close()
+        refDb.close()
+
+        val dbName = "test_mig_v2_v3_${UUID.randomUUID()}.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val sqlite = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        ddlStatements.forEach { sqlite.execSQL(it) }
+
+        // Seed rows in v2 schema using explicit column names
+        sqlite.execSQL(
+            "INSERT INTO organizations (id, name, code, createdAt, active) VALUES ('ORG-V2', 'مؤسسة قديمة', 'ORGV2', 1000, 1)"
+        )
+        sqlite.execSQL(
+            "INSERT INTO invitations (id, code, phone, role, orgId, wellId, type, status, createdAt, expiresAt, createdBy, createdByName, usedAt, attempts, targetName, reissuedFromId, allowedPermissions) VALUES ('INV-V2', 'INV-MGR-V2OLD', '0501234567', 'MANAGER', 'ORG-V2', NULL, 'EXISTING_WELL', 'PENDING', 1000, 999999999, 'DEV', 'المطوّر', NULL, '[]', 'مدير قديم', NULL, '[]')"
+        )
+        sqlite.execSQL(
+            "INSERT INTO sync_queue (id, entityType, entityId, action, wellId, createdAt, status, deviceId, transactionKey) VALUES ('SQ-V2', 'Organization', 'ORG-V2', 'UPSERT', NULL, 1000, 'LOCAL_SAVED', 'DEV-1', 'k1')"
+        )
+        sqlite.version = 2
+        sqlite.close()
+
+        // Open with Room v3 and verify MIGRATION_2_3 ran cleanly without losing data
+        val (_, dbV3) = openDiskDb(dbName)
+        val org = dbV3.organizationDao().getAll().first { it.id == "ORG-V2" }.toDomain()
+        assertEquals("مؤسسة قديمة", org.name)
+        assertEquals("", org.workspaceId)
+
+        val inv = dbV3.invitationDao().getAll().first { it.id == "INV-V2" }.toDomain()
+        assertEquals("INV-MGR-V2OLD", inv.code)
+        assertEquals("", inv.inviteLink)
+        assertEquals("", inv.codeHash)
+        assertEquals(0, inv.failedAttempts)
+
+        val sq = dbV3.syncQueueDao().getAll().first { it.id == "SQ-V2" }.toDomain()
+        assertEquals(SyncItemStatus.LOCAL_SAVED, sq.status)
+        assertEquals("", sq.collectionName)
+        assertEquals(0, sq.attempts)
+    } }
 }

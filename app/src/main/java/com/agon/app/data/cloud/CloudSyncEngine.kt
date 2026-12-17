@@ -3,8 +3,17 @@ package com.agon.app.data.cloud
 import android.content.Context
 import com.agon.app.data.AppRepository
 import com.agon.app.data.AppState
+import com.agon.app.data.Invitation
+import com.agon.app.data.InviteLinks
+import com.agon.app.data.InviteStatus
+import com.agon.app.data.InviteType
+import com.agon.app.data.Organization
+import com.agon.app.data.Role
 import com.agon.app.data.SecurityManager
 import com.agon.app.data.SyncItemStatus
+import com.agon.app.data.SyncQueueItem
+import com.agon.app.data.Well
+import com.agon.app.data.label
 import com.agon.app.data.nowMillis
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
@@ -24,6 +33,7 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +47,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.min
 
 enum class CloudPhase { NOT_CONFIGURED, SIGNED_OUT, NEEDS_VERIFICATION, NO_WORKSPACE, CONNECTING, ONLINE, ERROR }
 
@@ -62,7 +73,11 @@ data class CloudSyncStatus(
     val pendingLocalChanges: Int = 0,
     val lastSyncAt: Long = 0L,
     val error: String? = null,
-    val notice: String? = null
+    val notice: String? = null,
+    val failedLocalChanges: Int = 0,
+    val lastErrorDetail: String? = null,
+    val lastServerCheckAt: Long = 0L,
+    val retryAttempt: Int = 0
 )
 
 private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
@@ -116,8 +131,11 @@ class CloudSyncEngine(
     private val pendingUpserts = HashMap<String, MutableMap<String, String>>()
     private val pendingRemovals = HashMap<String, MutableSet<String>>()
     private var flushFuture: ScheduledFuture<*>? = null
+    private var retryFuture: ScheduledFuture<*>? = null
     private var flushFailures = 0
     private var inFlightBatches = 0
+    private var retryAttempts = 0
+    private var lastPushFailed = false
 
     private fun auth() = FirebaseAuth.getInstance()
     private fun db() = FirebaseFirestore.getInstance()
@@ -133,10 +151,44 @@ class CloudSyncEngine(
             }
             return
         }
+        migrateLegacyDirtyIntoRoomIfNeeded()
         bindRepositoryObserver()
         auth().addAuthStateListener { worker.execute { refreshAuthPhase() } }
-        worker.execute { _status.update { it.copy(workspaceId = workspaceId, pendingLocalChanges = dirty.size) } }
+        worker.execute { updateOutboxCounters() }
         worker.execute { refreshAuthPhase() }
+    }
+
+    private fun migrateLegacyDirtyIntoRoomIfNeeded() {
+        if (dirty.isEmpty()) return
+        val existingQueue = repo.state.value.syncQueue
+        val additions = mutableListOf<SyncQueueItem>()
+        val now = nowMillis()
+        dirty.forEach { tagKey ->
+            val colName = tagKey.substringBefore(SEP)
+            val entityId = tagKey.substringAfter(SEP)
+            if (entityId.isBlank()) return@forEach
+            val alreadyTracked = existingQueue.any {
+                it.entityId == entityId && it.status != SyncItemStatus.SYNCED
+            }
+            if (!alreadyTracked) {
+                additions += SyncQueueItem(
+                    id = "SQ-" + UUID.randomUUID().toString().take(8).uppercase(),
+                    entityType = colName,
+                    entityId = entityId,
+                    action = "OUTBOX_PENDING",
+                    wellId = null,
+                    createdAt = now,
+                    status = SyncItemStatus.PENDING_SYNC,
+                    deviceId = runCatching { deviceId() }.getOrDefault(""),
+                    transactionKey = "outbox:$tagKey",
+                    collectionName = colName,
+                    updatedAt = now
+                )
+            }
+        }
+        if (additions.isNotEmpty()) {
+            repo.applyRemote { st -> st.copy(syncQueue = st.syncQueue + additions) }
+        }
     }
 
     /** ربط مراقب التزامات Room بصندوق الصادر الدائم (متاح للاختبار والتحقق). */
@@ -294,6 +346,494 @@ class CloudSyncEngine(
 
         attachWorkspace(ws, workspaceName = name, notice = "تم إنشاء مساحة العمل بنجاح — المعرّف: $ws")
         null
+    }
+
+    /**
+     * ربط المؤسسة الحالية والآبار التابعة لها تلقائياً بمساحة عمل سحابية في الاستضافة دون إدخال يدوي لـ Workspace ID.
+     */
+    suspend fun ensureOrganizationWorkspace(
+        org: Organization,
+        wellsForOrg: List<Well>
+    ): Pair<String?, String?> {
+        if (!isAvailable) {
+            return null to "لم يتم إعداد Firebase بعد"
+        }
+        val (user, authErr) = refreshVerifiedUser()
+        if (user == null) return null to authErr
+        val ownerEmail = user.email!!.trim().lowercase()
+
+        val existingOrgWs = org.workspaceId.trim().takeIf { isValidWorkspaceId(it) }
+        val activeWs = workspaceId?.takeIf { isValidWorkspaceId(it) }
+        val targetWs = existingOrgWs ?: activeWs
+
+        if (targetWs != null) {
+            if (org.workspaceId != targetWs) {
+                val updatedOrg = org.copy(workspaceId = targetWs)
+                repo.applyRemote { st ->
+                    st.copy(organizations = st.organizations.map { if (it.id == org.id) updatedOrg else it })
+                }
+            }
+            if (workspaceId != targetWs) {
+                attachWorkspace(targetWs, workspaceName = org.name, notice = "تم ربط المؤسسة تلقائياً بمساحة العمل: $targetWs")
+            }
+            pushCollectionSubset(targetWs, "organizations", listOf(org.id))
+            if (wellsForOrg.isNotEmpty()) {
+                pushCollectionSubset(targetWs, "wells", wellsForOrg.map { it.id })
+            }
+            return targetWs to null
+        }
+
+        val ws = generateWorkspaceId()
+        val wsRef = db().collection("workspaces").document(ws)
+        val memberRef = wsRef.collection("members").document(ownerEmail)
+        val userWsRef = db().collection("users").document(user.uid).collection("workspaces").document(ws)
+        val wsName = validateWorkspaceName(org.name) ?: "منظومة المياه"
+
+        val batch = db().batch()
+        batch.set(
+            wsRef,
+            mapOf(
+                "ownerUid" to user.uid,
+                "ownerEmail" to ownerEmail,
+                "name" to wsName,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.set(
+            memberRef,
+            mapOf(
+                "email" to ownerEmail,
+                "uid" to user.uid,
+                "role" to "owner",
+                "appRole" to "OWNER",
+                "allowedWellIds" to listOf("*"),
+                "permissions" to OWNER_PERMISSIONS,
+                "addedBy" to user.uid,
+                "addedAt" to FieldValue.serverTimestamp(),
+                "joinedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        batch.set(
+            userWsRef,
+            mapOf(
+                "workspaceId" to ws,
+                "name" to wsName,
+                "role" to "owner",
+                "ownerUid" to user.uid,
+                "email" to ownerEmail,
+                "joinedAt" to FieldValue.serverTimestamp()
+            )
+        )
+        runCatching { batch.commit().awaitTask() }
+            .exceptionOrNull()?.let { return null to firestoreError(it) }
+
+        val updatedOrg = org.copy(workspaceId = ws)
+        repo.applyRemote { st ->
+            st.copy(organizations = st.organizations.map { if (it.id == org.id) updatedOrg else it })
+        }
+        attachWorkspace(ws, workspaceName = wsName, notice = "تم تأسيس الاستضافة السحابية للمؤسسة تلقائياً: $ws")
+        pushCollectionSubset(ws, "organizations", listOf(org.id))
+        if (wellsForOrg.isNotEmpty()) {
+            pushCollectionSubset(ws, "wells", wellsForOrg.map { it.id })
+        }
+        return ws to null
+    }
+
+    /** فحص الاتصال الحقيقي بخادم Firestore عبر قراءة وكتابة مباشرة على الخادم (بدون الاعتماد على الكاش). */
+    suspend fun verifyServerConnectivity(): String? = guardAvailable {
+        val (user, authErr) = refreshVerifiedUser()
+        if (user == null) return@guardAvailable authErr
+        val ws = workspaceId ?: return@guardAvailable "لا توجد مساحة عمل مربوطة بعد"
+        val healthRef = db().collection("workspaces").document(ws).collection("health").document(user.uid)
+        val dev = runCatching { deviceId() }.getOrDefault("")
+        val writeErr = runCatching {
+            healthRef.set(
+                mapOf(
+                    "uid" to user.uid,
+                    "checkedAt" to FieldValue.serverTimestamp(),
+                    "deviceId" to dev
+                )
+            ).awaitTask()
+        }.exceptionOrNull()
+        if (writeErr != null) {
+            val mapped = firestoreError(writeErr)
+            _status.update { it.copy(error = mapped, lastErrorDetail = mapped) }
+            return@guardAvailable mapped
+        }
+        val readErr = runCatching { healthRef.get(Source.SERVER).awaitTask() }.exceptionOrNull()
+        if (readErr != null) {
+            val mapped = firestoreError(readErr)
+            _status.update { it.copy(error = mapped, lastErrorDetail = mapped) }
+            return@guardAvailable mapped
+        }
+        val now = nowMillis()
+        _status.update {
+            it.copy(
+                lastServerCheckAt = now,
+                error = null,
+                lastErrorDetail = null,
+                notice = "تم التحقق الفعلي من الاتصال بخادم Firestore والكتابة عليه بنجاح"
+            )
+        }
+        null
+    }
+
+    /** إعادة محاولة دفع جميع التعديلات المعلقة أو الفاشلة من صندوق الصادر يدوياً. */
+    suspend fun retryPendingSync(): String? = guardAvailable {
+        val (user, authErr) = refreshVerifiedUser()
+        if (user == null) return@guardAvailable authErr
+        val ws = workspaceId ?: return@guardAvailable "لا توجد مساحة عمل مربوطة"
+        runOnWorker {
+            retryFuture?.cancel(false)
+            retryFuture = null
+            retryAttempts = 0
+            lastPushFailed = false
+            flushFailures = 0
+            pushAllDirtyOrQueued(ws)
+            refreshAuthPhase()
+        }
+        null
+    }
+
+    /** نشر دعوة جديدة أو معاد إصدارها إلى Firestore (`workspaces/{ws}/invites`, `inviteLookups/{hash}`, `inviteLinks/{id}`). */
+    suspend fun publishInviteToCloud(inv: Invitation, orgName: String, wellName: String): String? = guardAvailable {
+        val (user, authErr) = refreshVerifiedUser()
+        if (user == null) return@guardAvailable authErr
+        val ws = inv.workspaceId.trim().takeIf { isValidWorkspaceId(it) }
+            ?: repo.state.value.organizations.firstOrNull { it.id == inv.orgId }?.workspaceId?.trim()?.takeIf { isValidWorkspaceId(it) }
+            ?: workspaceId
+            ?: return@guardAvailable "المؤسسة غير مربوطة بمساحة عمل سحابية بعد"
+
+        val codeHash = inv.codeHash.ifBlank { InviteLinks.codeHash(inv.code) }
+        val phoneHashes = InviteLinks.phoneHashes(inv.phone)
+        if (codeHash.isBlank() || phoneHashes.isEmpty()) {
+            return@guardAvailable "بيانات الدعوة غير مكتملة للنشر السحابي"
+        }
+        val cloudRole = if (inv.role == Role.MANAGER) "admin" else "member"
+        val allowedWells = if (inv.wellId.isNullOrBlank()) listOf("*") else listOf(inv.wellId)
+        val wsName = _status.value.workspaceName?.takeIf { it.isNotBlank() } ?: orgName.ifBlank { "منظومة المياه" }
+
+        val wsInviteRef = db().collection("workspaces").document(ws).collection("invites").document(inv.id)
+        val lookupRef = db().collection("inviteLookups").document(codeHash)
+        val linkRef = db().collection("inviteLinks").document(inv.id)
+
+        val batch = db().batch()
+        batch.set(
+            wsInviteRef,
+            mapOf(
+                "inviteId" to inv.id,
+                "codeHash" to codeHash,
+                "workspaceId" to ws,
+                "orgId" to inv.orgId,
+                "wellId" to (inv.wellId ?: "*"),
+                "type" to inv.type.name,
+                "role" to inv.role.name,
+                "targetName" to inv.targetName,
+                "status" to inv.status.name,
+                "createdBy" to inv.createdBy,
+                "createdByName" to inv.createdByName,
+                "createdByUid" to user.uid,
+                "createdAtMs" to inv.createdAt,
+                "expiresAtMs" to inv.expiresAt,
+                "allowedPermissions" to inv.allowedPermissions
+            )
+        )
+        batch.set(
+            lookupRef,
+            mapOf(
+                "inviteId" to inv.id,
+                "codeHash" to codeHash,
+                "workspaceId" to ws,
+                "workspaceName" to wsName,
+                "orgId" to inv.orgId,
+                "orgName" to orgName,
+                "wellId" to (inv.wellId ?: "*"),
+                "wellName" to wellName,
+                "type" to inv.type.name,
+                "role" to inv.role.name,
+                "cloudRole" to cloudRole,
+                "allowedWellIds" to allowedWells,
+                "allowedPermissions" to inv.allowedPermissions,
+                "phoneHashes" to phoneHashes,
+                "targetName" to inv.targetName,
+                "createdBy" to inv.createdBy,
+                "createdByName" to inv.createdByName,
+                "createdByUid" to user.uid,
+                "createdAtMs" to inv.createdAt,
+                "expiresAtMs" to inv.expiresAt,
+                "status" to inv.status.name,
+                "failedAttempts" to inv.failedAttempts
+            )
+        )
+        batch.set(
+            linkRef,
+            mapOf(
+                "inviteId" to inv.id,
+                "codeHash" to codeHash,
+                "workspaceId" to ws,
+                "createdByUid" to user.uid,
+                "createdAtMs" to inv.createdAt
+            )
+        )
+        runCatching { batch.commit().awaitTask() }
+            .exceptionOrNull()?.let { return@guardAvailable firestoreError(it) }
+        null
+    }
+
+    /** مزامنة إلغاء الدعوة أو تغيير حالتها على الخادم لمنع استخدامها لاحقاً من هاتف آخر. */
+    suspend fun syncInviteStatusToCloud(inv: Invitation): String? = guardAvailable {
+        val (user, authErr) = refreshVerifiedUser()
+        if (user == null) return@guardAvailable authErr
+        val ws = inv.workspaceId.trim().takeIf { isValidWorkspaceId(it) }
+            ?: workspaceId
+            ?: return@guardAvailable null
+        val codeHash = inv.codeHash.ifBlank { InviteLinks.codeHash(inv.code) }
+        val wsInviteRef = db().collection("workspaces").document(ws).collection("invites").document(inv.id)
+        val lookupRef = db().collection("inviteLookups").document(codeHash)
+
+        val batch = db().batch()
+        batch.update(wsInviteRef, mapOf("status" to inv.status.name))
+        batch.update(lookupRef, mapOf("status" to inv.status.name))
+        runCatching { batch.commit().awaitTask() }
+            .exceptionOrNull()?.let { return@guardAvailable firestoreError(it) }
+        null
+    }
+
+    /** التحقق من صلاحية الدعوة (بالرابط المباشر أو بالرمز) مباشرة من خادم Firestore. */
+    suspend fun verifyInviteOnServer(tokenOrCodeRaw: String): Pair<ServerInvitePreview?, String?> {
+        if (!isAvailable) return null to "لم يتم إعداد Firebase بعد"
+        val (user, authErr) = refreshVerifiedUser()
+        if (user == null) return null to authErr
+
+        val parsed = InviteLinks.parseInviteTokenFromInput(tokenOrCodeRaw)
+        val resolvedCodeHash = when {
+            parsed.code.isNotBlank() -> InviteLinks.codeHash(parsed.code)
+            !parsed.inviteId.isNullOrBlank() -> {
+                val linkSnapRes = runCatching {
+                    db().collection("inviteLinks").document(parsed.inviteId).get(Source.SERVER).awaitTask()
+                }
+                val linkErr = linkSnapRes.exceptionOrNull()
+                if (linkErr != null) return null to firestoreError(linkErr)
+                val linkSnap = linkSnapRes.getOrNull()
+                if (linkSnap == null || !linkSnap.exists()) {
+                    return null to "رابط الدعوة غير صالح أو غير موجود على الخادم"
+                }
+                linkSnap.getString("codeHash").orEmpty()
+            }
+            else -> ""
+        }
+        if (resolvedCodeHash.isBlank()) {
+            return null to "أدخل رمز الدعوة أو افتح رابط الدعوة الصحيح"
+        }
+
+        val lookupSnapRes = runCatching {
+            db().collection("inviteLookups").document(resolvedCodeHash).get(Source.SERVER).awaitTask()
+        }
+        lookupSnapRes.exceptionOrNull()?.let { return null to firestoreError(it) }
+        val snap = lookupSnapRes.getOrNull()
+        if (snap == null || !snap.exists()) {
+            return null to "الدعوة غير موجودة على الخادم"
+        }
+
+        val roleStr = snap.getString("role") ?: ROLE_STAFF_FALLBACK_UNUSED
+        val role = runCatching { Role.valueOf(roleStr) }.getOrElse { return null to "بيانات دور الدعوة غير صالحة" }
+        val type = runCatching { InviteType.valueOf(snap.getString("type").orEmpty()) }.getOrDefault(InviteType.STAFF)
+        val status = runCatching { InviteStatus.valueOf(snap.getString("status").orEmpty()) }.getOrDefault(InviteStatus.PENDING)
+        val rawWell = snap.getString("wellId").orEmpty()
+        val wellId = if (rawWell == "*" || rawWell.isBlank()) null else rawWell
+        val expiresAt = snap.getLong("expiresAtMs") ?: 0L
+        val failedAttempts = (snap.getLong("failedAttempts") ?: 0L).toInt()
+        val preview = ServerInvitePreview(
+            inviteId = snap.getString("inviteId").orEmpty(),
+            codeHash = resolvedCodeHash,
+            workspaceId = snap.getString("workspaceId").orEmpty(),
+            workspaceName = snap.getString("workspaceName").orEmpty(),
+            orgId = snap.getString("orgId").orEmpty(),
+            orgName = snap.getString("orgName").orEmpty(),
+            wellId = wellId,
+            wellName = snap.getString("wellName").orEmpty(),
+            type = type,
+            role = role,
+            targetName = snap.getString("targetName").orEmpty(),
+            status = status,
+            expiresAt = expiresAt,
+            failedAttempts = failedAttempts,
+            createdBy = snap.getString("createdBy").orEmpty(),
+            createdByName = snap.getString("createdByName").orEmpty(),
+            createdByUid = snap.getString("createdByUid").orEmpty(),
+            allowedWellIds = (snap.get("allowedWellIds") as? List<*>)?.mapNotNull { it as? String } ?: listOf(wellId ?: "*"),
+            allowedPermissions = (snap.get("allowedPermissions") as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+            phoneHashes = (snap.get("phoneHashes") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+        )
+        return when {
+            status == InviteStatus.ACCEPTED -> preview to "تم قبول هذه الدعوة مسبقاً ولا يمكن استخدامها مرة ثانية"
+            status in setOf(InviteStatus.CANCELLED, InviteStatus.REJECTED) -> preview to "هذه الدعوة ${status.label()} ولا يمكن استخدامها"
+            expiresAt <= nowMillis() -> preview to "انتهت صلاحية الدعوة"
+            failedAttempts >= MAX_INVITE_PHONE_ATTEMPTS -> preview to "تم حظر الدعوة بعد $MAX_INVITE_PHONE_ATTEMPTS محاولات خاطئة"
+            else -> preview to null
+        }
+    }
+
+    /**
+     * قبول الدعوة ذرياً عبر الخادم (مرة واحدة فقط)، مع مطابقة الهاتف وربط مساحة العمل وسحب بيانات المؤسسة والبئر تلقائياً.
+     */
+    suspend fun acceptInviteOnServer(
+        tokenOrCodeRaw: String,
+        phoneRaw: String
+    ): Pair<RemoteAcceptedInviteResult?, String?> {
+        if (!isAvailable) return null to "لم يتم إعداد Firebase بعد"
+        val (user, authErr) = refreshVerifiedUser()
+        if (user == null) return null to authErr
+        val myEmail = user.email!!.trim().lowercase()
+
+        val (preview, verifyErr) = verifyInviteOnServer(tokenOrCodeRaw)
+        if (verifyErr != null || preview == null) {
+            return null to (verifyErr ?: "تعذر التحقق من الدعوة")
+        }
+
+        val normalizedPhone = SecurityManager.normalizePhone(phoneRaw)
+        val candidateHashes = InviteLinks.phoneHashes(normalizedPhone)
+        if (candidateHashes.isEmpty() || candidateHashes.none { it in preview.phoneHashes }) {
+            runCatching {
+                db().collection("inviteLookups").document(preview.codeHash)
+                    .update("failedAttempts", FieldValue.increment(1L)).awaitTask()
+            }
+            return null to "رقم الهاتف لا يطابق رقم المدعو المسجل في الدعوة"
+        }
+
+        val ws = preview.workspaceId
+        val lookupRef = db().collection("inviteLookups").document(preview.codeHash)
+        val memberRef = db().collection("workspaces").document(ws).collection("members").document(myEmail)
+        val cloudRole = if (preview.role == Role.MANAGER) "admin" else "member"
+        val perms = if (preview.role == Role.MANAGER) ADMIN_PERMISSIONS else MEMBER_PERMISSIONS
+
+        val txErr = runCatching {
+            db().runTransaction { tx ->
+                val snap = tx.get(lookupRef)
+                val status = snap.getString("status").orEmpty()
+                val expiresAt = snap.getLong("expiresAtMs") ?: 0L
+                val attempts = (snap.getLong("failedAttempts") ?: 0L).toInt()
+                if (status != InviteStatus.PENDING.name) {
+                    throw IllegalStateException("الدعوة لم تعد متاحة (الحالة: $status)")
+                }
+                if (expiresAt <= System.currentTimeMillis()) {
+                    throw IllegalStateException("انتهت صلاحية الدعوة")
+                }
+                if (attempts >= MAX_INVITE_PHONE_ATTEMPTS) {
+                    throw IllegalStateException("تم قفل الدعوة لتجاوز حد المحاولات الخاطئة")
+                }
+                tx.update(
+                    lookupRef,
+                    mapOf(
+                        "status" to InviteStatus.ACCEPTED.name,
+                        "usedAt" to FieldValue.serverTimestamp(),
+                        "acceptedByUid" to user.uid,
+                        "acceptedByEmail" to myEmail
+                    )
+                )
+                tx.set(
+                    memberRef,
+                    mapOf(
+                        "email" to myEmail,
+                        "uid" to user.uid,
+                        "role" to cloudRole,
+                        "appRole" to preview.role.name,
+                        "allowedWellIds" to preview.allowedWellIds,
+                        "permissions" to perms,
+                        "addedBy" to preview.createdByUid,
+                        "addedAt" to FieldValue.serverTimestamp(),
+                        "joinedAt" to FieldValue.serverTimestamp(),
+                        "inviteToken" to preview.codeHash
+                    )
+                )
+                null
+            }.awaitTask()
+        }.exceptionOrNull()
+
+        if (txErr != null) {
+            return null to (txErr.message?.takeIf { txErr is IllegalStateException } ?: firestoreError(txErr))
+        }
+
+        val wsSnap = runCatching { db().collection("workspaces").document(ws).get(Source.SERVER).awaitTask() }.getOrNull()
+        val ownerUid = wsSnap?.getString("ownerUid").orEmpty()
+        val wsName = wsSnap?.getString("name").orEmpty().ifBlank { preview.workspaceName.ifBlank { "منظومة المياه" } }
+        if (ownerUid.isNotBlank()) {
+            runCatching {
+                db().collection("users").document(user.uid).collection("workspaces").document(ws).set(
+                    mapOf(
+                        "workspaceId" to ws,
+                        "name" to wsName,
+                        "role" to cloudRole,
+                        "ownerUid" to ownerUid,
+                        "email" to myEmail,
+                        "joinedAt" to FieldValue.serverTimestamp()
+                    )
+                ).awaitTask()
+            }
+        }
+        runCatching {
+            db().collection("workspaces").document(ws).collection("invites").document(preview.inviteId)
+                .update(mapOf("status" to InviteStatus.ACCEPTED.name, "acceptedByUid" to user.uid))
+                .awaitTask()
+        }
+
+        val orgSeed = runCatching {
+            val doc = itemsRef(ws, "organizations").document(cloudDocId(preview.orgId)).get(Source.SERVER).awaitTask()
+            doc.getString("json")?.let { raw -> json.decodeFromString(Organization.serializer(), raw) }
+        }.getOrNull()
+        val wellSeed = preview.wellId?.let { wid ->
+            runCatching {
+                val doc = itemsRef(ws, "wells").document(cloudDocId(wid)).get(Source.SERVER).awaitTask()
+                doc.getString("json")?.let { raw -> json.decodeFromString(Well.serializer(), raw) }
+            }.getOrNull()
+        }
+
+        val parsedInput = InviteLinks.parseInviteTokenFromInput(tokenOrCodeRaw)
+        val now = nowMillis()
+        val inv = Invitation(
+            id = preview.inviteId,
+            code = parsedInput.code.ifBlank { preview.inviteId },
+            phone = normalizedPhone,
+            role = preview.role,
+            orgId = preview.orgId,
+            wellId = preview.wellId,
+            type = preview.type,
+            status = InviteStatus.ACCEPTED,
+            createdAt = now,
+            expiresAt = preview.expiresAt,
+            createdBy = preview.createdBy,
+            createdByName = preview.createdByName,
+            usedAt = now,
+            targetName = preview.targetName,
+            allowedPermissions = preview.allowedPermissions,
+            workspaceId = ws,
+            inviteLink = InviteLinks.buildInviteUrl(preview.inviteId),
+            codeHash = preview.codeHash,
+            acceptedByUid = user.uid,
+            acceptedAt = now,
+            failedAttempts = preview.failedAttempts
+        )
+
+        attachWorkspace(ws, workspaceName = wsName, notice = "تم قبول الدعوة والربط التلقائي بمساحة العمل: $ws")
+        return RemoteAcceptedInviteResult(inv, orgSeed, wellSeed, user.uid, normalizedPhone) to null
+    }
+
+    private fun pushCollectionSubset(ws: String, collectionName: String, keys: List<String>) {
+        val col = byName[collectionName] ?: return
+        val state = repo.state.value
+        val upserts = LinkedHashMap<String, CloudRecord>()
+        keys.forEach { k ->
+            col.encodeRecord(state, k, json)?.let { rec -> upserts[k] = rec }
+        }
+        if (upserts.isEmpty()) return
+        worker.execute {
+            upserts.keys.forEach { k -> dirty += tag(collectionName, k) }
+            persistDirty()
+            if (auth().currentUser != null) {
+                push(ws, listOf(CollectionDelta(collectionName, upserts, emptyList())))
+            }
+        }
     }
 
     suspend fun joinWorkspace(idRaw: String): String? = guardAvailable {
@@ -625,11 +1165,13 @@ class CloudSyncEngine(
         pendingRemovals.clear()
         flushFuture?.cancel(false)
         flushFuture = null
+        retryFuture?.cancel(false)
+        retryFuture = null
     }
 
     private fun fail(message: String) {
         stopListening()
-        _status.update { it.copy(phase = CloudPhase.ERROR, error = message) }
+        _status.update { it.copy(phase = CloudPhase.ERROR, error = message, lastErrorDetail = message) }
     }
 
     /* ------------------------------ السحب من السحابة ------------------------------ */
@@ -658,11 +1200,28 @@ class CloudSyncEngine(
         if (!snap.metadata.isFromCache && col.name !in initialized) {
             initialized += col.name
             reconcile(ws, col, snap)
-            if (initialized.size == cloudCollections.size) {
-                _status.update { it.copy(phase = CloudPhase.ONLINE, error = null, lastSyncAt = nowMillis()) }
-            }
+            updateOnlineStatusIfReady()
         }
         scheduleFlush()
+    }
+
+    private fun updateOnlineStatusIfReady() {
+        val failedCount = repo.state.value.syncQueue.count { it.status == SyncItemStatus.FAILED }
+        val fullySynced = running && initialized.size == cloudCollections.size &&
+            inFlightBatches == 0 && dirty.isEmpty() && !lastPushFailed && failedCount == 0
+        if (fullySynced) {
+            _status.update {
+                it.copy(
+                    phase = CloudPhase.ONLINE,
+                    error = null,
+                    lastErrorDetail = null,
+                    retryAttempt = 0,
+                    lastSyncAt = nowMillis(),
+                    pendingLocalChanges = 0,
+                    failedLocalChanges = 0
+                )
+            }
+        }
     }
 
     private fun isRecordAllowedToPush(collection: String, record: CloudRecord): Boolean {
@@ -712,6 +1271,7 @@ class CloudSyncEngine(
         if (all) {
             pendingUpserts.clear(); pendingRemovals.clear(); flushFailures = 0
             _status.update { it.copy(lastSyncAt = nowMillis(), error = null) }
+            updateOnlineStatusIfReady()
             return
         }
         // قد يفشل الالتزام الكامل بسبب قيد مفتاح خارجي لسجل لم يصل أصله بعد؛ نطبق كل مجموعة على حدة.
@@ -730,6 +1290,7 @@ class CloudSyncEngine(
         } else {
             flushFailures = 0
             _status.update { it.copy(lastSyncAt = nowMillis(), error = null) }
+            updateOnlineStatusIfReady()
         }
     }
 
@@ -757,13 +1318,86 @@ class CloudSyncEngine(
             d.deletes.forEach { dirty += tag(d.name, it) }
         }
         persistDirty()
+        syncRoomOutboxForDeltas(filteredDeltas)
         if (running && auth().currentUser != null) push(ws, filteredDeltas)
+    }
+
+    private fun syncRoomOutboxForDeltas(deltas: List<CollectionDelta>) {
+        val now = nowMillis()
+        val dev = runCatching { deviceId() }.getOrDefault("")
+        repo.applyRemote { st ->
+            var items = st.syncQueue
+            deltas.forEach { d ->
+                val keys = d.upserts.keys + d.deletes
+                keys.forEach { key ->
+                    val wellId = d.upserts[key]?.wellId?.takeIf { it != "*" }
+                    val existingIdx = items.indexOfFirst {
+                        it.entityId == key && it.status != SyncItemStatus.SYNCED
+                    }
+                    if (existingIdx >= 0) {
+                        val existing = items[existingIdx]
+                        if (existing.status == SyncItemStatus.LOCAL_SAVED) {
+                            val updated = existing.copy(
+                                status = SyncItemStatus.PENDING_SYNC,
+                                collectionName = d.name,
+                                updatedAt = now
+                            )
+                            items = items.mapIndexed { idx, it -> if (idx == existingIdx) updated else it }
+                        }
+                    } else {
+                        items = items + SyncQueueItem(
+                            id = "SQ-" + UUID.randomUUID().toString().take(8).uppercase(),
+                            entityType = d.name,
+                            entityId = key,
+                            action = if (key in d.upserts) "UPSERT" else "DELETE",
+                            wellId = wellId,
+                            createdAt = now,
+                            status = SyncItemStatus.PENDING_SYNC,
+                            deviceId = dev,
+                            transactionKey = "outbox:${d.name}:$key",
+                            collectionName = d.name,
+                            updatedAt = now
+                        )
+                    }
+                }
+            }
+            if (items == st.syncQueue) st else st.copy(syncQueue = items)
+        }
+        updateOutboxCounters()
     }
 
     private fun containsCredentialLeak(rawJson: String): Boolean =
         Regex("\"passwordHash\"\\s*:\\s*\"[^\"]+\"").containsMatchIn(rawJson) ||
             Regex("\"sessionId\"\\s*:\\s*\"[^\"]+\"").containsMatchIn(rawJson) ||
             Regex("\"isDeveloper\"\\s*:\\s*true").containsMatchIn(rawJson)
+
+    private fun pushAllDirtyOrQueued(ws: String) {
+        if (dirty.isEmpty()) return
+        val state = repo.state.value
+        val byCollection = HashMap<String, MutableList<String>>()
+        dirty.forEach { t ->
+            val colName = t.substringBefore(SEP)
+            val key = t.substringAfter(SEP)
+            if (colName.isNotBlank() && key.isNotBlank()) {
+                byCollection.getOrPut(colName) { mutableListOf() } += key
+            }
+        }
+        val deltas = byCollection.mapNotNull { (colName, keys) ->
+            val col = byName[colName] ?: return@mapNotNull null
+            val upserts = LinkedHashMap<String, CloudRecord>()
+            val deletes = mutableListOf<String>()
+            keys.forEach { k ->
+                val rec = col.encodeRecord(state, k, json)
+                if (rec != null && isRecordAllowedToPush(colName, rec)) {
+                    upserts[k] = rec
+                } else if (col.allowDelete && roleCanWriteCollection(currentAppRole, colName) && col.keys(state).none { it == k }) {
+                    deletes += k
+                }
+            }
+            if (upserts.isEmpty() && deletes.isEmpty()) null else CollectionDelta(colName, upserts, deletes)
+        }
+        if (deltas.isNotEmpty()) push(ws, deltas)
+    }
 
     private fun push(ws: String, deltas: List<CollectionDelta>) {
         val uid = auth().currentUser?.uid ?: return
@@ -796,31 +1430,117 @@ class CloudSyncEngine(
             batch.commit().addOnCompleteListener(worker) { task ->
                 inFlightBatches--
                 if (task.isSuccessful) {
+                    val committedKeys = chunk.mapTo(HashSet()) { it.key }
                     chunk.forEach { dirty -= tag(it.collection, it.key) }
+                    lastPushFailed = false
+                    retryAttempts = 0
                     persistDirty()
-                    _status.update { it.copy(pendingBatches = inFlightBatches, lastSyncAt = nowMillis()) }
+                    markOutboxKeysSynced(committedKeys)
+                    _status.update {
+                        it.copy(
+                            pendingBatches = inFlightBatches,
+                            lastSyncAt = nowMillis(),
+                            error = null,
+                            lastErrorDetail = null,
+                            retryAttempt = 0
+                        )
+                    }
                     markQueueSyncedIfIdle()
+                    updateOnlineStatusIfReady()
                 } else {
                     val err = task.exception
-                    _status.update { it.copy(pendingBatches = inFlightBatches, error = err?.let(::firestoreError) ?: "تعذر رفع التعديلات") }
+                    val msg = err?.let(::firestoreError) ?: "تعذر رفع التعديلات إلى السحابة"
+                    lastPushFailed = true
+                    retryAttempts++
+                    val failedKeys = chunk.mapTo(HashSet()) { it.key }
+                    markOutboxKeysFailed(failedKeys, msg)
+                    updateOutboxCounters()
+                    _status.update {
+                        it.copy(
+                            pendingBatches = inFlightBatches,
+                            phase = if (running) CloudPhase.ERROR else it.phase,
+                            error = msg,
+                            lastErrorDetail = err?.localizedMessage ?: msg,
+                            retryAttempt = retryAttempts
+                        )
+                    }
+                    scheduleOutboxRetry(ws)
                 }
             }
         }
     }
 
+    private fun scheduleOutboxRetry(ws: String) {
+        if (!running || dirty.isEmpty()) return
+        if (retryFuture?.isDone == false) return
+        val delayMs = RETRY_DELAY_MS * min(retryAttempts.coerceAtLeast(1), 6)
+        retryFuture = worker.schedule({
+            if (running && workspaceId == ws && auth().currentUser != null && dirty.isNotEmpty()) {
+                pushAllDirtyOrQueued(ws)
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun markOutboxKeysSynced(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        val now = nowMillis()
+        repo.applyRemote { st ->
+            val updated = st.syncQueue.map { item ->
+                if (item.entityId in keys && item.status != SyncItemStatus.SYNCED) {
+                    item.copy(status = SyncItemStatus.SYNCED, lastError = "", updatedAt = now)
+                } else item
+            }
+            if (updated == st.syncQueue) st else st.copy(syncQueue = updated)
+        }
+        updateOutboxCounters()
+    }
+
+    private fun markOutboxKeysFailed(keys: Set<String>, errMsg: String) {
+        if (keys.isEmpty()) return
+        val now = nowMillis()
+        repo.applyRemote { st ->
+            val updated = st.syncQueue.map { item ->
+                if (item.entityId in keys && item.status != SyncItemStatus.SYNCED) {
+                    item.copy(
+                        status = SyncItemStatus.FAILED,
+                        attempts = item.attempts + 1,
+                        lastError = errMsg,
+                        updatedAt = now
+                    )
+                } else item
+            }
+            if (updated == st.syncQueue) st else st.copy(syncQueue = updated)
+        }
+    }
+
     /** عند تأكيد الخادم لكل التعديلات المحلية تُعلَّم عناصر قائمة المزامنة كمتزامنة. */
     private fun markQueueSyncedIfIdle() {
-        if (inFlightBatches > 0 || dirty.isNotEmpty() || initialized.size < cloudCollections.size) return
+        if (inFlightBatches > 0 || dirty.isNotEmpty() || initialized.size < cloudCollections.size || lastPushFailed) return
         if (repo.state.value.syncQueue.none { it.status != SyncItemStatus.SYNCED }) return
+        val now = nowMillis()
         repo.applyRemote { st ->
-            st.copy(syncQueue = st.syncQueue.map { if (it.status != SyncItemStatus.SYNCED) it.copy(status = SyncItemStatus.SYNCED) else it })
+            st.copy(syncQueue = st.syncQueue.map {
+                if (it.status != SyncItemStatus.SYNCED) it.copy(status = SyncItemStatus.SYNCED, lastError = "", updatedAt = now) else it
+            })
+        }
+        updateOutboxCounters()
+    }
+
+    private fun updateOutboxCounters() {
+        val failedCount = repo.state.value.syncQueue.count { it.status == SyncItemStatus.FAILED }
+        _status.update {
+            it.copy(
+                workspaceId = workspaceId,
+                pendingLocalChanges = dirty.size,
+                failedLocalChanges = failedCount
+            )
         }
     }
 
     /** حفظ فوري لصندوق الصادر على القرص عبر commit() داخل خيط العامل لمنع فقدان التعديلات عند إغلاق التطبيق. */
     private fun persistDirty() {
         prefs.edit().putStringSet(KEY_DIRTY, HashSet(dirty)).commit()
-        _status.update { it.copy(pendingLocalChanges = dirty.size) }
+        updateOutboxCounters()
     }
 
     /* ------------------------------ أدوات مساعدة ------------------------------ */
@@ -856,6 +1576,8 @@ class CloudSyncEngine(
         private const val FLUSH_DELAY_MS = 400L
         private const val RETRY_DELAY_MS = 3_000L
         private const val MAX_FLUSH_RETRIES = 5
+        private const val MAX_INVITE_PHONE_ATTEMPTS = 5
+        private const val ROLE_STAFF_FALLBACK_UNUSED = "ACCOUNTANT"
         private val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
         private val WS_REGEX = Regex("^WS-[A-Z0-9]{6,32}$")
         private val OWNER_PERMISSIONS = listOf("OWNER_ALL", "MANAGE_MEMBERS", "SYNC_READ", "SYNC_WRITE")

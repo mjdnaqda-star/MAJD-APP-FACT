@@ -154,7 +154,12 @@ val cloudCollections: List<CloudCollection<*>> = listOf(
         read = { it.organizations },
         write = { s, l -> s.copy(organizations = l) },
         keyOf = { it.id },
-        wellIdOf = { _, _ -> "*" }
+        wellIdOf = { _, _ -> "*" },
+        merge = { local, remote ->
+            if (local.workspaceId.isNotBlank() && remote.workspaceId.isBlank()) {
+                remote.copy(workspaceId = local.workspaceId)
+            } else remote
+        }
     ),
     CloudCollection(
         name = "wells",
@@ -194,7 +199,27 @@ val cloudCollections: List<CloudCollection<*>> = listOf(
         read = { it.invitations },
         write = { s, l -> s.copy(invitations = l) },
         keyOf = { it.id },
-        wellIdOf = { _, it -> it.wellId ?: "*" }
+        wellIdOf = { _, it -> it.wellId ?: "*" },
+        merge = { local, remote ->
+            val localTerminal = local.status in setOf(InviteStatus.ACCEPTED, InviteStatus.CANCELLED, InviteStatus.REJECTED)
+            val remoteTerminal = remote.status in setOf(InviteStatus.ACCEPTED, InviteStatus.CANCELLED, InviteStatus.REJECTED)
+            val chosenStatus = when {
+                local.status == InviteStatus.ACCEPTED || remote.status == InviteStatus.ACCEPTED -> InviteStatus.ACCEPTED
+                localTerminal && !remoteTerminal -> local.status
+                else -> remote.status
+            }
+            remote.copy(
+                status = chosenStatus,
+                usedAt = listOfNotNull(local.usedAt, remote.usedAt).maxOrNull(),
+                acceptedAt = listOfNotNull(local.acceptedAt, remote.acceptedAt).maxOrNull(),
+                acceptedByUid = remote.acceptedByUid.ifBlank { local.acceptedByUid },
+                inviteLink = remote.inviteLink.ifBlank { local.inviteLink },
+                codeHash = remote.codeHash.ifBlank { local.codeHash },
+                workspaceId = remote.workspaceId.ifBlank { local.workspaceId },
+                failedAttempts = maxOf(local.failedAttempts, remote.failedAttempts),
+                attempts = (local.attempts + remote.attempts).distinct()
+            )
+        }
     ),
     CloudCollection(
         name = "trustedDevices",
@@ -260,6 +285,28 @@ val cloudCollections: List<CloudCollection<*>> = listOf(
         write = { s, l -> s.copy(vouchers = l) },
         keyOf = { it.id },
         wellIdOf = { _, it -> it.wellId },
+        merge = { local, remote ->
+            val localLocked = local.status in setOf(VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+            val remoteLocked = remote.status in setOf(VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
+            val base = when {
+                localLocked && !remoteLocked -> local
+                remoteLocked && !localLocked -> remote
+                else -> remote
+            }
+            base.copy(
+                paidAmount = maxOf(local.paidAmount, remote.paidAmount),
+                pumpedQty = maxOf(local.pumpedQty, remote.pumpedQty),
+                deliveredQty = maxOf(local.deliveredQty, remote.deliveredQty),
+                receivedQty = maxOf(local.receivedQty, remote.receivedQty),
+                pumpingLocked = local.pumpingLocked || remote.pumpingLocked,
+                executionId = base.executionId ?: remote.executionId ?: local.executionId,
+                executedAt = maxOf(local.executedAt, remote.executedAt),
+                effectAmount = if (base.effectAmount != 0L) base.effectAmount else maxOf(local.effectAmount, remote.effectAmount),
+                auditTrail = (local.auditTrail + remote.auditTrail).distinctBy {
+                    "${it.at}|${it.action}|${it.actorId}|${it.status}"
+                }
+            )
+        },
         resolveConflict = { existing, incoming ->
             if (existing.any { it.id != incoming.id && it.wellId == incoming.wellId && it.number == incoming.number }) {
                 incoming.copy(number = "${incoming.number}-${disambiguateSuffix(incoming.id)}")

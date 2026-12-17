@@ -772,4 +772,288 @@ class CloudSyncAndAuthTest {
         assertTrue(CloudSyncEngine.roleCanWriteCollection("BENEFICIARY", "waterRequests"))
         assertFalse(CloudSyncEngine.roleCanWriteCollection("BENEFICIARY", "vouchers"))
     }
+
+    @Test
+    fun inviteLinksParseDirectUrlsAppSchemeSharedMessagesAndCodesAccurately() {
+        val url = InviteLinks.buildInviteUrl("INV-12345678")
+        assertEquals("https://water-management-mizan-2026.web.app/invite?id=INV-12345678", url)
+        val appUrl = InviteLinks.buildAppSchemeUrl("INV-12345678")
+        assertEquals("watermizan://invite?id=INV-12345678", appUrl)
+
+        val parsedUrl = InviteLinks.parseInviteTokenFromInput(url)
+        assertEquals("INV-12345678", parsedUrl.inviteId)
+        assertEquals("", parsedUrl.code)
+
+        val parsedScheme = InviteLinks.parseInviteTokenFromInput(appUrl)
+        assertEquals("INV-12345678", parsedScheme.inviteId)
+
+        val parsedSharedText = InviteLinks.parseInviteTokenFromInput(
+            "دعوة انضمام\nرمز الدعوة: INV-MGR-ABCD1234\nالرابط المباشر: $url"
+        )
+        assertEquals("INV-12345678", parsedSharedText.inviteId)
+        assertEquals("INV-MGR-ABCD1234", parsedSharedText.code)
+
+        val parsedRawCode = InviteLinks.parseInviteTokenFromInput("\u200F inv-stf-xy12zw34 ")
+        assertNull(parsedRawCode.inviteId)
+        assertEquals("INV-STF-XY12ZW34", parsedRawCode.code)
+
+        val hash1 = InviteLinks.codeHash("inv-mgr-abcd1234")
+        val hash2 = InviteLinks.codeHash("INV-MGR-ABCD1234")
+        assertEquals(64, hash1.length)
+        assertEquals(hash1, hash2)
+        assertTrue(InviteLinks.phoneHashes("0500000001").isNotEmpty())
+    }
+
+    @Test
+    fun cloudConflictResolutionProtectsExecutedVouchersTerminalInvitesAndWorkspaceIds() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+        val base = seededTestState()
+
+        val localAudit = VoucherAudit(
+            action = VoucherAction.EXECUTED,
+            actorId = "U-TRS",
+            actorName = "أمين الصندوق",
+            actorRole = Role.TREASURER,
+            at = 50L,
+            status = VoucherStatus.EXECUTED,
+            effectAmount = 100_000L,
+            detail = "تأكيد محلي"
+        )
+        val remoteAudit = VoucherAudit(
+            action = VoucherAction.APPROVED,
+            actorId = "U-MGR",
+            actorName = "المدير",
+            actorRole = Role.MANAGER,
+            at = 20L,
+            status = VoucherStatus.APPROVED,
+            effectAmount = 40_000L,
+            detail = "اعتماد سحابي سابق"
+        )
+        val localExecutedVoucher = Voucher(
+            id = "V-EXEC-1", number = "W-001-WATER-000010", wellId = WELL_ID, orgId = ORG_ID,
+            type = VoucherType.WATER, beneficiaryId = "B-BEN", beneficiaryName = "مستفيد الاختبار",
+            amount = 100_000L, paidAmount = 100_000L, currency = Currency.YER,
+            paymentMethod = PaymentMethod.CASH, requestedQty = 2, unit = "خزان",
+            priceSnapshot = 50_000L, energy = EnergyType.DIESEL, saleMethod = SaleMethod.QUANTITY,
+            status = VoucherStatus.EXECUTED, createdBy = "U-TRS", createdByName = "أمين الصندوق",
+            createdAt = 10L, pumpedQty = 2, deliveredQty = 2, receivedQty = 2,
+            auditTrail = listOf(localAudit)
+        )
+        val staleRemoteVoucher = localExecutedVoucher.copy(
+            status = VoucherStatus.APPROVED,
+            paidAmount = 40_000L,
+            pumpedQty = 1,
+            deliveredQty = 0,
+            receivedQty = 0,
+            auditTrail = listOf(remoteAudit)
+        )
+
+        val acceptedInvite = Invitation(
+            id = "INV-TERM-1", code = "INV-MGR-TERM1", phone = "0500000001",
+            role = Role.MANAGER, orgId = ORG_ID, wellId = WELL_ID,
+            type = InviteType.EXISTING_WELL, status = InviteStatus.ACCEPTED,
+            createdAt = 10L, expiresAt = Long.MAX_VALUE, createdBy = "DEV",
+            createdByName = "المطوّر", usedAt = 50L, workspaceId = "WS-12345678",
+            acceptedByUid = "uid_mgr", acceptedAt = 50L
+        )
+        val staleRemoteInvite = acceptedInvite.copy(
+            status = InviteStatus.PENDING,
+            usedAt = null,
+            acceptedByUid = "",
+            acceptedAt = null
+        )
+
+        val localState = base.copy(
+            organizations = listOf(base.organizations.first().copy(workspaceId = "WS-12345678")),
+            vouchers = listOf(localExecutedVoucher),
+            invitations = listOf(acceptedInvite)
+        )
+
+        val vouchersCol = cloudCollections.first { it.name == "vouchers" }
+        val afterVoucherMerge = vouchersCol.applyRemote(
+            localState,
+            mapOf("V-EXEC-1" to json.encodeToString(Voucher.serializer(), staleRemoteVoucher)),
+            emptySet(),
+            json
+        )
+        val mergedV = afterVoucherMerge.vouchers.single()
+        assertEquals(VoucherStatus.EXECUTED, mergedV.status)
+        assertEquals(100_000L, mergedV.paidAmount)
+        assertEquals(2, mergedV.pumpedQty)
+        assertEquals(2, mergedV.deliveredQty)
+        assertEquals(2, mergedV.receivedQty)
+        assertTrue(mergedV.auditTrail.any { it.detail == "تأكيد محلي" })
+        assertTrue(mergedV.auditTrail.any { it.detail == "اعتماد سحابي سابق" })
+
+        val invCol = cloudCollections.first { it.name == "invitations" }
+        val afterInviteMerge = invCol.applyRemote(
+            afterVoucherMerge,
+            mapOf("INV-TERM-1" to json.encodeToString(Invitation.serializer(), staleRemoteInvite)),
+            emptySet(),
+            json
+        )
+        val mergedInv = afterInviteMerge.invitations.single()
+        assertEquals(InviteStatus.ACCEPTED, mergedInv.status)
+        assertEquals("uid_mgr", mergedInv.acceptedByUid)
+
+        val orgCol = cloudCollections.first { it.name == "organizations" }
+        val afterOrgMerge = orgCol.applyRemote(
+            afterInviteMerge,
+            mapOf(ORG_ID to json.encodeToString(Organization.serializer(), base.organizations.first().copy(workspaceId = ""))),
+            emptySet(),
+            json
+        )
+        assertEquals("WS-12345678", afterOrgMerge.organizations.single().workspaceId)
+    }
+
+    @Test(timeout = 30_000)
+    fun fullThreeDeviceDeveloperManagerStaffInviteAndSyncFlowPreservesWellIsolation() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+        val secPrefs = context.getSharedPreferences("water_device_identity", Context.MODE_PRIVATE)
+
+        // Device 1: Developer creates Org + Well 1 + Well 2 + Manager Invite
+        secPrefs.edit().putString("install_device_token", "DEVT-DEV-0001").commit()
+        val devRepo = newRepo("flowDev")
+        val vmDev = AppViewModel(app, devRepo)
+        assertNull(vmDev.login(BuildConfig.DEV_LOGIN, "Wm#2026Dev"))
+        assertNull(vmDev.createOrganization("مؤسسة النهضة", "NAHDA"))
+        val org = devRepo.state.value.organizations.single().copy(workspaceId = "WS-NAHDA2026")
+        devRepo.mutate { st -> st.copy(organizations = listOf(org)) }
+
+        assertNull(
+            vmDev.createWell(
+                "بئر الخير 1", "W1", org.id, "الشرق", "أحمد", "0551112233",
+                EnergyType.SOLAR, SaleMethod.QUANTITY, Currency.YER, "1000", "خزان"
+            )
+        )
+        assertNull(
+            vmDev.createWell(
+                "بئر الأمل 2", "W2", org.id, "الغرب", "سامي", "0559998877",
+                EnergyType.DIESEL, SaleMethod.QUANTITY, Currency.YER, "1200", "خزان"
+            )
+        )
+        val well1 = devRepo.state.value.wells.first { it.code == "W1" }
+        val well2 = devRepo.state.value.wells.first { it.code == "W2" }
+
+        assertNull(
+            vmDev.createManagerInvite(
+                orgId = org.id,
+                wellId = well1.id,
+                phone = "0551112233",
+                allowCreateWell = false,
+                managerName = "أحمد المدير",
+                allowedPermissions = listOf(Perm.MANAGE_INVITES, Perm.VIEW_INVITES, Perm.CANCEL_INVITE, Perm.MANAGE_BENEFICIARIES)
+            )
+        )
+        val mgrInv = devRepo.state.value.invitations.single()
+        assertEquals("WS-NAHDA2026", mgrInv.workspaceId)
+        assertTrue(mgrInv.inviteLink.contains(mgrInv.id))
+
+        // Device 2: Manager opens direct link on a clean device, accepts invite via server-verified path
+        secPrefs.edit().putString("install_device_token", "DEVT-MGR-0002").commit()
+        val mgrRepo = newRepo("flowMgr")
+        val vmMgr = AppViewModel(app, mgrRepo)
+        vmMgr.handleIncomingInviteUri(mgrInv.inviteLink)
+        assertEquals(mgrInv.inviteLink, vmMgr.pendingInviteToken.value)
+
+        assertNull(
+            mgrRepo.executeInvite(key = "invite-accept:${mgrInv.id}") { st ->
+                InviteExecution.acceptRemoteVerifiedInvite(
+                    state = st,
+                    remoteInvite = mgrInv.copy(status = InviteStatus.ACCEPTED, acceptedByUid = "uid_mgr"),
+                    orgSeed = org,
+                    wellSeed = well1,
+                    phoneRaw = "0551112233",
+                    name = "أحمد المدير",
+                    password = "mgrPass123",
+                    userId = "U-MGR-NEW",
+                    membershipId = "M-MGR-NEW",
+                    notificationId = "N-MGR-NEW",
+                    deviceId = vmMgr.currentDeviceId,
+                    deviceLabel = "Phone Manager",
+                    now = nowMillis(),
+                    auditId = "A-MGR-NEW",
+                    acceptedByUid = "uid_mgr"
+                )
+            }
+        )
+        vmMgr.clearPendingInviteToken()
+        assertNull(vmMgr.login("0551112233", "mgrPass123"))
+        assertEquals(Role.MANAGER, vmMgr.role)
+        assertEquals(well1.id, vmMgr.wellId)
+        // Cross-well isolation: Well 2 is NOT accessible to Manager scoped to Well 1
+        assertNotNull(vmMgr.selectWell(well2.id))
+
+        // Manager creates Staff (Treasurer) Invite + Beneficiary in Well 1
+        assertNull(vmMgr.addBeneficiary("سالم العميل", "0554445566", "الحارة 1", ""))
+        assertNull(vmMgr.createStaffInvite("0557776655", Role.TREASURER, "خالد أمين الصندوق", well1.id))
+        val staffInv = mgrRepo.state.value.invitations.first { it.role == Role.TREASURER }
+        assertEquals("WS-NAHDA2026", staffInv.workspaceId)
+
+        // Device 3: Staff accepts invite on a third clean device, logs in, issues Voucher + Payment
+        secPrefs.edit().putString("install_device_token", "DEVT-STF-0003").commit()
+        val stfRepo = newRepo("flowStaff")
+        val vmStf = AppViewModel(app, stfRepo)
+        assertNull(
+            stfRepo.executeInvite(key = "invite-accept:${staffInv.id}") { st ->
+                InviteExecution.acceptRemoteVerifiedInvite(
+                    state = st,
+                    remoteInvite = staffInv.copy(status = InviteStatus.ACCEPTED, acceptedByUid = "uid_stf"),
+                    orgSeed = org,
+                    wellSeed = well1,
+                    phoneRaw = "0557776655",
+                    name = "خالد أمين الصندوق",
+                    password = "stfPass123",
+                    userId = "U-STF-NEW",
+                    membershipId = "M-STF-NEW",
+                    notificationId = "N-STF-NEW",
+                    deviceId = vmStf.currentDeviceId,
+                    deviceLabel = "Phone Staff",
+                    now = nowMillis(),
+                    auditId = "A-STF-NEW",
+                    acceptedByUid = "uid_stf"
+                )
+            }
+        )
+        // Pull Well 1 + shared (*) records from Manager state (matching CloudSyncEngine query: wellId in [well1.id, *])
+        val mgrDeltasW1 = cloudCollections.mapNotNull { col ->
+            col.changes(initialState(), mgrRepo.state.value, json)?.let { d ->
+                val filtered = d.upserts.filterValues { it.wellId == well1.id || it.wellId == "*" }
+                if (filtered.isEmpty()) null else d.copy(upserts = filtered)
+            }
+        }
+        val pulledToStaff = stfRepo.applyRemote { st ->
+            mgrDeltasW1.fold(st) { acc, d ->
+                cloudCollections.first { it.name == d.name }.applyRemote(
+                    acc, d.upserts.mapValues { it.value.json }, emptySet(), json
+                )
+            }
+        }
+        assertTrue("stfRepo.applyRemote failed: ${stfRepo.lastStorageError.value}", pulledToStaff)
+        assertNull(vmStf.login("0557776655", "stfPass123"))
+        assertEquals(Role.TREASURER, vmStf.role)
+        val ben = vmStf.beneficiaries().single()
+        val voucherRes = vmStf.createAndApproveWaterVoucher(
+            VoucherType.WATER, ben.id, ben.name, PaymentMethod.CASH, "3"
+        )
+        assertTrue(voucherRes.isSuccess)
+        val voucher = voucherRes.getOrThrow()
+        assertNull(vmStf.recordPayment(voucher.id, ben.id, null, null, null, "1500", "تحصيل فوري"))
+
+        // Sync Staff changes back to Manager Room -> verify zero duplicates & persisted across reload
+        val stfDeltas = cloudCollections.mapNotNull { it.changes(initialState(), stfRepo.state.value, json) }
+        val applied = mgrRepo.applyRemote { st ->
+            stfDeltas.fold(st) { acc, d ->
+                cloudCollections.first { it.name == d.name }.applyRemote(
+                    acc, d.upserts.mapValues { it.value.json }, emptySet(), json
+                )
+            }
+        }
+        assertTrue("mgrRepo.applyRemote failed: ${mgrRepo.lastStorageError.value}", applied)
+        runBlocking { mgrRepo.reloadFromDatabase() }
+        assertEquals(1, mgrRepo.state.value.vouchers.size)
+        assertEquals(voucher.number, mgrRepo.state.value.vouchers.single().number)
+        assertEquals(150_000L, mgrRepo.state.value.vouchers.single().paidAmount)
+        assertEquals(1, mgrRepo.state.value.payments.size)
+    }
 }

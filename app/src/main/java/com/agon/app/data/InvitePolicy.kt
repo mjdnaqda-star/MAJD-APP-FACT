@@ -1,11 +1,106 @@
 package com.agon.app.data
 
+import java.net.URI
+import java.net.URLDecoder
+import java.security.MessageDigest
 import java.util.UUID
 
 /*
  * سياسات وتنفيذ الدعوات — طبقة خالصة مستقلة عن الواجهة.
  * تُفرض قبل كل إنشاء/إلغاء/إعادة إصدار/قبول، وتُسجّل كل محاولة (نجاحاً أو رفضاً) في سجل التدقيق.
  */
+
+data class ParsedInviteInput(
+    val inviteId: String? = null,
+    val code: String = "",
+    val workspaceId: String? = null
+)
+
+object InviteLinks {
+    const val HOST = "water-management-mizan-2026.web.app"
+    const val PATH = "/invite"
+    const val SCHEME_CUSTOM = "watermizan"
+    const val HOST_CUSTOM = "invite"
+
+    private fun sha256Hex(raw: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun codeHash(codeRaw: String): String {
+        val clean = SecurityManager.sanitizeInviteCode(codeRaw)
+        if (clean.isBlank()) return ""
+        return sha256Hex("inv|$clean")
+    }
+
+    fun phoneHashes(phoneRaw: String): List<String> {
+        val variants = SecurityManager.phoneVariants(phoneRaw).ifEmpty {
+            listOfNotNull(SecurityManager.normalizePhone(phoneRaw).takeIf { it.isNotBlank() }).toSet()
+        }
+        return variants.map { sha256Hex("ph|${it.lowercase()}") }.distinct()
+    }
+
+    fun buildInviteUrl(inviteId: String): String =
+        "https://$HOST$PATH?id=${inviteId.trim()}"
+
+    fun buildAppSchemeUrl(inviteId: String): String =
+        "$SCHEME_CUSTOM://$HOST_CUSTOM?id=${inviteId.trim()}"
+
+    private val embeddedUrlRegex = Regex("(?:https?://|${SCHEME_CUSTOM}://)[^\\s<>\"'\\]\\)]+", RegexOption.IGNORE_CASE)
+    private val embeddedCodeRegex = Regex("INV-(?:MGR|STF)-[A-Z0-9]+", RegexOption.IGNORE_CASE)
+
+    fun parseInviteTokenFromInput(rawInput: String): ParsedInviteInput {
+        val trimmed = SecurityManager.normalizeDigits(rawInput).trim()
+        if (trimmed.isBlank()) return ParsedInviteInput()
+
+        val embeddedUrl = embeddedUrlRegex.find(trimmed)?.value
+        val embeddedCode = embeddedCodeRegex.find(trimmed)?.value?.let { SecurityManager.sanitizeInviteCode(it) }.orEmpty()
+
+        val candidateUri = when {
+            trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("$SCHEME_CUSTOM://", ignoreCase = true) -> trimmed
+            embeddedUrl != null -> embeddedUrl
+            else -> null
+        }
+
+        if (candidateUri != null) {
+            return runCatching {
+                val uri = URI(candidateUri)
+                val query = uri.rawQuery.orEmpty()
+                val params = query.split('&')
+                    .mapNotNull { part ->
+                        val eq = part.indexOf('=')
+                        if (eq <= 0) null
+                        else URLDecoder.decode(part.substring(0, eq), "UTF-8") to
+                            URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+                    }.toMap()
+                val idParam = params["id"]?.trim()?.takeIf { it.isNotEmpty() }
+                val codeParam = params["code"]?.let { SecurityManager.sanitizeInviteCode(it) }.orEmpty()
+                val wsParam = params["ws"]?.let { SecurityManager.sanitizeInviteCode(it) }?.takeIf { it.startsWith("WS-") }
+                val pathId = uri.path.orEmpty().trim('/').substringAfterLast('/', "").takeIf {
+                    it.startsWith("INV-", ignoreCase = true) && it != "invite"
+                }
+                ParsedInviteInput(
+                    inviteId = idParam ?: pathId,
+                    code = codeParam.ifBlank { embeddedCode },
+                    workspaceId = wsParam
+                )
+            }.getOrDefault(ParsedInviteInput(code = embeddedCode.ifBlank { SecurityManager.sanitizeInviteCode(trimmed) }))
+        }
+
+        val clean = SecurityManager.sanitizeInviteCode(trimmed)
+        return if (clean.startsWith("INV-MGR-") || clean.startsWith("INV-STF-")) {
+            ParsedInviteInput(code = clean)
+        } else if (embeddedCode.isNotBlank()) {
+            ParsedInviteInput(code = embeddedCode)
+        } else if (clean.startsWith("INV-") && clean.count { it == '-' } == 1) {
+            ParsedInviteInput(inviteId = clean)
+        } else {
+            ParsedInviteInput(code = clean)
+        }
+    }
+}
 
 sealed class InviteOutcome {
     data class Success(val state: AppState, val invite: Invitation?) : InviteOutcome()
@@ -177,15 +272,15 @@ object InviteExecution {
         inviteId: String,
         code: String,
         now: Long,
-        auditId: String = inviteAuditId()
+        auditId: String = inviteAuditId(),
+        workspaceId: String = ""
     ): InviteOutcome {
         val check = checkCreateManagerInvite(state, actor)
         if (check is PolicyResult.Denied) {
             return deniedAudit(state, actor, "محاولة إنشاء دعوة مدير", "-", wellId, now, check.reason, auditId)
         }
-        if (orgId.isBlank() || state.organizations.none { it.id == orgId }) {
-            return deniedAudit(state, actor, "محاولة إنشاء دعوة مدير", "-", wellId, now, "اختر مؤسسة صحيحة", auditId)
-        }
+        val org = state.organizations.firstOrNull { it.id == orgId }
+            ?: return deniedAudit(state, actor, "محاولة إنشاء دعوة مدير", "-", wellId, now, "اختر مؤسسة صحيحة", auditId)
         val cleanPhone = SecurityManager.normalizePhone(phone)
         if (cleanPhone.isBlank()) {
             return deniedAudit(state, actor, "محاولة إنشاء دعوة مدير", "-", wellId, now, "أدخل رقم هاتف المدير", auditId)
@@ -211,6 +306,7 @@ object InviteExecution {
         val cleanPerms = sanitizeManagerPermissions(basePerms).map { it.name }
         val targetWell = if (allowCreateWell) null else wellId
         val type = if (allowCreateWell) InviteType.CREATE_WELL else InviteType.EXISTING_WELL
+        val resolvedWs = workspaceId.trim().ifBlank { org.workspaceId }
         val inv = Invitation(
             id = inviteId,
             code = code,
@@ -224,7 +320,10 @@ object InviteExecution {
             createdBy = actor.id,
             createdByName = actor.name,
             targetName = managerName.trim(),
-            allowedPermissions = cleanPerms
+            allowedPermissions = cleanPerms,
+            workspaceId = resolvedWs,
+            inviteLink = InviteLinks.buildInviteUrl(inviteId),
+            codeHash = InviteLinks.codeHash(code)
         )
         val permSummary = if (cleanPerms.isEmpty()) "الصلاحيات القياسية للمدير" else "${cleanPerms.size} صلاحيات محددة"
         val entry = AuditEntry(
@@ -257,7 +356,8 @@ object InviteExecution {
         inviteId: String,
         code: String,
         now: Long,
-        auditId: String = inviteAuditId()
+        auditId: String = inviteAuditId(),
+        workspaceId: String = ""
     ): InviteOutcome {
         val check = checkCreateStaffInvite(state, actor, requestedWellId, targetRole)
         if (check is PolicyResult.Denied) {
@@ -273,6 +373,8 @@ object InviteExecution {
         if (cleanPhone.isBlank()) {
             return deniedAudit(state, actor, "محاولة إنشاء دعوة موظف", "-", wid, now, "أدخل رقم هاتف الموظف", auditId)
         }
+        val orgWs = state.organizations.firstOrNull { it.id == well.orgId }?.workspaceId.orEmpty()
+        val resolvedWs = workspaceId.trim().ifBlank { orgWs }
         val inv = Invitation(
             id = inviteId,
             code = code,
@@ -285,7 +387,10 @@ object InviteExecution {
             expiresAt = now + 7L * 24 * 3600 * 1000,
             createdBy = actor.id,
             createdByName = actor.name,
-            targetName = targetName.trim()
+            targetName = targetName.trim(),
+            workspaceId = resolvedWs,
+            inviteLink = InviteLinks.buildInviteUrl(inviteId),
+            codeHash = InviteLinks.codeHash(code)
         )
         val entry = AuditEntry(
             id = auditId,
@@ -365,7 +470,12 @@ object InviteExecution {
             expiresAt = now + 7L * 24 * 3600 * 1000,
             usedAt = null,
             attempts = emptyList(),
-            reissuedFromId = inv.id
+            reissuedFromId = inv.id,
+            inviteLink = InviteLinks.buildInviteUrl(replacementId),
+            codeHash = InviteLinks.codeHash(replacementCode),
+            acceptedByUid = "",
+            acceptedAt = null,
+            failedAttempts = 0
         )
         val entry = AuditEntry(
             id = auditId,
@@ -399,7 +509,8 @@ object InviteExecution {
         membershipId: String,
         notificationId: String,
         now: Long,
-        auditId: String = inviteAuditId()
+        auditId: String = inviteAuditId(),
+        acceptedByUid: String = ""
     ): InviteOutcome {
         val code = SecurityManager.sanitizeInviteCode(codeRaw)
         val phone = SecurityManager.normalizePhone(phoneRaw)
@@ -464,6 +575,8 @@ object InviteExecution {
         val acceptedInvite = inv.copy(
             status = InviteStatus.ACCEPTED,
             usedAt = now,
+            acceptedAt = now,
+            acceptedByUid = acceptedByUid,
             attempts = inv.attempts + "قبول ناجح: $phone"
         )
         val next = expiredState.copy(
@@ -490,6 +603,157 @@ object InviteExecution {
                 targetRoles = listOf(Role.MANAGER.name, Role.DEVELOPER.name),
                 title = "عضوية جديدة",
                 body = "${user.name} (${inv.role.label()})",
+                createdAt = now,
+                refId = user.id
+            )
+        )
+        return InviteOutcome.Success(next, acceptedInvite)
+    }
+
+    /**
+     * قبول دعوة متحقق منها من الخادم (Firestore) على هاتف جديد:
+     * ينشئ المؤسسة/البئر عند عدم وجودهما محلياً بعد، ثم يُدرج الدعوة المقبولة وحساب المستخدم والعضوية ذرياً.
+     */
+    fun acceptRemoteVerifiedInvite(
+        state: AppState,
+        remoteInvite: Invitation,
+        orgSeed: Organization?,
+        wellSeed: Well?,
+        phoneRaw: String,
+        name: String,
+        password: String,
+        userId: String,
+        membershipId: String,
+        notificationId: String,
+        deviceId: String,
+        deviceLabel: String,
+        now: Long,
+        auditId: String = inviteAuditId(),
+        acceptedByUid: String = ""
+    ): InviteOutcome {
+        val canonicalPhone = SecurityManager.normalizePhone(phoneRaw)
+        if (canonicalPhone.isBlank()) {
+            return deniedAudit(state, Actor("-", "-", remoteInvite.role, remoteInvite.wellId), "محاولة قبول دعوة سحابية", remoteInvite.id, remoteInvite.wellId, now, "أدخل رقم الهاتف", auditId)
+        }
+        val finalName = name.trim().ifBlank { remoteInvite.targetName.trim() }
+        if (finalName.isBlank()) {
+            return deniedAudit(state, Actor("-", canonicalPhone, remoteInvite.role, remoteInvite.wellId), "محاولة قبول دعوة سحابية", remoteInvite.id, remoteInvite.wellId, now, "أدخل الاسم الكامل", auditId)
+        }
+        if (password.length < 6) {
+            return deniedAudit(state, Actor("-", canonicalPhone, remoteInvite.role, remoteInvite.wellId), "محاولة قبول دعوة سحابية", remoteInvite.id, remoteInvite.wellId, now, "كلمة المرور 6 أحرف على الأقل", auditId)
+        }
+        val acceptKey = "invite-accept:${remoteInvite.id}"
+        if (state.executedTransactionIds.contains(acceptKey)) {
+            return deniedAudit(state, Actor("-", canonicalPhone, remoteInvite.role, remoteInvite.wellId), "محاولة قبول دعوة سحابية", remoteInvite.id, remoteInvite.wellId, now, "تم قبول هذه الدعوة مسبقاً", auditId)
+        }
+
+        val orgs = if (state.organizations.any { it.id == remoteInvite.orgId }) state.organizations
+        else state.organizations + (orgSeed ?: Organization(
+            id = remoteInvite.orgId,
+            name = "مؤسسة المياه",
+            code = remoteInvite.orgId,
+            createdAt = now,
+            workspaceId = remoteInvite.workspaceId
+        ))
+        val wells = if (remoteInvite.wellId.isNullOrBlank() || state.wells.any { it.id == remoteInvite.wellId }) state.wells
+        else if (wellSeed != null) state.wells + wellSeed
+        else state.wells + Well(
+            id = remoteInvite.wellId,
+            orgId = remoteInvite.orgId,
+            name = "بئر ${remoteInvite.wellId}",
+            code = remoteInvite.wellId,
+            createdAt = now
+        )
+
+        val acceptedInvite = remoteInvite.copy(
+            phone = remoteInvite.phone.ifBlank { canonicalPhone },
+            status = InviteStatus.ACCEPTED,
+            usedAt = remoteInvite.usedAt ?: now,
+            acceptedAt = remoteInvite.acceptedAt ?: now,
+            acceptedByUid = acceptedByUid,
+            attempts = remoteInvite.attempts + "قبول سحابي ناجح: $canonicalPhone"
+        )
+        val mergedInvitations = if (state.invitations.any { it.id == acceptedInvite.id }) {
+            state.invitations.map { if (it.id == acceptedInvite.id) acceptedInvite else it }
+        } else {
+            state.invitations + acceptedInvite
+        }
+
+        val safePerms = if (acceptedInvite.role == Role.MANAGER) {
+            sanitizeManagerPermissionNames(acceptedInvite.allowedPermissions)
+        } else emptyList()
+
+        val existingUser = state.users.firstOrNull {
+            SecurityManager.phoneMatches(it.phone, canonicalPhone) || SecurityManager.phoneMatches(it.loginId, canonicalPhone)
+        }
+        val user = existingUser?.copy(
+            name = finalName,
+            passwordHash = hashPassword(password),
+            active = true
+        ) ?: User(userId, finalName, canonicalPhone, canonicalPhone, hashPassword(password), createdAt = now)
+        val mergedUsers = if (existingUser != null) {
+            state.users.map { if (it.id == user.id) user else it }
+        } else {
+            state.users + user
+        }
+
+        val targetWell = acceptedInvite.wellId ?: "PENDING-${acceptedInvite.orgId}"
+        val membershipExists = state.memberships.any {
+            it.userId == user.id && it.orgId == acceptedInvite.orgId && it.wellId == targetWell && it.role == acceptedInvite.role
+        }
+        val mergedMemberships = if (membershipExists) state.memberships else {
+            state.memberships + Membership(
+                id = membershipId,
+                userId = user.id,
+                orgId = acceptedInvite.orgId,
+                wellId = targetWell,
+                role = acceptedInvite.role,
+                extraPermissions = safePerms,
+                createdAt = now,
+                allowedPermissions = safePerms
+            )
+        }
+        val mergedDevices = if (deviceId.isNotBlank() && state.trustedDevices.none { it.userId == user.id && it.deviceId == deviceId && it.active }) {
+            state.trustedDevices + TrustedDevice(
+                id = "TD-" + UUID.randomUUID().toString().take(8).uppercase(),
+                userId = user.id,
+                deviceId = deviceId,
+                deviceLabel = deviceLabel,
+                trusted = true,
+                boundAt = now,
+                lastUsedAt = now,
+                active = true
+            )
+        } else state.trustedDevices
+
+        val next = state.copy(
+            organizations = orgs,
+            wells = wells,
+            users = mergedUsers,
+            memberships = mergedMemberships,
+            trustedDevices = mergedDevices,
+            invitations = mergedInvitations,
+            executedTransactionIds = state.executedTransactionIds + acceptKey,
+            audit = state.audit + AuditEntry(
+                id = auditId,
+                actorId = user.id,
+                actorName = user.name,
+                action = "قبول دعوة",
+                entity = "دعوة",
+                entityId = acceptedInvite.id,
+                wellId = acceptedInvite.wellId,
+                at = now,
+                details = "${acceptedInvite.code} · ${acceptedInvite.role.label()} · مساحة ${acceptedInvite.workspaceId}",
+                actorRole = acceptedInvite.role.name,
+                result = "نجاح",
+                deviceId = deviceId
+            ),
+            notifications = state.notifications + AppNotification(
+                id = notificationId,
+                wellId = acceptedInvite.wellId,
+                targetRoles = listOf(Role.MANAGER.name, Role.DEVELOPER.name),
+                title = "انضمام جهاز جديد",
+                body = "${user.name} (${acceptedInvite.role.label()})",
                 createdAt = now,
                 refId = user.id
             )
