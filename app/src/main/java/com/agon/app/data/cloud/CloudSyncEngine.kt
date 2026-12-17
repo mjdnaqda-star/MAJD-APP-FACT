@@ -251,12 +251,14 @@ class CloudSyncEngine(
     /** إعادة تحميل الحساب وتحديث الرمز ليحمل email_verified=true المطلوب في قواعد الأمان. */
     suspend fun checkVerification(): String? = guardAvailable {
         val user = auth().currentUser ?: return@guardAvailable "سجّل الدخول أولاً"
-        runCatching {
+        val tokenResult = runCatching {
             user.reload().awaitTask()
             user.getIdToken(true).awaitTask()
-        }.exceptionOrNull()?.let { return@guardAvailable authError(it) }
+        }.getOrElse { return@guardAvailable authError(it) }
+        val claimVerified = (tokenResult?.claims?.get("email_verified") as? Boolean) == true
         worker.execute { refreshAuthPhase() }
-        if (auth().currentUser?.isEmailVerified == true) null else "لم يتم تأكيد البريد بعد — افتح رابط التفعيل في بريدك"
+        if (auth().currentUser?.isEmailVerified == true && claimVerified) null
+        else "لم يتم تأكيد البريد بعد في رمز التحقق — افتح رابط التفعيل ثم أعد المحاولة"
     }
 
     suspend fun signOut(): String? = guardAvailable {
@@ -280,18 +282,30 @@ class CloudSyncEngine(
 
     private suspend fun refreshVerifiedUser(): Pair<com.google.firebase.auth.FirebaseUser?, String?> {
         val current = auth().currentUser ?: return null to "سجّل الدخول أولاً"
-        runCatching {
+        val tokenResult = runCatching {
             current.reload().awaitTask()
             current.getIdToken(true).awaitTask()
+        }.getOrElse { err ->
+            return null to "تعذر تحديث رمز المصادقة (Firebase ID Token): ${authError(err)}"
         }
         val refreshed = auth().currentUser ?: return null to "سجّل الدخول أولاً"
-        if (!refreshed.isEmailVerified) {
+        val claimVerified = (tokenResult?.claims?.get("email_verified") as? Boolean) == true
+        if (!refreshed.isEmailVerified || !claimVerified) {
             worker.execute { refreshAuthPhase() }
-            return null to "أكّد بريدك الإلكتروني أولاً"
+            return null to "أكّد بريدك الإلكتروني أولاً ثم اضغط «تحققت من بريدي» لتحديث رمز التحقق"
         }
         val email = refreshed.email?.trim()?.lowercase().orEmpty()
         if (email.isBlank()) return null to "الحساب لا يحتوي على بريد إلكتروني صالح"
         return refreshed to null
+    }
+
+    private fun workspaceBatchPermissionError(err: Throwable, ws: String, ownerEmail: String, uid: String): String {
+        if (err.isPermissionDenied()) {
+            return "تم رفض إنشاء مساحة العمل من قواعد Firestore (PERMISSION_DENIED) على المسارات: " +
+                "workspaces/$ws و workspaces/$ws/members/$ownerEmail و users/$uid/workspaces/$ws — " +
+                "تأكد من نشر firestore.rules على قاعدة (default) في المشروع السحابي ومن تفعيل البريد الإلكتروني."
+        }
+        return firestoreError(err)
     }
 
     suspend fun createWorkspace(nameRaw: String): String? = guardAvailable {
@@ -342,7 +356,7 @@ class CloudSyncEngine(
             )
         )
         runCatching { batch.commit().awaitTask() }
-            .exceptionOrNull()?.let { return@guardAvailable firestoreError(it) }
+            .exceptionOrNull()?.let { return@guardAvailable workspaceBatchPermissionError(it, ws, ownerEmail, user.uid) }
 
         attachWorkspace(ws, workspaceName = name, notice = "تم إنشاء مساحة العمل بنجاح — المعرّف: $ws")
         null
@@ -367,6 +381,12 @@ class CloudSyncEngine(
         val targetWs = existingOrgWs ?: activeWs
 
         if (targetWs != null) {
+            val wsCheckErr = runCatching {
+                db().collection("workspaces").document(targetWs).get(Source.SERVER).awaitTask()
+            }.exceptionOrNull()
+            if (wsCheckErr != null && wsCheckErr.isPermissionDenied()) {
+                return null to "تعذر الوصول إلى مساحة العمل ($targetWs) على المسار workspaces/$targetWs (PERMISSION_DENIED) — تأكد من نشر firestore.rules ووجود عضوية هذا البريد فيها."
+            }
             if (org.workspaceId != targetWs) {
                 val updatedOrg = org.copy(workspaceId = targetWs)
                 repo.applyRemote { st ->
@@ -376,8 +396,10 @@ class CloudSyncEngine(
             if (workspaceId != targetWs) {
                 attachWorkspace(targetWs, workspaceName = org.name, notice = "تم ربط المؤسسة تلقائياً بمساحة العمل: $targetWs")
             }
-            pushCollectionSubset(targetWs, "organizations", listOf(org.id))
-            if (wellsForOrg.isNotEmpty()) {
+            if (roleCanWriteCollection(currentAppRole, "organizations")) {
+                pushCollectionSubset(targetWs, "organizations", listOf(org.id))
+            }
+            if (wellsForOrg.isNotEmpty() && roleCanWriteCollection(currentAppRole, "wells")) {
                 pushCollectionSubset(targetWs, "wells", wellsForOrg.map { it.id })
             }
             return targetWs to null
@@ -426,7 +448,7 @@ class CloudSyncEngine(
             )
         )
         runCatching { batch.commit().awaitTask() }
-            .exceptionOrNull()?.let { return null to firestoreError(it) }
+            .exceptionOrNull()?.let { return null to workspaceBatchPermissionError(it, ws, ownerEmail, user.uid) }
 
         val updatedOrg = org.copy(workspaceId = ws)
         repo.applyRemote { st ->
