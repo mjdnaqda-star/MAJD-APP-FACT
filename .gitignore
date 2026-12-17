@@ -17,3 +17,6 @@ debug.keystore
 *.iml
 .DS_Store
 Thumbs.db
+
+# Firebase emulator debug logs
+*-debug.log

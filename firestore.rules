@@ -4,41 +4,107 @@ service cloud.firestore {
     function verified() {
       return request.auth != null
         && request.auth.token.email_verified == true
-        && request.auth.token.email is string;
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
     }
     function myEmail() { return request.auth.token.email.lower(); }
+    function validWsId(wsId) { return wsId.matches('^WS-[A-Z0-9]{6,32}$'); }
     function wsPath(wsId) { return /databases/$(database)/documents/workspaces/$(wsId); }
     function memberPath(wsId) { return /databases/$(database)/documents/workspaces/$(wsId)/members/$(myEmail()); }
     function isOwner(wsId) { return verified() && exists(wsPath(wsId)) && get(wsPath(wsId)).data.ownerUid == request.auth.uid; }
+    function isOwnerAfter(wsId) { return verified() && existsAfter(wsPath(wsId)) && getAfter(wsPath(wsId)).data.ownerUid == request.auth.uid; }
     function isMember(wsId) { return verified() && (isOwner(wsId) || exists(memberPath(wsId))); }
+    function isMemberAfter(wsId) {
+      return verified() && (isOwnerAfter(wsId) || existsAfter(memberPath(wsId)));
+    }
     function isAdmin(wsId) {
       return verified() && (isOwner(wsId)
-        || (exists(memberPath(wsId)) && get(memberPath(wsId)).data.role == 'admin'));
+        || (exists(memberPath(wsId)) && get(memberPath(wsId)).data.role in ['owner', 'admin']));
+    }
+    function validMemberKeys(data) {
+      return data.keys().hasOnly(['email', 'uid', 'role', 'permissions', 'addedBy', 'addedAt', 'joinedAt']);
     }
 
     match /workspaces/{wsId} {
       allow get: if isMember(wsId);
       allow list: if false;
       allow create: if verified()
-        && request.resource.data.keys().hasOnly(['ownerUid', 'ownerEmail', 'name', 'createdAt'])
+        && validWsId(wsId)
+        && request.resource.data.keys().hasOnly(['ownerUid', 'ownerEmail', 'name', 'createdAt', 'updatedAt'])
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.ownerEmail == myEmail()
         && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
         && request.resource.data.name.size() <= 120
-        && request.resource.data.createdAt == request.time;
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.updatedAt <= request.time;
       allow update, delete: if false;
 
       match /members/{memberEmail} {
         allow get: if isAdmin(wsId) || (verified() && memberEmail == myEmail());
         allow list: if isAdmin(wsId);
-        allow create, update: if isAdmin(wsId)
+
+        // 1) إنشاء عضوية المالك ذرياً ضمن نفس معاملة إنشاء مساحة العمل، أو دعوة عضو/مدير من مشرف المساحة
+        allow create: if validMemberKeys(request.resource.data)
           && memberEmail == memberEmail.lower()
-          && request.resource.data.keys().hasOnly(['email', 'role', 'addedBy', 'addedAt'])
           && request.resource.data.email == memberEmail
-          && request.resource.data.role in ['admin', 'member']
           && request.resource.data.addedBy == request.auth.uid
-          && request.resource.data.addedAt == request.time;
-        allow delete: if isAdmin(wsId) && memberEmail != myEmail();
+          && request.resource.data.addedAt is timestamp
+          && request.resource.data.addedAt <= request.time
+          && (
+            (
+              isOwnerAfter(wsId)
+              && memberEmail == myEmail()
+              && request.resource.data.role == 'owner'
+              && request.resource.data.uid == request.auth.uid
+              && request.resource.data.joinedAt is timestamp
+              && request.resource.data.joinedAt <= request.time
+              && request.resource.data.permissions is list
+            )
+            ||
+            (
+              isAdmin(wsId)
+              && request.resource.data.role in ['admin', 'member']
+              && (!('uid' in request.resource.data) || (memberEmail == myEmail() && request.resource.data.uid == request.auth.uid))
+              && (!('joinedAt' in request.resource.data) || (request.resource.data.joinedAt is timestamp && request.resource.data.joinedAt <= request.time))
+              && (!('permissions' in request.resource.data) || request.resource.data.permissions is list)
+            )
+          );
+
+        // 2) لا يمكن تغيير دور المالك أو ترقية أي عضو إلى مالك؛ يمكن للمدعو ربط UID الخاص به فقط عند الانضمام
+        allow update: if validMemberKeys(request.resource.data)
+          && memberEmail == memberEmail.lower()
+          && request.resource.data.email == resource.data.email
+          && (
+            (
+              verified()
+              && memberEmail == myEmail()
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'joinedAt'])
+              && request.resource.data.uid == request.auth.uid
+              && request.resource.data.joinedAt is timestamp
+              && request.resource.data.joinedAt <= request.time
+              && (!('uid' in resource.data) || resource.data.uid == request.auth.uid)
+            )
+            ||
+            (
+              isAdmin(wsId)
+              && resource.data.role != 'owner'
+              && request.resource.data.role in ['admin', 'member']
+              && request.resource.data.addedBy == request.auth.uid
+              && request.resource.data.addedAt is timestamp
+              && request.resource.data.addedAt <= request.time
+              && (
+                (!('uid' in resource.data) && !('uid' in request.resource.data))
+                || ('uid' in resource.data && request.resource.data.get('uid', null) == resource.data.uid)
+              )
+              && (!('joinedAt' in request.resource.data) || request.resource.data.get('joinedAt', null) == resource.data.get('joinedAt', null))
+              && (!('permissions' in request.resource.data) || request.resource.data.permissions is list)
+            )
+          );
+
+        allow delete: if isAdmin(wsId) && memberEmail != myEmail() && resource.data.role != 'owner';
       }
 
       match /data/{collection}/items/{docId} {
@@ -49,12 +115,40 @@ service cloud.firestore {
           && request.resource.data.key.size() <= 1500
           && request.resource.data.json is string
           && request.resource.data.updatedBy == request.auth.uid
-          && request.resource.data.updatedAt == request.time
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.updatedAt <= request.time
           && request.resource.data.deviceId is string;
         // السجلات المالية والتدقيقية لا تُحذف من السحابة.
         allow delete: if isMember(wsId)
           && !(collection in ['vouchers', 'payments', 'audit', 'accountingEntries', 'executedTransactions', 'counters']);
       }
+    }
+
+    match /users/{userId}/workspaces/{wsId} {
+      allow get, list: if verified() && request.auth.uid == userId;
+      allow create, update: if verified()
+        && request.auth.uid == userId
+        && validWsId(wsId)
+        && isMemberAfter(wsId)
+        && request.resource.data.keys().hasOnly(['workspaceId', 'name', 'role', 'ownerUid', 'email', 'joinedAt'])
+        && request.resource.data.workspaceId == wsId
+        && request.resource.data.email == myEmail()
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.ownerUid == getAfter(wsPath(wsId)).data.ownerUid
+        && request.resource.data.role in ['owner', 'admin', 'member']
+        && (
+          (request.resource.data.role == 'owner' && getAfter(wsPath(wsId)).data.ownerUid == request.auth.uid)
+          || (
+            request.resource.data.role in ['admin', 'member']
+            && existsAfter(memberPath(wsId))
+            && getAfter(memberPath(wsId)).data.role == request.resource.data.role
+          )
+        )
+        && request.resource.data.joinedAt is timestamp
+        && request.resource.data.joinedAt <= request.time;
+      allow delete: if verified() && request.auth.uid == userId;
     }
   }
 }
