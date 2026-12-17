@@ -13,6 +13,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.agon.app.data.*
 import com.agon.app.data.cloud.CloudPhase
 import com.agon.app.data.cloud.CloudSyncEngine
+import com.agon.app.data.cloud.cloudCollections
+import com.agon.app.data.cloud.cloudDocId
 import com.agon.app.data.local.WaterDatabase
 import com.agon.app.data.local.waterPreferencesDataStore
 import com.agon.app.ui.screens.CloudSignedOutForm
@@ -26,6 +28,7 @@ import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -275,5 +278,277 @@ class CloudSyncAndAuthTest {
         composeRule.onNodeWithText("water-management-mizan-2026").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_cloud_sign_in").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_cloud_register").assertIsDisplayed()
+    }
+
+    private fun newRepo(tag: String): AppRepository {
+        val dbName = "test_sync_${tag}_${UUID.randomUUID()}.db"
+        val db = WaterDatabase.buildDiskDatabase(context, dbName)
+        createdDbs += dbName to db
+        return AppRepository(context, db).also { runBlocking { it.load() } }
+    }
+
+    @Test(timeout = 30_000)
+    fun allThirtyEightAppStateCollectionsRoundTripSyncToDeviceBRoomAndSurviveReload() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+        val repoA = newRepo("devA")
+        val repoB = newRepo("devB")
+
+        val base = seededTestState()
+        val fullStateA = base.copy(
+            invitations = listOf(
+                Invitation("INV-1", "INV-STF-TEST1", "0501112233", Role.ACCOUNTANT, ORG_ID, WELL_ID, InviteType.STAFF, InviteStatus.PENDING, 10L, Long.MAX_VALUE, "U-MGR", "مدير الاختبار")
+            ),
+            trustedDevices = listOf(
+                TrustedDevice("TD-1", "U-TRS", "DEV-A", "Phone A", boundAt = 10L)
+            ),
+            deviceChangeRequests = listOf(
+                DeviceChangeRequest("DCR-1", "U-TRS", "أمين الصندوق", WELL_ID, "DEV-A", "DEV-B", "Phone B", "تغيير هاتف", createdAt = 11L)
+            ),
+            beneficiaryRegistrations = listOf(
+                BeneficiaryRegistrationRequest("REG-1", WELL_ID, "طالب تسجيل", "0509998877", STAFF_PASSWORD_HASH, createdAt = 12L)
+            ),
+            suppliers = listOf(Supplier("SUP-1", WELL_ID, "مورد الديزل", "0501231231")),
+            inventoryItems = listOf(InventoryItem("ITM-1", WELL_ID, "ديزل", "لتر", 500, 100, "المستودع 1")),
+            vouchers = listOf(
+                Voucher(
+                    id = "V-100", number = "W-001-WATER-000001", wellId = WELL_ID, orgId = ORG_ID,
+                    type = VoucherType.WATER, beneficiaryId = "B-BEN", beneficiaryName = "مستفيد الاختبار",
+                    amount = 100_000L, paidAmount = 50_000L, currency = Currency.YER,
+                    paymentMethod = PaymentMethod.PARTIAL, requestedQty = 1, unit = "خزان",
+                    priceSnapshot = 100_000L, energy = EnergyType.DIESEL, saleMethod = SaleMethod.QUANTITY,
+                    status = VoucherStatus.APPROVED, createdBy = "U-TRS", createdByName = "أمين الصندوق",
+                    createdAt = 20L
+                )
+            ),
+            payments = listOf(
+                Payment("PAY-100", "PAY-000001", WELL_ID, voucherId = "V-100", beneficiaryId = "B-BEN", amount = 50_000L, currency = Currency.YER, method = PaymentMethod.CASH, kind = PaymentKind.COLLECTION, beforeApproval = false, createdBy = "U-TRS", createdByName = "أمين الصندوق", createdAt = 21L, note = "تحصيل")
+            ),
+            waterRequests = listOf(
+                WaterOrderRequest("WR-1", "WR-001", WELL_ID, ORG_ID, "B-BEN", "U-BEN", "مستفيد الاختبار", createdAt = 22L)
+            ),
+            pumpingSessions = listOf(
+                PumpingSession("PS-1", "V-100", WELL_ID, 1, 1, EnergyType.DIESEL, 23L, 24L, "موظف التشغيل", operatorId = "U-OPR")
+            ),
+            deliveries = listOf(
+                Delivery("DEL-1", "DEL-000001", "V-100", WELL_ID, 1, "الموزع", 24L)
+            ),
+            meterReadings = listOf(
+                MeterReading("MR-1", WELL_ID, "V-100", "100", "110", "U-OPR", "موظف التشغيل", 25L)
+            ),
+            expenses = listOf(
+                Expense("EXP-1", "EXP-000001", WELL_ID, "وقود", 15_000L, Currency.YER, "شراء ديزل", PaymentMethod.CASH, createdBy = "U-TRS", createdByName = "أمين الصندوق", createdAt = 26L)
+            ),
+            purchases = listOf(
+                Purchase("PUR-1", "PUR-000001", WELL_ID, "SUP-1", "مورد الديزل", "وقود", 100, "لتر", 200L, 20_000L, Currency.YER, PaymentMethod.CASH, createdBy = "U-ACC", createdByName = "محاسب الاختبار", createdAt = 27L)
+            ),
+            stockMovements = listOf(
+                StockMovement("STK-1", WELL_ID, "ITM-1", "ديزل", 100, "PURCHASE", "PUR-1", 28L, "إدخال")
+            ),
+            shifts = listOf(
+                Shift("SHF-1", WELL_ID, "U-TRS", 29L, openingBalance = 10_000L)
+            ),
+            deposits = listOf(
+                DepositRecord("DEP-1", WELL_ID, 40_000L, Currency.YER, "بنك الكريمي", "U-TRS", "أمين الصندوق", 30L)
+            ),
+            accountingEntries = listOf(
+                AccountingEntry("AE-1", WELL_ID, "قيد تحصيل", 50_000L, Currency.YER, "الصندوق", "تحصيل سند", "U-ACC", "محاسب الاختبار", 31L, refVoucherId = "V-100")
+            ),
+            invoices = listOf(
+                Invoice("INV-DOC-1", WELL_ID, "INV-0001", "مستفيد الاختبار", 100_000L, Currency.YER, "فاتورة مياه", "U-ACC", "محاسب الاختبار", 32L)
+            ),
+            statements = listOf(
+                FinancialStatement("ST-1", WELL_ID, StatementType.MONTHLY_REVENUE_EXPENSE, "2026-12", listOf("إيرادات"), 50_000L, 15_000L, 35_000L, "U-ACC", "محاسب الاختبار", 33L)
+            ),
+            supplyOrders = listOf(
+                SupplyOrder("SO-1", WELL_ID, "SO-0001", 20_000L, Currency.YER, "توريد ديزل", "U-MGR", "مدير الاختبار", 34L)
+            ),
+            pettyCashFunds = listOf(
+                PettyCashFund("PCF-1", WELL_ID, 50_000L, 50_000L, 45_000L, "APPROVED", createdBy = "U-MGR", createdByName = "مدير الاختبار", createdAt = 35L)
+            ),
+            pettyCashRequests = listOf(
+                PettyCashRequest("PCR-1", WELL_ID, "PCF-1", 5_000L, "صيانة عاجلة", "ATT-1", "U-OPR", "موظف التشغيل", 36L)
+            ),
+            pettyCashMovements = listOf(
+                PettyCashMovement("PCM-1", WELL_ID, "PCF-1", "صرف", 5_000L, "شراء قطعة", "ATT-1", "U-OPR", "موظف التشغيل", 37L)
+            ),
+            maintenanceRecords = listOf(
+                MaintenanceRecord("MNT-1", WELL_ID, "تغيير زيت", "صيانة دورية", "U-OPR", "موظف التشغيل", 38L)
+            ),
+            equipmentStatuses = listOf(
+                EquipmentStatus("EQ-1", WELL_ID, "المضخة الرئيسية", "تعمل بكفاءة", "سليمة", "U-OPR", "موظف التشغيل", 39L)
+            ),
+            operationReports = listOf(
+                OperationReport("OR-1", WELL_ID, "2026-12-17", listOf("تقرير تشغيل يومي"), 1, 1, 30L, "U-OPR", "موظف التشغيل", 40L)
+            ),
+            auditNotes = listOf(
+                AuditNote("AN-1", WELL_ID, "ملاحظة رقابية", "متابعة", "لا توجد ملاحظات", "U-AUD", "المدقق", 41L, refId = "V-100")
+            ),
+            auditReports = listOf(
+                AuditReport("AR-1", WELL_ID, "تقرير تدقيق", "2026-12", listOf("سليم"), 1, 0, "U-AUD", "المدقق", 42L)
+            ),
+            notifications = listOf(
+                AppNotification("N-1", WELL_ID, listOf(Role.TREASURER.name), "سند جديد", "جاهز", 43L)
+            ),
+            audit = listOf(
+                AuditEntry("A-1", "U-TRS", "أمين الصندوق", "تحصيل", "سند", "V-100", WELL_ID, 44L)
+            ),
+            executedTransactionIds = listOf("TX-V-100", "TX-PAY-100"),
+            counters = mapOf("$WELL_ID|WATER" to 1L)
+        )
+
+        repoA.mutate { fullStateA }
+        val deltas = cloudCollections.mapNotNull { it.changes(initialState(), repoA.state.value, json) }
+        assertEquals("يجب تغطية كل المجموعات الـ 38 في المزامنة السحابية", 38, cloudCollections.size)
+        assertEquals("يجب أن تنتج فروقات لكل الـ 38 مجموعة عند امتلائها", 38, deltas.size)
+
+        // المحاكاة الحرفية لتطبيق CloudSyncEngine على الجهاز الثاني (Room B)
+        val ok = repoB.applyRemote { st ->
+            deltas.fold(st) { acc, d ->
+                val col = cloudCollections.first { it.name == d.name }
+                col.applyRemote(acc, d.upserts, d.deletes.toSet(), json)
+            }
+        }
+        assertTrue("تطبيق المزامنة السحابية على Room الجهاز الثاني يجب أن ينجح", ok)
+
+        // إعادة تحميل الجهاز الثاني من SQLite مباشرة للتأكد من الحفظ الدائم في Room
+        runBlocking { repoB.reloadFromDatabase() }
+        val b = repoB.state.value
+        assertEquals(1, b.organizations.size)
+        assertEquals(1, b.wells.size)
+        assertEquals(8, b.users.size)
+        assertEquals(8, b.memberships.size)
+        assertEquals(1, b.vouchers.size)
+        assertEquals(1, b.payments.size)
+        assertEquals(1, b.expenses.size)
+        assertEquals(1, b.accountingEntries.size)
+        assertEquals(1, b.pumpingSessions.size)
+        assertEquals(1, b.deliveries.size)
+        assertEquals(1, b.waterRequests.size)
+        assertEquals(2, b.executedTransactionIds.size)
+        assertEquals(1L, b.counters["$WELL_ID|WATER"])
+    }
+
+    @Test(timeout = 30_000)
+    fun reSyncingVouchersPaymentsAndExpensesDoesNotCreateDuplicates() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+        val repoA = newRepo("dedupA")
+        val repoB = newRepo("dedupB")
+        repoA.mutate { seededTestState() }
+        val vmA = AppViewModel(app, repoA)
+
+        // تنفيذ عمليات مالية حقيقية على الجهاز A (سند مياه + تحصيل نقدي + مصروف)
+        assertNull(vmA.login("0500000003", "123456")) // أمين الصندوق
+        val voucherRes = vmA.createAndApproveWaterVoucher(
+            type = VoucherType.WATER,
+            beneficiaryId = "B-BEN",
+            beneficiaryName = "مستفيد الاختبار",
+            method = PaymentMethod.CASH,
+            qtyText = "2"
+        )
+        assertTrue(voucherRes.isSuccess)
+        val createdVoucher = voucherRes.getOrThrow()
+        assertNull(vmA.recordPayment(createdVoucher.id, "B-BEN", null, null, null, "500", "دفعة أولى"))
+        vmA.logout()
+        assertNull(vmA.login("0500000001", "123456")) // المدير ينشئ سند صرف (مصروف)
+        assertNull(vmA.createExpense("وقود", "120", "شراء ديزل للمضخة", PaymentMethod.CASH))
+        val disbVoucherId = repoA.state.value.vouchers.last { it.type == VoucherType.DISBURSEMENT }.id
+        vmA.logout()
+        assertNull(vmA.login("0500000002", "123456")) // المحاسب يعتمد سند الصرف فينتج سجل Expense حقيقي
+        assertNull(vmA.approveVoucher(disbVoucherId))
+
+        val stateA = repoA.state.value
+        assertTrue(stateA.vouchers.isNotEmpty())
+        assertTrue(stateA.payments.isNotEmpty())
+        assertTrue(stateA.expenses.isNotEmpty())
+        val deltas = cloudCollections.mapNotNull { it.changes(initialState(), stateA, json) }
+
+        // التحقق من ثبات معرّف المستند في Firestore (لا يتولد UUID عشوائي عند إعادة الرفع)
+        assertEquals(createdVoucher.id, cloudDocId(createdVoucher.id))
+
+        // إعادة تطبيق نفس اللقطات السحابية 3 مرات متتالية على الجهاز B
+        repeat(3) {
+            assertTrue(
+                repoB.applyRemote { st ->
+                    deltas.fold(st) { acc, d ->
+                        val col = cloudCollections.first { it.name == d.name }
+                        col.applyRemote(acc, d.upserts, d.deletes.toSet(), json)
+                    }
+                }
+            )
+        }
+
+        runBlocking { repoB.reloadFromDatabase() }
+        val stateB = repoB.state.value
+        assertEquals(stateA.vouchers.size, stateB.vouchers.size)
+        assertEquals(stateA.payments.size, stateB.payments.size)
+        assertEquals(stateA.expenses.size, stateB.expenses.size)
+        assertEquals(stateA.accountingEntries.size, stateB.accountingEntries.size)
+        assertEquals(stateA.audit.size, stateB.audit.size)
+        assertEquals(stateA.counters, stateB.counters)
+        assertEquals(stateA.executedTransactionIds.toSet(), stateB.executedTransactionIds.toSet())
+    }
+
+    @Test(timeout = 30_000)
+    fun wellDataAndRolePermissionsRemainIsolatedBetweenUsersAfterSync() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+        val wellBId = "W-002"
+        val base = seededTestState()
+        val wellB = Well(
+            id = wellBId, orgId = ORG_ID, name = "البئر الثاني", code = "W-002",
+            energy = EnergyType.SOLAR, saleMethod = SaleMethod.QUANTITY,
+            currency = Currency.YER, pricePerUnit = 80_000L, unitName = "خزان", createdAt = 2L
+        )
+        val userWellB = User("U-TRS-B", "أمين صندوق البئر الثاني", "0500000099", "0500000099", STAFF_PASSWORD_HASH, createdAt = 2L)
+        val memWellB = Membership("M-TRS-B", "U-TRS-B", ORG_ID, wellBId, Role.TREASURER, createdAt = 2L)
+        val benWellB = Beneficiary("B-BEN-2", wellBId, "مستفيد البئر الثاني", "0500000098", createdAt = 2L)
+        val voucherA = Voucher(
+            id = "V-WELL-A", number = "W-001-WATER-000001", wellId = WELL_ID, orgId = ORG_ID,
+            type = VoucherType.WATER, beneficiaryId = "B-BEN", beneficiaryName = "مستفيد الاختبار",
+            amount = 100_000L, paidAmount = 0L, currency = Currency.YER,
+            paymentMethod = PaymentMethod.DEFERRED, requestedQty = 1, unit = "خزان",
+            priceSnapshot = 100_000L, energy = EnergyType.DIESEL, saleMethod = SaleMethod.QUANTITY,
+            status = VoucherStatus.APPROVED, createdBy = "U-TRS", createdByName = "أمين الصندوق", createdAt = 10L
+        )
+        val voucherB = Voucher(
+            id = "V-WELL-B", number = "W-002-WATER-000001", wellId = wellBId, orgId = ORG_ID,
+            type = VoucherType.WATER, beneficiaryId = "B-BEN-2", beneficiaryName = "مستفيد البئر الثاني",
+            amount = 80_000L, paidAmount = 0L, currency = Currency.YER,
+            paymentMethod = PaymentMethod.DEFERRED, requestedQty = 1, unit = "خزان",
+            priceSnapshot = 80_000L, energy = EnergyType.SOLAR, saleMethod = SaleMethod.QUANTITY,
+            status = VoucherStatus.APPROVED, createdBy = "U-TRS-B", createdByName = "أمين صندوق البئر الثاني", createdAt = 11L
+        )
+        val multiWellState = base.copy(
+            wells = base.wells + wellB,
+            users = base.users + userWellB,
+            memberships = base.memberships + memWellB,
+            beneficiaries = base.beneficiaries + benWellB,
+            vouchers = listOf(voucherA, voucherB)
+        )
+
+        val repoB = newRepo("isolationB")
+        val deltas = cloudCollections.mapNotNull { it.changes(initialState(), multiWellState, json) }
+        assertTrue(
+            repoB.applyRemote { st ->
+                deltas.fold(st) { acc, d ->
+                    cloudCollections.first { it.name == d.name }.applyRemote(acc, d.upserts, d.deletes.toSet(), json)
+                }
+            }
+        )
+
+        val vmB = AppViewModel(app, repoB)
+        assertNull(vmB.login("0500000003", "123456")) // أمين صندوق البئر W-001 فقط
+        assertEquals(WELL_ID, vmB.wellId)
+
+        // يرى سندات ومستفيدي البئر W-001 فقط
+        assertEquals(listOf("V-WELL-A"), vmB.visibleVouchers().map { it.id })
+        assertEquals(listOf("B-BEN"), vmB.beneficiaries().map { it.id })
+
+        // يُرفض التبديل إلى البئر W-002 أو أي إجراء عليه
+        assertNotNull(vmB.selectWell(wellBId))
+        assertEquals(WELL_ID, vmB.wellId)
+        val crossWellCheck = CentralPermissions.require(
+            repoB.state.value, repoB.state.value.actor(), Res.WATER_VOUCHER, Cap.APPROVE, wellBId
+        )
+        assertTrue(crossWellCheck is PolicyResult.Denied)
     }
 }
