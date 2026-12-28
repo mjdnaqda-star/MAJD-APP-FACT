@@ -204,23 +204,41 @@ object OperationalReports {
                 val closing = current - afterEndNet
                 val periodNet = inc - out
                 val opening = closing - periodNet
+                val cutoff = end ?: todayOnly(nowMillis())
+                val vouchersAtCutoff = state.vouchers.filter { v ->
+                    v.wellId == wid && date(v.createdAt) <= cutoff &&
+                        v.type in setOf(VoucherType.WATER, VoucherType.INCREASE) &&
+                        v.status !in setOf(VoucherStatus.CANCELLED, VoucherStatus.REJECTED) &&
+                        !state.isConsolidatedIncrease(v)
+                }
+                fun remainingAtCutoff(v: Voucher): Long {
+                    val collectedAfter = state.payments.filter { it.wellId == wid && it.voucherId == v.id &&
+                        date(it.createdAt) > cutoff && cashIn(it.kind) }.sumOf { it.amount }
+                    val paidAtCutoff = (v.paidAmount - collectedAfter).coerceAtLeast(0L)
+                    return (v.amount - v.discount - paidAtCutoff).coerceAtLeast(0L)
+                }
+                val dueAtCutoff = vouchersAtCutoff.sumOf { remainingAtCutoff(it) }
+                val requestedAtCutoff = vouchersAtCutoff.sumOf { it.requestedQty.toLong() }
+                val pumpedAtCutoff = state.pumpingSessions.filter { it.wellId == wid &&
+                    date(if (it.createdAt > 0L) it.createdAt else it.startTime) <= cutoff }.sumOf { it.qty.toLong() }
+                val deliveredAtCutoff = state.deliveries.filter { it.wellId == wid && date(it.deliveredAt) <= cutoff }.sumOf { it.qty.toLong() }
                 computedClosingBalance = closing
                 buildList {
                     addAll(heading())
                     add("رصيد افتتاح الفترة المحسوب من حركة الصندوق: ${money(opening, currency)}")
-                    add("إجمالي المقبوضات: ${money(inc, currency)}")
-                    add("إجمالي المصروفات والمدفوعات: ${money(out, currency)}")
+                    add("إجمالي المقبوضات خلال الفترة: ${money(inc, currency)}")
+                    add("إجمالي المصروفات والمدفوعات خلال الفترة: ${money(out, currency)}")
                     add("صافي حركة الفترة: ${money(periodNet, currency)}")
                     add("رصيد الإقفال في نهاية الفترة: ${money(closing, currency)}")
-                    add("المستحقات غير المحصلة من سندات الفترة: ${money(due, currency)}")
-                    add("عدد السندات: ${vouchers.size} | جلسات الضخ: ${sessions.size} | عمليات التسليم: ${deliveries.size}")
-                    add("المياه المطلوبة: $requested | المضخوخة: $pumped | المسلّمة: $delivered")
-                    add("تفصيل الأرصدة المتبقية حسب الاسم:")
+                    add("المستحقات غير المحصلة حتى تاريخ الإقفال: ${money(dueAtCutoff, currency)}")
+                    add("عدد السندات خلال الفترة: ${vouchers.size} | جلسات الضخ خلال الفترة: ${sessions.size} | التسليمات خلال الفترة: ${deliveries.size}")
+                    add("إجمالي المياه حتى تاريخ الإقفال — المطلوبة: $requestedAtCutoff | المضخوخة: $pumpedAtCutoff | المسلّمة: $deliveredAtCutoff")
+                    add("تفصيل الأرصدة المتبقية حسب اسم المستفيد حتى تاريخ الإقفال:")
                     beneficiaries.forEach { ben ->
-                        val remaining = vouchers.filter { it.beneficiaryId == ben.id && it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) }.sumOf { it.remaining }
+                        val remaining = vouchersAtCutoff.filter { it.beneficiaryId == ben.id }.sumOf { remainingAtCutoff(it) }
                         if (remaining > 0L) add("${ben.name} | المتبقي ${money(remaining, currency)}")
                     }
-                    add("تنبيه محاسبي: رصيد الإقفال يعاد بناؤه من رصيد الصندوق الحالي وقيود القبض/الصرف المسجلة بعد نهاية الفترة. لا يشمل أي حركة نقدية لم تُسجّل في النظام.")
+                    add("تنبيه محاسبي: رصيد الإقفال يعاد بناؤه من رصيد الصندوق الحالي وحركات القبض والصرف المسجلة بعد تاريخ الإقفال. أي حركة غير مسجلة لا تدخل في الحساب.")
                 }
             }
             OperationalReportKind.ALL_OPERATIONS -> buildList {
