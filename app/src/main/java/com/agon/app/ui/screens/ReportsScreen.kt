@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Assessment
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -63,7 +61,7 @@ fun ReportsScreen(vm: AppViewModel) {
     }
 
     val wellVouchers = remember(state, vm.wellId) {
-        vm.visibleVouchers().filter { it.wellId == vm.wellId }.sortedWith(compareBy<Voucher> { it.createdAt }.thenBy { it.number })
+        vm.visibleVouchers().filter { it.wellId == vm.wellId }.sortedWith(compareByDescending<Voucher> { it.createdAt }.thenBy { it.number })
     }
     var voucherFilter by remember { mutableStateOf("ALL") }
     var expandedVoucherId by remember { mutableStateOf<String?>(null) }
@@ -85,7 +83,7 @@ fun ReportsScreen(vm: AppViewModel) {
     ).joinToString("\n")
     fun shareReport(subject: String, body: String) {
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
+            this.type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, body)
         }
@@ -156,7 +154,7 @@ fun ReportsScreen(vm: AppViewModel) {
                 SecondaryButton("تحديث", { /* report is derived from the latest Room state */ }, modifier = Modifier.weight(1f), icon = Icons.Default.Refresh)
                 PrimaryButton("مشاركة / تصدير", {
                     val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/csv"
+                        this.type = "text/csv"
                         putExtra(Intent.EXTRA_SUBJECT, "تقرير ${type.label()} - $wellName")
                         putExtra(Intent.EXTRA_TEXT, exportText)
                     }
