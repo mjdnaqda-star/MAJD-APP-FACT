@@ -57,6 +57,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var receiptNo by remember { mutableStateOf("") }
     var collectorFor by remember { mutableStateOf<String?>(null) }
     var collectorId by remember { mutableStateOf<String?>(null) }
+    var showCreateForm by remember { mutableStateOf(false) }
     val well = vm.currentWell
     val bens = vm.beneficiaries()
     val list = vm.classifyVisibleVouchers(classification).sortedByDescending { it.createdAt }
@@ -67,8 +68,10 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
     }
     FormScreen("سندات المياه والسندات", "إنشاء سند المياه واعتماده من أمين الصندوق مباشرة — والتحصيل مستقل عن الاعتماد") {
-        if (vm.canCreateWaterVoucher()) AppCard {
-            SectionTitle("إنشاء سند مياه واعتماده", Icons.Default.Add)
+        if (vm.canCreateWaterVoucher()) {
+            PrimaryButton("إضافة سند", { showCreateForm = true }, icon = Icons.Default.Add)
+            if (showCreateForm) AppCard {
+            SectionTitle("إضافة سند مياه واعتماده", Icons.Default.Add)
             Text("نوع السند", style = MaterialTheme.typography.labelLarge)
             ChipSelector(waterVoucherTypes.map { it.label() }, type.label(), { label ->
                 type = waterVoucherTypes.first { it.label() == label }
@@ -119,12 +122,14 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             PrimaryButton("حفظ واعتماد السند", {
                 val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes, linkedBaseId)
                 res.onSuccess { v ->
-                    msg = null; beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""
+                    msg = null; beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""; showCreateForm = false
                     vm.showToast("تم حفظ واعتماد السند ${v.number} وإطلاقه تلقائياً للتشغيل والتوزيع والحسابات")
                 }.onFailure { err ->
                     msg = err.message ?: "تعذّر حفظ واعتماد السند"
                 }
             }, icon = Icons.Default.Check)
+            SecondaryButton("إلغاء الإضافة", { showCreateForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         } else if (vm.role == Role.MANAGER) {
             AppCard {
                 SectionTitle("متابعة سندات المياه", Icons.Default.FactCheck)
