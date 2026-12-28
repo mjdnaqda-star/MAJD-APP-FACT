@@ -1481,9 +1481,12 @@ fun MaintenanceScreen(vm: AppViewModel) {
     var type by remember { mutableStateOf(vm.state.value.settings.maintenanceTypes.firstOrNull() ?: "صيانة") }
     var desc by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateForm by remember { mutableStateOf(false) }
     val records = vm.maintenanceRecords()
-    FormScreen("الصيانة", "تسجيل الأعطال والاحتياجات والتقارير الفنية — بلا أثر مالي أو مخزني") {
-        if (vm.allowed(Res.MAINTENANCE, Cap.CREATE)) AppCard {
+    FormScreen("الصيانة", "سجل البلاغات الفنية المحفوظة — وإضافة البلاغ من نموذج مستقل") {
+        if (vm.allowed(Res.MAINTENANCE, Cap.CREATE)) {
+            PrimaryButton("إضافة بلاغ صيانة", { showCreateForm = true }, icon = Icons.Default.Add)
+            if (showCreateForm) AppCard {
             SectionTitle("تسجيل بلاغ عطل / احتياج صيانة", Icons.Default.Build)
             DropdownPicker("النوع", vm.state.value.settings.maintenanceTypes.map { it to it }, type, { type = it })
             AppTextField(desc, { desc = it }, "وصف العطل أو الاحتياج / التقرير الفني", maxLines = 3, singleLine = false)
