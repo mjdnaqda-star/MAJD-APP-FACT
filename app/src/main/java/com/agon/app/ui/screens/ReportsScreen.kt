@@ -26,7 +26,17 @@ fun ReportsScreen(vm: AppViewModel) {
     val state by vm.state.collectAsState()
     val context = LocalContext.current
     val availableTypes = remember(vm.role) {
-        StatementType.entries.filter { it.available() }
+        StatementType.entries.filter { it.available() && when (it) {
+            StatementType.RECEIPT_REGISTER -> allowed(vm.role, Res.FUND, Cap.VIEW)
+            StatementType.DISBURSEMENT_REGISTER -> allowed(vm.role, Res.FINANCIAL_VOUCHER, Cap.VIEW) || allowed(vm.role, Res.EXPENSE, Cap.VIEW)
+            StatementType.FUND_REGISTER, StatementType.FUND_BALANCE, StatementType.BANK_DEPOSIT,
+            StatementType.DAILY_REVENUE, StatementType.MONTHLY_REVENUE_EXPENSE, StatementType.ANNUAL_ACCOUNT,
+            StatementType.DAILY_EXPENSES, StatementType.MONTHLY_EXPENSES, StatementType.ANNUAL_EXPENSES,
+            StatementType.FINANCIAL_PERFORMANCE -> allowed(vm.role, Res.FUND, Cap.VIEW) ||
+                (allowed(vm.role, Res.REPORT, Cap.VIEW) && vm.role in setOf(Role.DEVELOPER, Role.MANAGER, Role.ACCOUNTANT, Role.AUDITOR))
+            StatementType.STOCK_MOVEMENT -> allowed(vm.role, Res.INVENTORY, Cap.VIEW)
+            StatementType.PAYROLL -> false
+        } }
     }
     var selectedType by remember { mutableStateOf(StatementType.FINANCIAL_PERFORMANCE) }
     var period by remember { mutableStateOf(monthOf(nowMillis())) }
@@ -53,7 +63,7 @@ fun ReportsScreen(vm: AppViewModel) {
     }
 
     val wellVouchers = remember(state, vm.wellId) {
-        state.vouchers.filter { it.wellId == vm.wellId }.sortedWith(compareBy<Voucher> { it.createdAt }.thenBy { it.number })
+        vm.visibleVouchers().filter { it.wellId == vm.wellId }.sortedWith(compareBy<Voucher> { it.createdAt }.thenBy { it.number })
     }
     var voucherFilter by remember { mutableStateOf("ALL") }
     var expandedVoucherId by remember { mutableStateOf<String?>(null) }
