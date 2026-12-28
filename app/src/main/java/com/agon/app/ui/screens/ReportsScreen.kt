@@ -38,7 +38,7 @@ fun ReportsScreen(vm: AppViewModel) {
     }
     var selectedType by remember { mutableStateOf(StatementType.FINANCIAL_PERFORMANCE) }
     var period by remember { mutableStateOf(monthOf(nowMillis())) }
-    val type = selectedType.takeIf { it in availableTypes } ?: availableTypes.first()
+    val type = selectedType.takeIf { it in availableTypes } ?: availableTypes.firstOrNull() ?: StatementType.PAYROLL
     val report = remember(state, vm.wellId, type, period) {
         FinancialReports.build(state, vm.wellId, type, period.trim())
     }
@@ -128,21 +128,26 @@ fun ReportsScreen(vm: AppViewModel) {
             InfoRow("إجمالي القيمة", moneyWithCurrency(filteredVouchers.sumOf { it.amount }, vm.currentWell?.currency ?: Currency.YER))
             InfoRow("إجمالي المدفوع", moneyWithCurrency(filteredVouchers.sumOf { it.paidAmount }, vm.currentWell?.currency ?: Currency.YER))
             InfoRow("إجمالي المتبقي", moneyWithCurrency(filteredVouchers.sumOf { it.remaining }, vm.currentWell?.currency ?: Currency.YER))
-            PrimaryButton("مشاركة التقرير الكامل للسندات", {
-                val body = buildString {
-                    appendLine("التقرير الشامل للسندات")
-                    appendLine("البئر: $wellName")
-                    appendLine("التصنيف: ${voucherTypes.first { it.first == voucherFilter }.second}")
-                    appendLine("عدد السندات: ${filteredVouchers.size}")
-                    appendLine()
-                    filteredVouchers.forEachIndexed { index, voucher ->
-                        appendLine("========== سند ${index + 1} ==========")
-                        appendLine(voucherReportLine(voucher))
-                        appendLine()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryButton("PDF شامل", {
+                    val lines = buildList {
+                        add("البئر: $wellName")
+                        add("التصنيف: ${voucherTypes.first { it.first == voucherFilter }.second}")
+                        add("عدد السندات: ${filteredVouchers.size}")
+                        filteredVouchers.forEachIndexed { index, voucher ->
+                            add("========== سند ${index + 1} ==========")
+                            addAll(voucherReportLine(voucher).lines())
+                        }
                     }
-                }
-                shareReport("التقرير الشامل للسندات - $wellName", body)
-            }, icon = Icons.Default.FileDownload)
+                    val pdf = ReportExportManager.createPdf(context, "تقرير_السندات_$wellName", lines)
+                    VoucherDocumentManager.shareFile(context, pdf, "application/pdf", "مشاركة تقرير السندات")
+                }, modifier = Modifier.weight(1f), icon = Icons.Default.PictureAsPdf)
+                SecondaryButton("CSV شامل", {
+                    val lines = filteredVouchers.flatMap { voucherReportLine(it).lines() }
+                    val csv = ReportExportManager.createCsv(context, "تقرير_السندات_$wellName", lines)
+                    VoucherDocumentManager.shareFile(context, csv, "text/csv", "مشاركة تقرير السندات")
+                }, modifier = Modifier.weight(1f), icon = Icons.Default.TableView)
+            }
             if (filteredVouchers.isEmpty()) EmptyState("لا توجد سندات ضمن هذا التصنيف.", Icons.Default.Receipt)
             filteredVouchers.forEachIndexed { index, voucher ->
                 val expanded = expandedVoucherId == voucher.id
@@ -229,12 +234,16 @@ fun ReportsScreen(vm: AppViewModel) {
         AppCard {
             SectionTitle("إعداد التقرير", Icons.Default.Assessment)
             InfoRow("البئر", wellName)
-            DropdownPicker(
-                "نوع التقرير",
-                availableTypes.map { it.name to it.label() },
-                type.name,
-                { value -> selectedType = StatementType.valueOf(value) }
-            )
+            if (availableTypes.isNotEmpty()) {
+                DropdownPicker(
+                    "نوع التقرير",
+                    availableTypes.map { it.name to it.label() },
+                    type.name,
+                    { value -> selectedType = StatementType.valueOf(value) }
+                )
+            } else {
+                EmptyState("لا توجد تقارير مالية متاحة لهذا الدور. استخدم كشف حساب المستفيد إذا كنت مستفيداً.", Icons.Default.Lock)
+            }
             AppTextField(
                 period,
                 { period = it },
@@ -253,7 +262,7 @@ fun ReportsScreen(vm: AppViewModel) {
             }
         }
 
-        AppCard {
+        if (availableTypes.isNotEmpty()) AppCard {
             SectionTitle(type.label(), Icons.Default.Assessment)
             if (!report.available) {
                 EmptyState(report.note, Icons.Default.Info)
