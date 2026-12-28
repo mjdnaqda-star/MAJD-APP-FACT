@@ -14,15 +14,34 @@ data class ReportData(
 
 object FinancialReports {
 
-    private fun inPeriod(ts: Long, type: StatementType, period: String): Boolean = when (type) {
-        StatementType.DAILY_REVENUE, StatementType.DAILY_EXPENSES -> todayOnly(ts) == period
-        StatementType.MONTHLY_REVENUE_EXPENSE, StatementType.MONTHLY_EXPENSES -> monthOf(ts) == period
-        StatementType.ANNUAL_ACCOUNT, StatementType.ANNUAL_EXPENSES -> yearOf(ts) == period
-        else -> period.isBlank() || when (period.length) {
-            10 -> todayOnly(ts) == period
-            7 -> monthOf(ts) == period
-            4 -> yearOf(ts) == period
-            else -> true
+    /** يقبل يوماً YYYY-MM-DD أو شهراً YYYY-MM أو سنة YYYY أو نطاقاً شاملاً YYYY-MM-DD..YYYY-MM-DD. */
+    fun matchesPeriod(ts: Long, period: String): Boolean {
+        val value = period.trim()
+        if (value.isBlank()) return true
+        val day = todayOnly(ts)
+        val range = value.split("..")
+        if (range.size == 2) {
+            val start = range[0].trim()
+            val end = range[1].trim()
+            if (start.length != 10 || end.length != 10 || start > end) return false
+            return day >= start && day <= end
+        }
+        return when (value.length) {
+            10 -> day == value
+            7 -> monthOf(ts) == value
+            4 -> yearOf(ts) == value
+            else -> false
+        }
+    }
+
+    private fun inPeriod(ts: Long, type: StatementType, period: String): Boolean {
+        val value = period.trim()
+        if (value.contains("..")) return matchesPeriod(ts, value)
+        return when (type) {
+            StatementType.DAILY_REVENUE, StatementType.DAILY_EXPENSES -> todayOnly(ts) == value
+            StatementType.MONTHLY_REVENUE_EXPENSE, StatementType.MONTHLY_EXPENSES -> monthOf(ts) == value
+            StatementType.ANNUAL_ACCOUNT, StatementType.ANNUAL_EXPENSES -> yearOf(ts) == value
+            else -> matchesPeriod(ts, value)
         }
     }
 
