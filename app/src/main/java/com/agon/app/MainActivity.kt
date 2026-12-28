@@ -276,6 +276,7 @@ fun RootApp(vm: AppViewModel) {
                 guarded(Routes.ASSISTANT, vm, { go(Routes.DASHBOARD) }) { AssistantScreen(vm) { go(it) } }
                 guarded(Routes.MY_PROFILE, vm, { go(Routes.DASHBOARD) }) { MyProfileScreen(vm) { go(it) } }
                 guarded(Routes.OPERATIONS_HUB, vm, { go(Routes.DASHBOARD) }) { OperationsHubScreen(vm) { go(it) } }
+                guarded(Routes.REPORTS, vm, { go(Routes.DASHBOARD) }) { ReportsScreen(vm) }
                 guarded(Routes.SETTINGS, vm, { go(Routes.DASHBOARD) }) { SettingsScreen(vm) { go(Routes.LOGIN) } }
                 composable(Routes.DENIED) { AccessDeniedScreen { go(Routes.DASHBOARD) } }
             }
@@ -307,6 +308,7 @@ private fun iconFor(route: String) = when (route) {
     Routes.ASSISTANT -> Icons.Default.SmartToy
     Routes.MY_PROFILE -> Icons.Default.AccountCircle
     Routes.OPERATIONS_HUB -> Icons.Default.Timeline
+    Routes.REPORTS -> Icons.Default.Assessment
     Routes.SETTINGS -> Icons.Default.Settings
     else -> Icons.Default.ListAlt
 }
