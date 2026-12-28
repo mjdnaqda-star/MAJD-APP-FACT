@@ -60,8 +60,9 @@ fun ReportsScreen(vm: AppViewModel) {
         }
     }
 
-    val wellVouchers = remember(state, vm.wellId) {
-        vm.visibleVouchers().filter { it.wellId == vm.wellId }.sortedWith(compareByDescending<Voucher> { it.createdAt }.thenBy { it.number })
+    val wellVouchers = remember(state, vm.wellId, period) {
+        vm.visibleVouchers().filter { it.wellId == vm.wellId && FinancialReports.matchesPeriod(it.createdAt, period.trim()) }
+            .sortedWith(compareByDescending<Voucher> { it.createdAt }.thenBy { it.number })
     }
     var voucherFilter by remember { mutableStateOf("ALL") }
     var expandedVoucherId by remember { mutableStateOf<String?>(null) }
@@ -148,7 +149,7 @@ fun ReportsScreen(vm: AppViewModel) {
             AppTextField(
                 period,
                 { period = it },
-                "الفترة: يوم YYYY-MM-DD أو شهر YYYY-MM أو سنة YYYY — اتركها فارغة لكامل السجل"
+                "الفترة: يوم YYYY-MM-DD أو شهر YYYY-MM أو سنة YYYY أو نطاق YYYY-MM-DD..YYYY-MM-DD — فارغ = كامل السجل"
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SecondaryButton("تحديث", { /* report is derived from the latest Room state */ }, modifier = Modifier.weight(1f), icon = Icons.Default.Refresh)
