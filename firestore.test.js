@@ -2875,3 +2875,98 @@ test("29. OWNER can sync workspace-level org/audit/notifications while staff rem
     )
   );
 });
+
+test("30. Read RBAC is separated by role and beneficiaries can read only their own records", async () => {
+  const ownerDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(ownerDb, {
+      wsId: WS_ID, ownerUid: ALICE_UID, ownerEmail: ALICE_EMAIL, name: "اختبار عزل قراءة الأدوار",
+    }).commit()
+  );
+  await seedWells(ownerDb, WS_ID, ["W-001"], ALICE_UID);
+
+  const roles = [
+    { uid: BOB_UID, email: BOB_EMAIL, role: "admin", appRole: "MANAGER" },
+    { uid: CAROL_UID, email: CAROL_EMAIL, role: "member", appRole: "ACCOUNTANT" },
+    { uid: DAVE_UID, email: DAVE_EMAIL, role: "member", appRole: "TREASURER" },
+    { uid: EVE_UID, email: EVE_EMAIL, role: "member", appRole: "OPERATOR" },
+    { uid: "uid_dist_006", email: "dist@water.sys", role: "member", appRole: "DISTRIBUTOR" },
+    { uid: "uid_aud_007", email: "aud@water.sys", role: "member", appRole: "AUDITOR" },
+    { uid: "uid_store_008", email: "store@water.sys", role: "member", appRole: "STOREKEEPER" },
+    { uid: "uid_ben_009", email: "ben@water.sys", role: "member", appRole: "BENEFICIARY" },
+  ];
+
+  for (const member of roles) {
+    await assertSucceeds(
+      ownerDb.collection("workspaces").doc(WS_ID).collection("members").doc(member.email).set({
+        email: member.email,
+        role: member.role,
+        appRole: member.appRole,
+        allowedWellIds: ["W-001"],
+        permissions: MEMBER_PERMISSIONS,
+        addedBy: ALICE_UID,
+        addedAt: recentTimestamp(),
+      })
+    );
+    const memberDb = verifiedContext(member.uid, member.email).firestore();
+    await assertSucceeds(
+      memberDb.collection("workspaces").doc(WS_ID).collection("members").doc(member.email).update({
+        uid: member.uid,
+        joinedAt: recentTimestamp(),
+      })
+    );
+  }
+
+  // Seed business records without exercising write rules; this test targets read visibility.
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const ws = db.collection("workspaces").doc(WS_ID);
+    await Promise.all([
+      dataDoc(ws, "payments", "PAY-RBAC").set(dataPayload({ key: "PAY-RBAC", uid: ALICE_UID })),
+      dataDoc(ws, "pumpingSessions", "PUMP-RBAC").set(dataPayload({ key: "PUMP-RBAC", uid: ALICE_UID })),
+      dataDoc(ws, "deliveries", "DEL-RBAC").set(dataPayload({ key: "DEL-RBAC", uid: ALICE_UID })),
+      dataDoc(ws, "purchases", "PUR-RBAC").set(dataPayload({ key: "PUR-RBAC", uid: ALICE_UID })),
+      dataDoc(ws, "vouchers", "V-BEN-OWN").set(dataPayload({
+        key: "V-BEN-OWN", uid: ALICE_UID, ownerUid: "uid_ben_009",
+      })),
+      dataDoc(ws, "vouchers", "V-BEN-OTHER").set(dataPayload({
+        key: "V-BEN-OTHER", uid: ALICE_UID, ownerUid: "uid_other_010",
+      })),
+    ]);
+  });
+
+  const manager = verifiedContext(BOB_UID, BOB_EMAIL).firestore();
+  const accountant = verifiedContext(CAROL_UID, CAROL_EMAIL).firestore();
+  const treasurer = verifiedContext(DAVE_UID, DAVE_EMAIL).firestore();
+  const operator = verifiedContext(EVE_UID, EVE_EMAIL).firestore();
+  const distributor = verifiedContext("uid_dist_006", "dist@water.sys").firestore();
+  const auditor = verifiedContext("uid_aud_007", "aud@water.sys").firestore();
+  const storekeeper = verifiedContext("uid_store_008", "store@water.sys").firestore();
+  const beneficiary = verifiedContext("uid_ben_009", "ben@water.sys").firestore();
+
+  const doc = (db, collection, id) => dataDoc(db.collection("workspaces").doc(WS_ID), collection, id);
+
+  await assertSucceeds(doc(manager, "payments", "PAY-RBAC").get());
+  await assertSucceeds(doc(manager, "pumpingSessions", "PUMP-RBAC").get());
+
+  await assertSucceeds(doc(accountant, "payments", "PAY-RBAC").get());
+  await assertFails(doc(accountant, "pumpingSessions", "PUMP-RBAC").get());
+
+  await assertSucceeds(doc(treasurer, "payments", "PAY-RBAC").get());
+  await assertFails(doc(treasurer, "pumpingSessions", "PUMP-RBAC").get());
+
+  await assertSucceeds(doc(operator, "pumpingSessions", "PUMP-RBAC").get());
+  await assertFails(doc(operator, "payments", "PAY-RBAC").get());
+
+  await assertSucceeds(doc(distributor, "deliveries", "DEL-RBAC").get());
+  await assertFails(doc(distributor, "payments", "PAY-RBAC").get());
+
+  await assertSucceeds(doc(storekeeper, "purchases", "PUR-RBAC").get());
+  await assertFails(doc(storekeeper, "payments", "PAY-RBAC").get());
+
+  await assertSucceeds(doc(auditor, "payments", "PAY-RBAC").get());
+  await assertSucceeds(doc(auditor, "pumpingSessions", "PUMP-RBAC").get());
+
+  await assertSucceeds(doc(beneficiary, "vouchers", "V-BEN-OWN").get());
+  await assertFails(doc(beneficiary, "vouchers", "V-BEN-OTHER").get());
+});
