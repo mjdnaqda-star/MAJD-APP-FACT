@@ -293,12 +293,13 @@ class FinalRolePermissionTest {
     }
 
     @Test fun auditorReportIsComputedFromRealRecords() {
-        val note = AuditNote("N1", WID, "مخالفة", "تأخر اعتماد", "نص", AUD, "رقابة", 1L,
+        val at = nowMillis()
+        val note = AuditNote("N1", WID, "مخالفة", "تأخر اعتماد", "نص", AUD, "رقابة", at,
             attachment = "مستند-1", recommendation = "تسريع الاعتماد")
-        val denied = AuditEntry("A1", OPR, "عامل", "محاولة صرف", "صندوق", "-", WID, 2L,
+        val denied = AuditEntry("A1", OPR, "عامل", "محاولة صرف", "صندوق", "-", WID, at + 1L,
             "خارج الصلاحية", Role.OPERATOR.name, "مرفوض")
         val s = richBase().copy(auditNotes = listOf(note), audit = richBase().audit + denied)
-        val d = AuditReports.build(s, WID, "2026-12")
+        val d = AuditReports.build(s, WID, monthOf(at))
         assertEquals(1, d.notes); assertEquals(1, d.violations)
         assertEquals(1, d.recommendations); assertEquals(1, d.deniedActions)
         assertTrue(d.lines.any { it.contains("مستند-1") })
