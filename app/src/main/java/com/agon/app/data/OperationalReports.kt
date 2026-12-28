@@ -140,7 +140,7 @@ object OperationalReports {
                 addAll(heading())
                 add("عدد جلسات الضخ: ${sessions.size} | إجمالي المضخوخ: $pumped")
                 sessions.sortedByDescending { if (it.createdAt > 0L) it.createdAt else it.startTime }.forEach {
-                    add("${date(if (it.createdAt > 0L) it.createdAt else it.startTime)} | سند ${it.voucherId} | جلسة ${it.seq} | الكمية ${it.qty} | المشغل ${it.operatorName} | الحالة ${it.statusLabelAr()} | المدة ${it.durationMinutes} دقيقة | ${it.note}")
+                    add("${date(if (it.createdAt > 0L) it.createdAt else it.startTime)} | معرف جلسة ${it.id} | سند ${it.voucherId} | جلسة ${it.seq} | الكمية ${it.qty} | المشغل ${it.operatorName} | الحالة ${it.statusLabelAr()} | المدة ${it.durationMinutes} دقيقة | ${it.note}")
                 }
             }
             OperationalReportKind.DELIVERY -> buildList {
