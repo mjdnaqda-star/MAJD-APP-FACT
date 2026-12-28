@@ -40,7 +40,7 @@ fun ReportsScreen(vm: AppViewModel) {
         } }
     }
     var selectedType by remember { mutableStateOf(StatementType.FINANCIAL_PERFORMANCE) }
-    var period by remember { mutableStateOf(monthOf(nowMillis())) }
+    var period by remember { mutableStateOf("") }
     val type = selectedType.takeIf { it in availableTypes } ?: availableTypes.firstOrNull() ?: StatementType.PAYROLL
     val report = remember(state, vm.wellId, type, period) {
         FinancialReports.build(state, vm.wellId, type, period.trim())
