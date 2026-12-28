@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
 import com.agon.app.data.*
 import com.agon.app.ui.components.*
 import com.agon.app.viewmodel.AppViewModel
@@ -148,6 +149,14 @@ fun ReportsScreen(vm: AppViewModel) {
                     VoucherDocumentManager.shareFile(context, csv, "text/csv", "مشاركة تقرير السندات")
                 }, modifier = Modifier.weight(1f), icon = Icons.Default.TableView)
             }
+            SecondaryButton("طباعة جميع السندات", {
+                val lines = filteredVouchers.flatMapIndexed { index, voucher ->
+                    listOf("========== سند ${index + 1} ==========") + voucherReportLine(voucher).lines()
+                }
+                val pdf = ReportExportManager.createPdf(context, "تقرير_السندات_$wellName", lines)
+                runCatching { ReportExportManager.printPdf(context, "تقرير السندات", pdf) }
+                    .onFailure { Toast.makeText(context, it.message ?: "تعذرت الطباعة", Toast.LENGTH_LONG).show() }
+            }, icon = Icons.Default.Print)
             if (filteredVouchers.isEmpty()) EmptyState("لا توجد سندات ضمن هذا التصنيف.", Icons.Default.Receipt)
             filteredVouchers.forEachIndexed { index, voucher ->
                 val expanded = expandedVoucherId == voucher.id
@@ -220,10 +229,13 @@ fun ReportsScreen(vm: AppViewModel) {
                     SecondaryButton("حفظ PDF", {
                         val pdf = ReportExportManager.createPdf(context, title, operationalReport.lines)
                         VoucherDocumentManager.savePdfToDevice(context, pdf, "${title.replace(Regex("[^A-Za-z0-9_-]"), "_")}.pdf")
+                            .onSuccess { Toast.makeText(context, "تم حفظ التقرير في التنزيلات", Toast.LENGTH_LONG).show() }
+                            .onFailure { Toast.makeText(context, it.message ?: "تعذر حفظ التقرير", Toast.LENGTH_LONG).show() }
                     }, modifier = Modifier.weight(1f), icon = Icons.Default.SaveAlt)
                     SecondaryButton("طباعة", {
                         val pdf = ReportExportManager.createPdf(context, title, operationalReport.lines)
-                        ReportExportManager.printPdf(context, title, pdf)
+                        runCatching { ReportExportManager.printPdf(context, title, pdf) }
+                            .onFailure { Toast.makeText(context, it.message ?: "تعذرت الطباعة", Toast.LENGTH_LONG).show() }
                     }, modifier = Modifier.weight(1f), icon = Icons.Default.Print)
                 }
             } else {
