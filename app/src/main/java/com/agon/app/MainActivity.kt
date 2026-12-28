@@ -244,6 +244,40 @@ fun RootApp(vm: AppViewModel) {
                     }
                 }
             },
+            bottomBar = {
+                if (session != null) {
+                    val primaryWorkRoute = when {
+                        vm.canNavigate(Routes.VOUCHERS) -> Routes.VOUCHERS
+                        vm.canNavigate(Routes.FINANCE) -> Routes.FINANCE
+                        vm.canNavigate(Routes.PUMPING) -> Routes.PUMPING
+                        vm.canNavigate(Routes.DELIVERY) -> Routes.DELIVERY
+                        else -> Routes.MY_PROFILE
+                    }
+                    val destinations = listOf(
+                        Triple(Routes.DASHBOARD, "الرئيسية", Icons.Default.Home),
+                        Triple(Routes.OPERATIONS_HUB, "العمليات", Icons.Default.Timeline),
+                        Triple(primaryWorkRoute, when (primaryWorkRoute) {
+                            Routes.VOUCHERS -> "السندات"
+                            Routes.FINANCE -> "المالية"
+                            Routes.PUMPING -> "الضخ"
+                            Routes.DELIVERY -> "التسليم"
+                            else -> "حسابي"
+                        }, Icons.Default.AddCircle),
+                        Triple(Routes.REPORTS, "التقارير", Icons.Default.Assessment)
+                    ).distinctBy { it.first }.filter { vm.canNavigate(it.first) }
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        destinations.forEach { (route, label, icon) ->
+                            NavigationBarItem(
+                                selected = currentRoute == route,
+                                onClick = { go(route) },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label, maxLines = 1) },
+                                alwaysShowLabel = true
+                            )
+                        }
+                    }
+                }
+            },
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { padding ->
             NavHost(navController = navController, startDestination = Routes.LOGIN, modifier = Modifier.padding(padding)) {
