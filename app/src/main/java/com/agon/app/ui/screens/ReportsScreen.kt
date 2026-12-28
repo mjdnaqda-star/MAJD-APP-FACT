@@ -24,7 +24,7 @@ import com.agon.app.viewmodel.AppViewModel
 fun ReportsScreen(vm: AppViewModel) {
     val state by vm.state.collectAsState()
     val context = LocalContext.current
-    val availableTypes = remember(vm.role) {
+    val availableTypes = remember(state, vm.role) {
         StatementType.entries.filter { it.available() && when (it) {
             StatementType.RECEIPT_REGISTER -> allowed(vm.role, Res.FUND, Cap.VIEW)
             StatementType.DISBURSEMENT_REGISTER -> allowed(vm.role, Res.FINANCIAL_VOUCHER, Cap.VIEW) || allowed(vm.role, Res.EXPENSE, Cap.VIEW)
