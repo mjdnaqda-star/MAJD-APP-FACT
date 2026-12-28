@@ -588,6 +588,9 @@ private fun CollectionTab(vm: AppViewModel) {
     var meterBefore by remember { mutableStateOf("") }
     var meterAfter by remember { mutableStateOf("") }
     var showOrders by remember { mutableStateOf(false) }
+    var showSupplyOrderForm by remember { mutableStateOf(false) }
+    var showPettyCashForm by remember { mutableStateOf(false) }
+    var showMeterReadingForm by remember { mutableStateOf(false) }
 
     // كشف التحصيل اليومي — أرقام فعلية فقط
     AppCard {
@@ -608,14 +611,18 @@ private fun CollectionTab(vm: AppViewModel) {
     AppCard {
         SectionTitle("أوامر التوريد والإيداع", Icons.Default.AccountBalanceWallet)
         if (vm.buttonAllowed("إنشاء أمر توريد")) {
+            PrimaryButton("إضافة أمر توريد", { showSupplyOrderForm = true }, icon = Icons.Default.Add)
+            if (showSupplyOrderForm) {
             AppTextField(soAmount, { soAmount = it }, "مبلغ أمر التوريد", keyboardType = KeyboardType.Decimal)
             AppTextField(soPurpose, { soPurpose = it }, "الغرض")
             PrimaryButton("إنشاء أمر توريد", {
                 val e = vm.createBankSupplyOrder(soAmount, soPurpose)
-                if (e != null) msg = e else { msg = null; soAmount = ""; soPurpose = ""; vm.showToast("أُنشئ أمر التوريد للمحصّل") }
+                if (e != null) msg = e else { msg = null; soAmount = ""; soPurpose = ""; showSupplyOrderForm = false; vm.showToast("أُنشئ أمر التوريد للمحصّل") }
             }, icon = Icons.Default.Send)
             Text("المحصّل وحده ينفّذ الإيداع الفعلي؛ لا يُنشأ الإيداع بمجرد إنشاء الأمر.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SecondaryButton("إلغاء الإضافة", { showSupplyOrderForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         SecondaryButton(if (showOrders) "إخفاء أوامر التوريد" else "عرض أمر التوريد", { showOrders = !showOrders }, icon = Icons.Default.Visibility)
         if (showOrders) vm.supplyOrders().sortedByDescending { it.createdAt }.forEach { o ->
@@ -645,12 +652,16 @@ private fun CollectionTab(vm: AppViewModel) {
     AppCard {
         SectionTitle("العهدة النقدية", Icons.Default.AccountBalanceWallet)
         if (vm.buttonAllowed("إنشاء عهدة نقدية")) {
+            PrimaryButton("إضافة عهدة نقدية", { showPettyCashForm = true }, icon = Icons.Default.Add)
+            if (showPettyCashForm) {
             AppTextField(pcCeiling, { pcCeiling = it }, "سقف العهدة", keyboardType = KeyboardType.Decimal)
             AppTextField(pcOpening, { pcOpening = it }, "الرصيد الافتتاحي", keyboardType = KeyboardType.Decimal)
             SecondaryButton("إنشاء عهدة نقدية", {
                 val e = vm.createPettyCashFund(pcCeiling, pcOpening)
-                if (e != null) msg = e else { msg = null; pcCeiling = ""; pcOpening = ""; vm.showToast("أُنشئت العهدة بانتظار التوقيعين") }
+                if (e != null) msg = e else { msg = null; pcCeiling = ""; pcOpening = ""; showPettyCashForm = false; vm.showToast("أُنشئت العهدة بانتظار التوقيعين") }
             }, icon = Icons.Default.Add)
+            SecondaryButton("إلغاء الإضافة", { showPettyCashForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         vm.pettyCashFunds().forEach { f ->
             AppCard {
@@ -686,7 +697,9 @@ private fun CollectionTab(vm: AppViewModel) {
     }
 
     // قراءة العدادات عند التكليف
-    if (vm.buttonAllowed("تسجيل قراءة العداد")) AppCard {
+    if (vm.buttonAllowed("تسجيل قراءة العداد")) {
+        PrimaryButton("إضافة قراءة عداد", { showMeterReadingForm = true }, icon = Icons.Default.Add)
+        if (showMeterReadingForm) AppCard {
         SectionTitle("قراءة العدادات (عند التكليف)", Icons.Default.ListAlt)
         val assigned = vm.visibleVouchers().filter { it.assignedCollectorId == vm.session?.userId }
         DropdownPicker("السند المكلّف", assigned.map { it.id to it.number }, meterVoucher, { meterVoucher = it })
@@ -694,8 +707,10 @@ private fun CollectionTab(vm: AppViewModel) {
         AppTextField(meterAfter, { meterAfter = it }, "القراءة بعد")
         PrimaryButton("تسجيل قراءة العداد", {
             val e = vm.recordMeterReading(meterVoucher ?: "", meterBefore, meterAfter)
-            if (e != null) msg = e else { msg = null; meterBefore = ""; meterAfter = ""; vm.showToast("سُجّلت القراءة") }
+            if (e != null) msg = e else { msg = null; meterBefore = ""; meterAfter = ""; showMeterReadingForm = false; vm.showToast("سُجّلت القراءة") }
         }, icon = Icons.Default.Check)
+        SecondaryButton("إلغاء الإضافة", { showMeterReadingForm = false; msg = null }, icon = Icons.Default.Close)
+        }
         vm.meterReadings().take(5).forEach { InfoRow("${it.before} → ${it.after}", formatTime(it.createdAt)) }
     }
     if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
