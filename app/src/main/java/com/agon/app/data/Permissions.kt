@@ -129,6 +129,7 @@ val rolePermissions: Map<Role, Set<Perm>> = mapOf(
         Perm.CREATE_FINANCIAL_VOUCHER, Perm.APPROVE_FINANCIAL_VOUCHER
     ),
     Role.TREASURER to setOf(
+        Perm.VIEW_REPORTS,
         Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_BENEFICIARIES, Perm.VIEW_VOUCHERS,
         Perm.CREATE_VOUCHER, Perm.APPROVE_VOUCHER,
         Perm.CREATE_WATER_VOUCHER, Perm.VIEW_WATER_VOUCHERS, Perm.APPROVE_WATER_VOUCHER,
@@ -139,10 +140,12 @@ val rolePermissions: Map<Role, Set<Perm>> = mapOf(
         Perm.REVIEW_BENEFICIARY_REQUESTS, Perm.APPROVE_DEVICE_CHANGE
     ),
     Role.OPERATOR to setOf(
+        Perm.VIEW_REPORTS,
         Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS, Perm.PUMP,
         Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS, Perm.MAINTENANCE
     ),
     Role.DISTRIBUTOR to setOf(
+        Perm.VIEW_REPORTS,
         Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_VOUCHERS, Perm.VIEW_WATER_VOUCHERS,
         Perm.SHARE_WATER_VOUCHER, Perm.PRINT_WATER_VOUCHER,
         Perm.PUMP, Perm.VIEW_DELIVERIES, Perm.RECORD_DELIVERY, Perm.DELIVER,
@@ -155,10 +158,12 @@ val rolePermissions: Map<Role, Set<Perm>> = mapOf(
         Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS
     ),
     Role.STOREKEEPER to setOf(
+        Perm.VIEW_REPORTS,
         Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_VOUCHERS, Perm.RECEIVE_GOODS,
         Perm.MANAGE_INVENTORY, Perm.MANAGE_SETTINGS, Perm.VIEW_NOTIFICATIONS
     ),
     Role.BENEFICIARY to setOf(
+        Perm.VIEW_REPORTS,
         Perm.VIEW_DASHBOARD, Perm.VIEW_PROFILE, Perm.VIEW_OWN_STATEMENT,
         Perm.SUBMIT_WATER_REQUEST, Perm.CANCEL_WATER_REQUEST,
         Perm.VIEW_WATER_VOUCHERS, Perm.SHARE_WATER_VOUCHER, Perm.PRINT_WATER_VOUCHER,
@@ -213,15 +218,15 @@ val roleRoutes: Map<Role, Set<String>> = mapOf(
     ),
     Role.TREASURER to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.BENEFICIARIES, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.DELIVERY, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.DELIVERY, Routes.REPORTS, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.OPERATOR to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.PUMPING, Routes.MAINTENANCE, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.PUMPING, Routes.MAINTENANCE, Routes.REPORTS, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.DISTRIBUTOR to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.PUMPING, Routes.DELIVERY, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.PUMPING, Routes.DELIVERY, Routes.REPORTS, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.AUDITOR to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.BENEFICIARIES, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
@@ -229,11 +234,11 @@ val roleRoutes: Map<Role, Set<String>> = mapOf(
     ),
     Role.STOREKEEPER to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.REPORTS, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.BENEFICIARY to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.REPORTS, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     )
 )
 
