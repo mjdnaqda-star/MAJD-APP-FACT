@@ -1482,6 +1482,7 @@ fun MaintenanceScreen(vm: AppViewModel) {
     var desc by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var showCreateForm by remember { mutableStateOf(false) }
+    var expandedMaintenanceId by remember { mutableStateOf<String?>(null) }
     val records = vm.maintenanceRecords()
     FormScreen("الصيانة", "سجل البلاغات الفنية المحفوظة — وإضافة البلاغ من نموذج مستقل") {
         if (vm.allowed(Res.MAINTENANCE, Cap.CREATE)) {
@@ -1510,11 +1511,18 @@ fun MaintenanceScreen(vm: AppViewModel) {
         }
         SectionTitle("البلاغات الفنية (${records.size})", Icons.Default.History)
         if (records.isEmpty()) EmptyState("لا توجد بلاغات صيانة مسجلة.", Icons.Default.Build)
-        records.sortedByDescending { it.createdAt }.forEach { r ->
+        records.sortedByDescending { it.createdAt }.forEachIndexed { index, r ->
+            val expanded = expandedMaintenanceId == r.id
             AppCard {
-                InfoRow(r.kind, formatTime(r.createdAt))
+                InfoRow("بلاغ صيانة #${index + 1} · ${r.kind}", formatTime(r.createdAt))
                 InfoRow("المشغّل", r.createdByName)
-                Text(r.description, style = MaterialTheme.typography.bodySmall)
+                if (expanded) {
+                    Text(r.description, style = MaterialTheme.typography.bodySmall)
+                    InfoRow("معرّف البلاغ", r.id)
+                }
+                SecondaryButton(if (expanded) "إخفاء التفاصيل" else "عرض التفاصيل", {
+                    expandedMaintenanceId = if (expanded) null else r.id
+                }, icon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore)
             }
         }
     }
