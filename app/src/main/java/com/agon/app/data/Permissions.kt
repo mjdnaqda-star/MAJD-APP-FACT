@@ -21,6 +21,7 @@ object Routes {
     const val MAINTENANCE = "maintenance"
     const val MY_PROFILE = "myProfile"
     const val OPERATIONS_HUB = "operationsHub"
+    const val REPORTS = "reports"
     const val WELL_PICKER = "wellPicker"
     const val NO_MEMBERSHIP = "noMembership"
     const val DENIED = "denied"
@@ -189,6 +190,7 @@ val allScreens = listOf(
     ScreenDef(Routes.ASSISTANT, "المساعد", "عام", Perm.ASSISTANT, wellScoped = false),
     ScreenDef(Routes.MY_PROFILE, "ملفي وحساباتي", "عام", Perm.VIEW_PROFILE, wellScoped = false),
     ScreenDef(Routes.OPERATIONS_HUB, "متابعة العمليات", "التشغيل", Perm.VIEW_DASHBOARD),
+    ScreenDef(Routes.REPORTS, "التقارير", "التقارير", Perm.VIEW_REPORTS),
     ScreenDef(Routes.SETTINGS, "الإعدادات العامة", "عام", Perm.MANAGE_SETTINGS, wellScoped = false)
 )
 
@@ -197,17 +199,17 @@ fun screenDef(route: String) = allScreens.firstOrNull { it.route == route }
 val roleRoutes: Map<Role, Set<String>> = mapOf(
     Role.DEVELOPER to setOf(
         Routes.DASHBOARD, Routes.DEVELOPER, Routes.INVITES, Routes.WELLS,
-        Routes.EMPLOYEES, Routes.AUDIT, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.EMPLOYEES, Routes.AUDIT, Routes.REPORTS, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.MANAGER to setOf(
         Routes.DASHBOARD, Routes.BENEFICIARIES, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
         Routes.OPERATIONS_HUB, Routes.EMPLOYEES, Routes.INVITES, Routes.PUMPING, Routes.DELIVERY,
-        Routes.FINANCE, Routes.WELLS, Routes.MAINTENANCE, Routes.AUDIT,
+        Routes.FINANCE, Routes.WELLS, Routes.MAINTENANCE, Routes.AUDIT, Routes.REPORTS,
         Routes.NOTIFICATIONS, Routes.ASSISTANT, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.ACCOUNTANT to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.AUDIT, Routes.NOTIFICATIONS, Routes.ASSISTANT, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.AUDIT, Routes.REPORTS, Routes.NOTIFICATIONS, Routes.ASSISTANT, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.TREASURER to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.BENEFICIARIES, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
@@ -223,7 +225,7 @@ val roleRoutes: Map<Role, Set<String>> = mapOf(
     ),
     Role.AUDITOR to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.BENEFICIARIES, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
-        Routes.DELIVERY, Routes.FINANCE, Routes.AUDIT, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
+        Routes.DELIVERY, Routes.FINANCE, Routes.AUDIT, Routes.REPORTS, Routes.NOTIFICATIONS, Routes.MY_PROFILE, Routes.SETTINGS
     ),
     Role.STOREKEEPER to setOf(
         Routes.DASHBOARD, Routes.OPERATIONS_HUB, Routes.FINANCE, Routes.VOUCHERS, Routes.VOUCHER_DETAIL,
