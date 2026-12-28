@@ -679,6 +679,7 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var generatorHours by remember { mutableStateOf("") }
     var energySource by remember { mutableStateOf(energy.label()) }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showStartPumpForm by remember { mutableStateOf(false) }
     var faultText by remember { mutableStateOf("") }
     var showFault by remember { mutableStateOf(false) }
     var showMaintenance by remember { mutableStateOf(false) }
@@ -746,7 +747,9 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             }
         }
 
-        if (vm.buttonAllowed("بدء عملية الضخ") && running.isEmpty()) AppCard {
+        if (vm.buttonAllowed("بدء عملية الضخ") && running.isEmpty()) {
+            PrimaryButton("إضافة / بدء عملية ضخ", { showStartPumpForm = true }, icon = Icons.Default.PlayArrow)
+            if (showStartPumpForm) AppCard {
             SectionTitle("بدء عملية الضخ", Icons.Default.PlayArrow)
             DropdownPicker("السند المعتمد الجاهز للضخ", pumpable.map { it.id to "${it.number} · ${it.beneficiaryName} · متبقي ${it.pumpRemaining} ${it.unit}" }, voucherId, {
                 voucherId = it
@@ -763,10 +766,12 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 listOf("شمسي", "ديزل / مولد", "كهرباء عمومية").map { it to it }, energySource, { energySource = it })
             PrimaryButton("بدء عملية الضخ", {
                 val e = vm.startPumping(voucherId ?: "", meterBefore, energySource)
-                if (e != null) msg = e else { msg = null; vm.showToast("بدأت عملية الضخ — سجّل الكمية عند الإيقاف") }
+                if (e != null) msg = e else { msg = null; showStartPumpForm = false; vm.showToast("بدأت عملية الضخ — سجّل الكمية عند الإيقاف") }
             }, modifier = Modifier.testTag("btn_start_pumping"), icon = Icons.Default.PlayArrow, enabled = voucherId != null)
             Text("لا يبدأ الضخ قبل اعتماد السند، ويمكن إيقاف الجلسة واستئناف دفعات إضافية حتى نفاذ الكمية.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SecondaryButton("إلغاء الإضافة", { showStartPumpForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
 
         if (running.isNotEmpty() && vm.buttonAllowed("إيقاف العملية")) AppCard {
