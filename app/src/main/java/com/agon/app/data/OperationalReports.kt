@@ -63,7 +63,7 @@ object OperationalReports {
         val beneficiaryRole = state.session?.role == Role.BENEFICIARY
         val ownBeneficiaryIds = if (beneficiaryRole) state.beneficiaries.filter { it.wellId == wid && it.userId == state.session?.userId }.map { it.id }.toSet() else emptySet()
         val vouchers = state.vouchers.filter { it.wellId == wid && inPeriod(it.createdAt, period) &&
-            (!beneficiaryRole || it.beneficiaryId in ownBeneficiaryIds) }
+            (!beneficiaryRole || (it.beneficiaryId != null && it.beneficiaryId in ownBeneficiaryIds)) }
         val payments = state.payments.filter { it.wellId == wid && inPeriod(it.createdAt, period) &&
             (!beneficiaryRole || it.beneficiaryId in ownBeneficiaryIds) }
         val expenses = state.expenses.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
