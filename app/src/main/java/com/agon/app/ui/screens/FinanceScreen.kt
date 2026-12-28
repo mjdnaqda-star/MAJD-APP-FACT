@@ -416,18 +416,23 @@ private fun SuppliersTab(vm: AppViewModel) {
     var phone by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showSupplierForm by remember { mutableStateOf(false) }
     var payFor by remember { mutableStateOf<String?>(null) }
     var payAmount by remember { mutableStateOf("") }
-    if (vm.allowed(Res.PURCHASE, Cap.CREATE)) AppCard {
-        SectionTitle("إضافة مورد", Icons.Default.Factory)
+    if (vm.allowed(Res.PURCHASE, Cap.CREATE)) {
+        PrimaryButton("إضافة مورد", { showSupplierForm = true }, icon = Icons.Default.Add)
+        if (showSupplierForm) AppCard {
+        SectionTitle("بيانات المورد الجديد", Icons.Default.Factory)
         AppTextField(name, { name = it }, "اسم المورد", icon = Icons.Default.Factory)
         AppTextField(phone, { phone = it }, "الهاتف", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
         AppTextField(notes, { notes = it }, "ملاحظات")
         if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         PrimaryButton("حفظ المورد", {
             val e = vm.addSupplier(name, phone, notes)
-            if (e != null) msg = e else { msg = null; name = ""; phone = ""; notes = ""; vm.showToast("تم الحفظ") }
+            if (e != null) msg = e else { msg = null; name = ""; phone = ""; notes = ""; showSupplierForm = false; vm.showToast("تم الحفظ") }
         }, icon = Icons.Default.Add)
+        SecondaryButton("إلغاء الإضافة", { showSupplierForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("كشف حساب الموردين", Icons.Default.ListAlt)
     vm.suppliers().forEach { sup ->
@@ -463,8 +468,11 @@ private fun InventoryTab(vm: AppViewModel) {
     var delta by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
-    if (vm.allowed(Res.INVENTORY, Cap.CREATE)) AppCard {
-        SectionTitle("إضافة صنف", Icons.Default.Inventory)
+    var showItemForm by remember { mutableStateOf(false) }
+    if (vm.allowed(Res.INVENTORY, Cap.CREATE)) {
+        PrimaryButton("إضافة صنف للمخزون", { showItemForm = true }, icon = Icons.Default.Add)
+        if (showItemForm) AppCard {
+        SectionTitle("بيانات الصنف الجديد", Icons.Default.Inventory)
         AppTextField(name, { name = it }, "اسم الصنف", icon = Icons.Default.Inventory)
         AppTextField(unit, { unit = it }, "الوحدة")
         AppTextField(qty, { qty = it }, "الكمية الافتتاحية", keyboardType = KeyboardType.Number)
@@ -473,8 +481,10 @@ private fun InventoryTab(vm: AppViewModel) {
         if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         PrimaryButton("حفظ الصنف", {
             val e = vm.addInventoryItem(name, unit, qty, minQty, location)
-            if (e != null) msg = e else { msg = null; name = ""; qty = "0"; vm.showToast("تم الحفظ") }
+            if (e != null) msg = e else { msg = null; name = ""; qty = "0"; showItemForm = false; vm.showToast("تم الحفظ") }
         }, icon = Icons.Default.Add)
+        SecondaryButton("إلغاء الإضافة", { showItemForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("الأصناف والأرصدة", Icons.Default.ListAlt)
     val items = vm.inventoryItems()
