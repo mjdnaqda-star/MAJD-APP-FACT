@@ -87,6 +87,7 @@ object OperationalReports {
             "مصدر البيانات: السجلات المحلية المحفوظة والمتزامنة"
         )
 
+        var computedClosingBalance = boxBalanceOf(state, wid)
         val rows = when (kind) {
             OperationalReportKind.ALL_VOUCHERS -> buildList {
                 addAll(heading())
@@ -198,7 +199,8 @@ object OperationalReports {
                 val closing = current - afterEndNet
                 val periodNet = inc - out
                 val opening = closing - periodNet
-                OperationalReport(kind, period, buildList {
+                computedClosingBalance = closing
+                buildList {
                     addAll(heading())
                     add("رصيد افتتاح الفترة المحسوب من حركة الصندوق: ${money(opening, currency)}")
                     add("إجمالي المقبوضات: ${money(inc, currency)}")
@@ -214,8 +216,7 @@ object OperationalReports {
                         if (remaining > 0L) add("${ben.name} | المتبقي ${money(remaining, currency)}")
                     }
                     add("تنبيه محاسبي: رصيد الإقفال يعاد بناؤه من رصيد الصندوق الحالي وقيود القبض/الصرف المسجلة بعد نهاية الفترة. لا يشمل أي حركة نقدية لم تُسجّل في النظام.")
-                }, inc, out, due, requested, pumped, delivered, closing,
-                    note = "كشف جرد ختامي محسوب من السجل النقدي المتاح. راجع الحركات غير المسجلة قبل اعتماد الجرد.")
+                }
             }
             OperationalReportKind.ALL_OPERATIONS -> buildList {
                 addAll(heading())
@@ -225,10 +226,9 @@ object OperationalReports {
                     .sortedByDescending { it.at }.forEach { add("${date(it.at)} | ${it.actorName} | ${it.action} | ${it.entity} | ${it.details}") }
             }
         }
-        return if (kind == OperationalReportKind.ANNUAL_CLOSING) {
-            val closing = rows
-            closing
-        } else OperationalReport(kind, period, rows, inc, out, due, requested, pumped, delivered,
-            boxBalanceOf(state, wid), note = if (rows.size <= 4) "لا توجد تفاصيل مسجلة ضمن الفترة المحددة." else "")
+        return OperationalReport(kind, period, rows, inc, out, due, requested, pumped, delivered,
+            computedClosingBalance, note = if (kind == OperationalReportKind.ANNUAL_CLOSING)
+                "كشف جرد ختامي محسوب من السجل النقدي المتاح. راجع الحركات غير المسجلة قبل اعتماد الجرد."
+            else if (rows.size <= 4) "لا توجد تفاصيل مسجلة ضمن الفترة المحددة." else "")
     }
 }
