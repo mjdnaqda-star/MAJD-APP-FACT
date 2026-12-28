@@ -2970,3 +2970,58 @@ test("30. Read RBAC is separated by role and beneficiaries can read only their o
   await assertSucceeds(doc(beneficiary, "vouchers", "V-BEN-OWN").get());
   await assertFails(doc(beneficiary, "vouchers", "V-BEN-OTHER").get());
 });
+
+test("31. Only Treasurer or OWNER can approve or reject trusted-device change requests", async () => {
+  const ownerDb = verifiedContext(ALICE_UID, ALICE_EMAIL).firestore();
+  const managerDb = verifiedContext(BOB_UID, BOB_EMAIL).firestore();
+  const treasurerDb = verifiedContext(CAROL_UID, CAROL_EMAIL).firestore();
+
+  await assertSucceeds(
+    buildCreateWorkspaceBatch(ownerDb, {
+      wsId: WS_ID, ownerUid: ALICE_UID, ownerEmail: ALICE_EMAIL, name: "اختبار اعتماد تغيير الجهاز",
+    }).commit()
+  );
+  await seedWells(ownerDb, WS_ID, ["W-001"], ALICE_UID);
+
+  for (const member of [
+    { uid: BOB_UID, email: BOB_EMAIL, role: "admin", appRole: "MANAGER" },
+    { uid: CAROL_UID, email: CAROL_EMAIL, role: "member", appRole: "TREASURER" },
+  ]) {
+    await assertSucceeds(
+      ownerDb.collection("workspaces").doc(WS_ID).collection("members").doc(member.email).set({
+        email: member.email, role: member.role, appRole: member.appRole,
+        allowedWellIds: ["W-001"], permissions: MEMBER_PERMISSIONS,
+        addedBy: ALICE_UID, addedAt: recentTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      verifiedContext(member.uid, member.email).firestore()
+        .collection("workspaces").doc(WS_ID).collection("members").doc(member.email)
+        .update({ uid: member.uid, joinedAt: recentTimestamp() })
+    );
+  }
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const ws = context.firestore().collection("workspaces").doc(WS_ID);
+    await dataDoc(ws, "deviceChangeRequests", "DCR-TREASURER-ONLY").set(
+      dataPayload({
+        key: "DCR-TREASURER-ONLY",
+        uid: ALICE_UID,
+        ownerUid: "uid_beneficiary_target",
+        meta: { status: "PENDING", userId: "uid_beneficiary_target", reviewedBy: "" },
+      })
+    );
+  });
+
+  const wsDoc = (db) => db.collection("workspaces").doc(WS_ID);
+  const updateRequest = (db, uid) => dataDoc(wsDoc(db), "deviceChangeRequests", "DCR-TREASURER-ONLY")
+    .update(dataPayload({
+      key: "DCR-TREASURER-ONLY",
+      uid,
+      ownerUid: "uid_beneficiary_target",
+      meta: { status: "APPROVED", userId: "uid_beneficiary_target", reviewedBy: uid },
+    }));
+
+  await assertFails(updateRequest(managerDb, BOB_UID));
+  await assertSucceeds(updateRequest(treasurerDb, CAROL_UID));
+});
