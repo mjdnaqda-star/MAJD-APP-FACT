@@ -786,7 +786,7 @@ service cloud.firestore {
         && (
           (collection == 'organizations' && r == 'OWNER')
           || (collection == 'wells' && r in ['OWNER', 'MANAGER'])
-          || (collection == 'deviceChangeRequests' && r in ['OWNER', 'MANAGER', 'TREASURER'])
+          || (collection == 'deviceChangeRequests' && r in ['OWNER', 'TREASURER'])
           || (collection == 'counters' && (op || (r == 'BENEFICIARY' && newData.key.matches('^waterReq:.*'))) && newM.get('value', 0) >= oldM.get('value', 0))
           || (collection == 'notifications' && staff)
           || (collection == 'users' && newM.get('isDeveloper', false) == false && r in ['OWNER', 'MANAGER', 'TREASURER'])
