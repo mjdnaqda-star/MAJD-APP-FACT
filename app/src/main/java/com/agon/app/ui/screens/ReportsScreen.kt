@@ -25,6 +25,7 @@ import com.agon.app.viewmodel.AppViewModel
 fun ReportsScreen(vm: AppViewModel) {
     val state by vm.state.collectAsState()
     val context = LocalContext.current
+    var selectedReportSection by remember { mutableStateOf("VOUCHERS") }
     val availableTypes = remember(state, vm.role) {
         StatementType.entries.filter { it.available() && when (it) {
             StatementType.RECEIPT_REGISTER -> allowed(vm.role, Res.FUND, Cap.VIEW)
@@ -122,6 +123,18 @@ fun ReportsScreen(vm: AppViewModel) {
     }
 
     FormScreen("التقارير", "تقارير فعلية تتحدث مع سجلات البئر وتخضع لصلاحية دورك") {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("VOUCHERS" to "السندات", "OPERATIONS" to "التشغيل", "FINANCIAL" to "المالية", "AUDIT" to "التدقيق")
+            .filter { it.first != "AUDIT" || hasPerm(state, Perm.VIEW_AUDIT) }
+            .forEach { (key, label) ->
+                FilterChip(
+                    selected = selectedReportSection == key,
+                    onClick = { selectedReportSection = key },
+                    label = { Text(label, maxLines = 1) }
+                )
+            }
+    }
+        if (selectedReportSection == "VOUCHERS") {
         AppCard {
             SectionTitle("تقارير السندات", Icons.Default.Receipt)
             Text("سجل مرتب حسب تاريخ الإنشاء ورقم السند، مع تقرير شامل أو مشاركة كل سند منفرداً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -185,6 +198,10 @@ fun ReportsScreen(vm: AppViewModel) {
             }
         }
 
+
+        }
+
+        if (selectedReportSection == "OPERATIONS") {
         AppCard {
             SectionTitle("التقارير التشغيلية والختامية", Icons.Default.Analytics)
             Text("كل تقرير يُحسب من سجلات البئر الفعلية، ويُصفّى حسب تاريخ العملية، وتُتاح الأنواع التي يسمح بها دور المستخدم فقط.",
@@ -254,6 +271,10 @@ fun ReportsScreen(vm: AppViewModel) {
             }
         }
 
+
+        }
+
+        if (selectedReportSection == "FINANCIAL") {
         AppCard {
             SectionTitle("إعداد التقرير", Icons.Default.Assessment)
             InfoRow("البئر", wellName)
@@ -290,6 +311,10 @@ fun ReportsScreen(vm: AppViewModel) {
             }
         }
 
+
+        }
+
+        if (selectedReportSection == "FINANCIAL") {
         if (availableTypes.isNotEmpty()) AppCard {
             SectionTitle(type.label(), Icons.Default.Assessment)
             if (!report.available) {
@@ -311,6 +336,10 @@ fun ReportsScreen(vm: AppViewModel) {
             }
         }
 
+
+        }
+
+        if (selectedReportSection == "AUDIT") {
         if (hasPerm(state, Perm.VIEW_AUDIT)) AppCard {
             SectionTitle("ملخص التدقيق والمساءلة", Icons.Default.Policy)
             InfoRow("الملاحظات الرقابية", audit.notes.toString())
@@ -320,5 +349,8 @@ fun ReportsScreen(vm: AppViewModel) {
             InfoRow("محاولات مرفوضة", audit.deniedActions.toString())
             Text("تُعرض الأرقام من سجل التدقيق والملاحظات الفعلية للبئر، ولا تُنشأ بيانات افتراضية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        }
+
+
     }
 }
