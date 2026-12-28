@@ -1,0 +1,114 @@
+package com.agon.app.ui.screens
+
+import android.content.Intent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.agon.app.data.*
+import com.agon.app.ui.components.*
+import com.agon.app.viewmodel.AppViewModel
+
+/**
+ * التقارير المركزية: مشتقة مباشرة من حالة Room الحالية ومقيدة بصلاحية الشاشة والبئر النشط.
+ * لا تنشئ أرقاماً أو سجلات افتراضية، وتتحدث تلقائياً عند تغير الحالة المحلية بعد المزامنة.
+ */
+@Composable
+fun ReportsScreen(vm: AppViewModel) {
+    val state by vm.state.collectAsState()
+    val context = LocalContext.current
+    val availableTypes = remember(vm.role) {
+        StatementType.entries.filter { it.available() }
+    }
+    var selectedType by remember { mutableStateOf(StatementType.FINANCIAL_PERFORMANCE) }
+    var period by remember { mutableStateOf(monthOf(nowMillis())) }
+    val type = selectedType.takeIf { it in availableTypes } ?: availableTypes.first()
+    val report = remember(state, vm.wellId, type, period) {
+        FinancialReports.build(state, vm.wellId, type, period.trim())
+    }
+    val audit = remember(state, vm.wellId, period) {
+        AuditReports.build(state, vm.wellId, period.trim())
+    }
+    val wellName = state.wells.firstOrNull { it.id == vm.wellId }?.name ?: "البئر الحالي"
+    val exportText = remember(report, audit, wellName, type, period) {
+        buildString {
+            appendLine("تقرير منظومة المياه")
+            appendLine("البئر: $wellName")
+            appendLine("نوع التقرير: ${type.label()}")
+            appendLine("الفترة: ${period.ifBlank { "كامل السجل" }}")
+            appendLine()
+            report.lines.forEach { appendLine(it) }
+            appendLine()
+            appendLine("ملخص رقابي")
+            audit.lines.forEach { appendLine(it) }
+        }
+    }
+
+    FormScreen("التقارير", "تقارير فعلية تتحدث مع سجلات البئر وتخضع لصلاحية دورك") {
+        AppCard {
+            SectionTitle("إعداد التقرير", Icons.Default.Assessment)
+            InfoRow("البئر", wellName)
+            DropdownPicker(
+                "نوع التقرير",
+                availableTypes.map { it.name to it.label() },
+                type.name,
+                { value -> selectedType = StatementType.valueOf(value) }
+            )
+            AppTextField(
+                period,
+                { period = it },
+                "الفترة: يوم YYYY-MM-DD أو شهر YYYY-MM أو سنة YYYY — اتركها فارغة لكامل السجل"
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("تحديث", { /* report is derived from the latest Room state */ }, modifier = Modifier.weight(1f), icon = Icons.Default.Refresh)
+                PrimaryButton("مشاركة / تصدير", {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_SUBJECT, "تقرير ${type.label()} - $wellName")
+                        putExtra(Intent.EXTRA_TEXT, exportText)
+                    }
+                    context.startActivity(Intent.createChooser(send, "مشاركة التقرير"))
+                }, modifier = Modifier.weight(1f), icon = Icons.Default.FileDownload)
+            }
+        }
+
+        AppCard {
+            SectionTitle(type.label(), Icons.Default.Assessment)
+            if (!report.available) {
+                EmptyState(report.note, Icons.Default.Info)
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatCard("الإيرادات", formatMoney(report.totalIncome), Icons.Default.TrendingUp, Modifier.weight(1f))
+                    StatCard("المصروفات", formatMoney(report.totalExpense), Icons.Default.TrendingDown, Modifier.weight(1f))
+                }
+                InfoRow("الفائض / العجز / الرصيد", formatMoney(report.surplus))
+                if (report.lines.isEmpty()) EmptyState(report.note.ifBlank { "لا توجد سجلات في الفترة المحددة." }, Icons.Default.Inbox)
+                report.lines.forEachIndexed { index, line ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("${index + 1}. $line", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (report.note.isNotBlank()) {
+                    Text(report.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        AppCard {
+            SectionTitle("ملخص التدقيق والمساءلة", Icons.Default.Policy)
+            InfoRow("الملاحظات الرقابية", audit.notes.toString())
+            InfoRow("المخالفات", audit.violations.toString())
+            InfoRow("التوصيات", audit.recommendations.toString())
+            InfoRow("الأحداث الموثقة", audit.lines.getOrNull(4)?.substringAfter(": ") ?: "0")
+            InfoRow("محاولات مرفوضة", audit.deniedActions.toString())
+            Text("تُعرض الأرقام من سجل التدقيق والملاحظات الفعلية للبئر، ولا تُنشأ بيانات افتراضية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
