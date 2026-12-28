@@ -330,7 +330,10 @@ private fun ExpensesTab(vm: AppViewModel) {
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
     var msg by remember { mutableStateOf<String?>(null) }
     var attach by remember { mutableStateOf("") }
-    if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.CREATE)) AppCard {
+    var showCreateForm by remember { mutableStateOf(false) }
+    if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.CREATE)) {
+        PrimaryButton("إضافة سند صرف", { showCreateForm = true }, icon = Icons.Default.Add)
+        if (showCreateForm) AppCard {
         SectionTitle("إنشاء سند صرف — اعتماد متبادل", Icons.Default.Add)
         InfoRow("المنشئ", vm.role?.label() ?: "-")
         InfoRow("المعتمد الإلزامي", if (vm.role == Role.MANAGER) Role.ACCOUNTANT.label() else Role.MANAGER.label())
@@ -342,9 +345,11 @@ private fun ExpensesTab(vm: AppViewModel) {
         PrimaryButton("إرسال للطرف الآخر للاعتماد والتنفيذ", {
             val e = vm.createFinancialVoucher(VoucherType.DISBURSEMENT, amount, "سند صرف", method,
                 notes = reason, attachments = listOfNotNull(attach.trim().takeIf { it.isNotBlank() }))
-            if (e != null) msg = e else { msg = null; amount = ""; reason = ""; attach = ""; vm.showToast("أُنشئ السند بانتظار الطرف الآخر") }
+            if (e != null) msg = e else { msg = null; amount = ""; reason = ""; attach = ""; showCreateForm = false; vm.showToast("أُنشئ السند بانتظار الطرف الآخر") }
         }, icon = Icons.Default.Send)
         Text("يُخصم من الصندوق مرة واحدة فقط بعد الاعتماد، داخل معاملة ذرية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SecondaryButton("إلغاء الإضافة", { showCreateForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("سندات الصرف", Icons.Default.ListAlt)
     val list = vm.financialVouchers(VoucherType.DISBURSEMENT).sortedByDescending { it.createdAt }
@@ -366,7 +371,10 @@ private fun PurchasesTab(vm: AppViewModel) {
     var method by remember { mutableStateOf(PaymentMethod.DEFERRED) }
     var msg by remember { mutableStateOf<String?>(null) }
     var attachP by remember { mutableStateOf("") }
-    if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.CREATE)) AppCard {
+    var showCreateForm by remember { mutableStateOf(false) }
+    if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.CREATE)) {
+        PrimaryButton("إضافة سند مشتريات", { showCreateForm = true }, icon = Icons.Default.Add)
+        if (showCreateForm) AppCard {
         SectionTitle("إنشاء سند مشتريات — اعتماد متبادل", Icons.Default.ShoppingCart)
         InfoRow("المعتمد الإلزامي", if (vm.role == Role.MANAGER) Role.ACCOUNTANT.label() else Role.MANAGER.label())
         val supOptions: List<Pair<String?, String>> = listOf(null to "مورد جديد بالاسم") + vm.suppliers().map { it.id to it.name }
@@ -388,9 +396,11 @@ private fun PurchasesTab(vm: AppViewModel) {
                 supplierName = supplierName, itemName = item, itemUnit = unit, itemQty = q,
                 receivedQty = 0, invoiceNumber = invoice, notes = item,
                 attachments = listOfNotNull(attachP.trim().takeIf { it.isNotBlank() }))
-            if (e != null) msg = e else { msg = null; item = ""; qty = "1"; price = ""; received = ""; invoice = ""; attachP = ""; vm.showToast("أُنشئ السند بانتظار الطرف الآخر") }
+            if (e != null) msg = e else { msg = null; item = ""; qty = "1"; price = ""; received = ""; invoice = ""; attachP = ""; showCreateForm = false; vm.showToast("أُنشئ السند بانتظار الطرف الآخر") }
         }, icon = Icons.Default.Send)
         Text("لا يُحدّث المخزون قبل إثبات الاستلام الفعلي من المحصّل، ولا تُربط الفاتورة قبل اعتماد الطرف الآخر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SecondaryButton("إلغاء الإضافة", { showCreateForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("سندات المشتريات", Icons.Default.ListAlt)
     val list = vm.financialVouchers(VoucherType.PURCHASE).sortedByDescending { it.createdAt }
