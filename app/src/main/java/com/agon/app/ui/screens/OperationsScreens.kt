@@ -950,6 +950,7 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
     var responsible by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showDeliveryForm by remember { mutableStateOf(false) }
     val candidates = vm.readyForDeliveryVouchers()
     val deliverable = candidates.filter { it.pumpedQty > it.deliveredQty }
     FormScreen("التوزيع والتسليم", "تظهر السندات المعتمدة فور اعتماد أمين الصندوق، والتسليم الفعلي يتم بعد الضخ فقط") {
@@ -989,7 +990,9 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
                 }
             }
         }
-        if (vm.allowed(Res.DELIVERY, Cap.CREATE)) AppCard {
+        if (vm.allowed(Res.DELIVERY, Cap.CREATE)) {
+            PrimaryButton("إضافة دفعة تسليم", { showDeliveryForm = true }, icon = Icons.Default.Add)
+            if (showDeliveryForm) AppCard {
             SectionTitle("تسجيل دفعة تسليم", Icons.Default.LocalShipping)
             if (deliverable.isEmpty()) {
                 Text("التسليم الفعلي يتطلب كمية مضخوخة متاحة أكبر من صفر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1008,8 +1011,10 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
             if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             PrimaryButton("تسجيل دفعة التسليم", {
                 val e = vm.addDelivery(voucherId ?: "", qty, responsible, note)
-                if (e != null) msg = e else { msg = null; qty = ""; responsible = ""; note = ""; vm.showToast("تم تسجيل دفعة التسليم وتحديث المتبقي") }
+                if (e != null) msg = e else { msg = null; qty = ""; responsible = ""; note = ""; showDeliveryForm = false; vm.showToast("تم تسجيل دفعة التسليم وتحديث المتبقي") }
             }, icon = Icons.Default.Check, enabled = voucherId != null)
+            SecondaryButton("إلغاء الإضافة", { showDeliveryForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         SectionTitle("سجلات التسليم", Icons.Default.History)
         val ds = s.deliveries.filter { it.wellId == vm.wellId }.sortedByDescending { it.deliveredAt }
