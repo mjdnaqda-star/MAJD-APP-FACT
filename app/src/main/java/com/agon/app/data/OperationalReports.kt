@@ -1,0 +1,234 @@
+package com.agon.app.data
+
+import java.time.LocalDate
+import java.time.YearMonth
+
+enum class OperationalReportKind(val title: String) {
+    ALL_VOUCHERS("سجل جميع السندات"),
+    BENEFICIARIES("كشف حساب المستفيدين"),
+    FINANCE("التقرير المالي"),
+    PUMPING("تقرير الضخ والتشغيل"),
+    DELIVERY("تقرير التوزيع والتسليم"),
+    USERS("تقرير المستخدمين والموظفين"),
+    EXPENSES_PURCHASES("المصروفات والمشتريات"),
+    INVENTORY("المخزون والجرد"),
+    MAINTENANCE("الصيانة والأعطال"),
+    AUDIT("التدقيق والرقابة"),
+    ANNUAL_CLOSING("الجرد والحساب الختامي"),
+    ALL_OPERATIONS("تقرير جميع عمليات النظام")
+}
+
+data class OperationalReport(
+    val kind: OperationalReportKind,
+    val period: String,
+    val lines: List<String>,
+    val totalIncome: Long = 0L,
+    val totalExpense: Long = 0L,
+    val totalDue: Long = 0L,
+    val waterRequested: Long = 0L,
+    val waterPumped: Long = 0L,
+    val waterDelivered: Long = 0L,
+    val closingBalance: Long = 0L,
+    val note: String = ""
+)
+
+object OperationalReports {
+    private fun inPeriod(at: Long, period: String) = FinancialReports.matchesPeriod(at, period)
+    private fun date(at: Long) = todayOnly(at)
+    private fun money(amount: Long, currency: Currency) = moneyWithCurrency(amount, currency)
+
+    private fun cashIn(kind: PaymentKind) =
+        kind == PaymentKind.INITIAL || kind == PaymentKind.REMAINING || kind == PaymentKind.COLLECTION
+
+    private fun cashOut(kind: PaymentKind) =
+        kind == PaymentKind.PURCHASE || kind == PaymentKind.SUPPLIER ||
+            kind == PaymentKind.EXPENSE || kind == PaymentKind.DEPOSIT
+
+    private fun periodEnd(period: String): String? {
+        val p = period.trim()
+        if (p.isBlank()) return todayOnly(nowMillis())
+        if (p.contains("..")) return p.substringAfter("..").trim().takeIf { it.length == 10 }
+        return when (p.length) {
+            10 -> p
+            7 -> runCatching { YearMonth.parse(p).atEndOfMonth().toString() }.getOrNull()
+            4 -> "${p}-12-31"
+            else -> null
+        }
+    }
+
+    fun build(state: AppState, wellId: String?, kind: OperationalReportKind, period: String): OperationalReport {
+        val wid = wellId ?: return OperationalReport(kind, period, emptyList(), note = "اختر البئر أولاً")
+        val well = state.wells.firstOrNull { it.id == wid }
+        val currency = well?.currency ?: Currency.YER
+        val vouchers = state.vouchers.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+        val payments = state.payments.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+        val expenses = state.expenses.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+        val purchases = state.purchases.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+        val sessions = state.pumpingSessions.filter { it.wellId == wid && inPeriod(if (it.createdAt > 0L) it.createdAt else it.startTime, period) }
+        val deliveries = state.deliveries.filter { it.wellId == wid && inPeriod(it.deliveredAt, period) }
+        val beneficiaries = state.beneficiaries.filter { it.wellId == wid && !it.archived }
+        val wellMemberships = state.memberships.filter { it.wellId == wid && it.status == MembershipStatus.ACTIVE }
+        val wellUsers = wellMemberships.mapNotNull { membership ->
+            state.users.firstOrNull { it.id == membership.userId }?.let { it to membership }
+        }.distinctBy { it.first.id }
+        val inc = payments.filter { cashIn(it.kind) }.sumOf { it.amount }
+        val out = payments.filter { cashOut(it.kind) }.sumOf { it.amount }
+        val due = vouchers.filter { it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) &&
+            it.status !in setOf(VoucherStatus.CANCELLED, VoucherStatus.REJECTED) &&
+            !state.isConsolidatedIncrease(it) }.sumOf { it.remaining }
+        val requested = vouchers.filter { it.type == VoucherType.WATER || it.type == VoucherType.INCREASE }.sumOf { it.requestedQty.toLong() }
+        val pumped = sessions.sumOf { it.qty.toLong() }
+        val delivered = deliveries.sumOf { it.qty.toLong() }
+
+        fun heading() = listOf(
+            "البئر: ${well?.name ?: wid}",
+            "الفترة: ${period.ifBlank { "كامل السجل" }}",
+            "تاريخ إعداد التقرير: ${formatTime(nowMillis())}",
+            "مصدر البيانات: السجلات المحلية المحفوظة والمتزامنة"
+        )
+
+        val rows = when (kind) {
+            OperationalReportKind.ALL_VOUCHERS -> buildList {
+                addAll(heading())
+                add("عدد السندات: ${vouchers.size}")
+                vouchers.sortedWith(compareByDescending<Voucher> { it.createdAt }.thenBy { it.number }).forEach { v ->
+                    add("سند ${v.number} | ${v.type.label()} | ${v.beneficiaryName.ifBlank { "-" }} | القيمة ${money(v.amount, v.currency)} | المدفوع ${money(v.paidAmount, v.currency)} | المتبقي ${money(v.remaining, v.currency)} | ${v.status.label()} | ${date(v.createdAt)} | أنشأه ${v.createdByName} | اعتمد ${v.approverName.ifBlank { v.approvedBy.ifBlank { "-" } }}")
+                }
+            }
+            OperationalReportKind.BENEFICIARIES -> buildList {
+                addAll(heading())
+                add("المستفيد | عدد السندات | الكمية المطلوبة | المضخوخ | المسلّم | إجمالي القيمة | المدفوع | المتبقي")
+                beneficiaries.forEach { ben ->
+                    val bs = vouchers.filter { it.beneficiaryId == ben.id && it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) }
+                    val qty = bs.sumOf { it.requestedQty.toLong() }
+                    val bp = bs.sumOf { it.pumpedQty.toLong() }
+                    val bd = bs.sumOf { it.deliveredQty.toLong() }
+                    val total = bs.sumOf { (it.amount - it.discount).coerceAtLeast(0L) }
+                    val paid = bs.sumOf { it.paidAmount }
+                    val remaining = bs.sumOf { it.remaining }
+                    add("${ben.name} | ${bs.size} | ${qty} ${well?.unitName ?: "وحدة"} | $bp | $bd | ${money(total, currency)} | ${money(paid, currency)} | ${money(remaining, currency)}")
+                }
+                add("دفعات مسجلة خلال الفترة:")
+                payments.filter { it.beneficiaryId != null }.sortedByDescending { it.createdAt }.forEach { p ->
+                    val name = beneficiaries.firstOrNull { it.id == p.beneficiaryId }?.name ?: "مستفيد غير موجود"
+                    add("${date(p.createdAt)} | $name | ${money(p.amount, p.currency)} | ${p.kind.label()} | ${p.createdByName} | ${p.note}")
+                }
+                add("إجمالي المتبقي على المستفيدين ضمن سندات الفترة: ${money(due, currency)}")
+            }
+            OperationalReportKind.FINANCE -> buildList {
+                addAll(heading())
+                add("إجمالي المقبوضات الفعلية: ${money(inc, currency)}")
+                add("إجمالي المدفوعات والمصروفات النقدية: ${money(out, currency)}")
+                add("صافي حركة الفترة: ${money(inc - out, currency)}")
+                add("رصيد الصندوق الحالي: ${money(boxBalanceOf(state, wid), currency)}")
+                add("المتبقي على المستفيدين: ${money(due, currency)}")
+                payments.sortedByDescending { it.createdAt }.forEach { p ->
+                    add("${date(p.createdAt)} | ${p.number} | ${p.kind.label()} | ${money(p.amount, p.currency)} | ${p.createdByName} | ${p.note}")
+                }
+                state.accountingEntries.filter { it.wellId == wid && inPeriod(it.createdAt, period) }.forEach {
+                    add("قيد دفتر: ${date(it.createdAt)} | ${it.kind} | ${it.account} | ${money(it.amount, it.currency)} | ${it.description}")
+                }
+            }
+            OperationalReportKind.PUMPING -> buildList {
+                addAll(heading())
+                add("عدد جلسات الضخ: ${sessions.size} | إجمالي المضخوخ: $pumped")
+                sessions.sortedByDescending { if (it.createdAt > 0L) it.createdAt else it.startTime }.forEach {
+                    add("${date(if (it.createdAt > 0L) it.createdAt else it.startTime)} | سند ${it.voucherId} | جلسة ${it.seq} | الكمية ${it.qty} | المشغل ${it.operatorName} | الحالة ${it.statusLabelAr()} | المدة ${it.durationMinutes} دقيقة | ${it.note}")
+                }
+            }
+            OperationalReportKind.DELIVERY -> buildList {
+                addAll(heading())
+                add("عدد عمليات التسليم: ${deliveries.size} | إجمالي المسلّم: $delivered")
+                deliveries.sortedByDescending { it.deliveredAt }.forEach {
+                    add("${date(it.deliveredAt)} | ${it.number} | سند ${it.voucherId} | الكمية ${it.qty} | المسؤول ${it.responsible} | ${it.note}")
+                }
+                add("المتبقي للتسليم حسب سندات الفترة: ${(requested - delivered).coerceAtLeast(0)}")
+            }
+            OperationalReportKind.USERS -> buildList {
+                addAll(heading())
+                add("عدد المستخدمين النشطين المرتبطين بالبئر: ${wellUsers.count { it.first.active }}")
+                wellUsers.sortedBy { it.first.name }.forEach { (user, membership) ->
+                    val actions = state.audit.filter { it.actorId == user.id && it.wellId == wid && inPeriod(it.at, period) }
+                    add("${user.name} | ${membership.role.label()} | ${user.phone} | ${if (user.active) "نشط" else "موقوف"} | عمليات موثقة خلال الفترة: ${actions.size}")
+                    actions.sortedByDescending { it.at }.forEach { a ->
+                        add("  ${date(a.at)} | ${a.action} | ${a.entity} | ${a.result} | ${a.details}")
+                    }
+                }
+            }
+            OperationalReportKind.EXPENSES_PURCHASES -> buildList {
+                addAll(heading())
+                add("المصروفات: ${expenses.size} | الإجمالي ${money(expenses.sumOf { it.amount }, currency)} | المدفوع ${money(expenses.sumOf { it.paid }, currency)} | المتبقي ${money(expenses.sumOf { it.remaining }, currency)}")
+                expenses.forEach { add("${date(it.createdAt)} | ${it.number} | ${it.category} | ${it.reason} | ${money(it.amount, it.currency)} | مدفوع ${money(it.paid, it.currency)} | متبقي ${money(it.remaining, it.currency)} | ${it.status.label()} | ${it.createdByName}") }
+                add("المشتريات: ${purchases.size} | الإجمالي ${money(purchases.sumOf { it.amount }, currency)} | المدفوع ${money(purchases.sumOf { it.paid }, currency)} | المتبقي ${money(purchases.sumOf { it.remaining }, currency)}")
+                purchases.forEach { add("${date(it.createdAt)} | ${it.number} | ${it.item} | المورد ${it.supplierName} | الكمية ${it.qty} | المستلم ${it.receivedQty} | ${money(it.amount, it.currency)} | متبقي ${money(it.remaining, it.currency)} | ${it.status.label()}") }
+            }
+            OperationalReportKind.INVENTORY -> buildList {
+                addAll(heading())
+                state.inventoryItems.filter { it.wellId == wid }.forEach { item ->
+                    val moves = state.stockMovements.filter { it.wellId == wid && it.itemId == item.id && inPeriod(it.createdAt, period) }
+                    add("${item.name} | الرصيد الحالي ${item.qty} ${item.unit} | حد الطلب ${item.minQty} | حركات الفترة ${moves.size} | صافي الحركة ${moves.sumOf { it.qtyDelta }}")
+                }
+                state.stockMovements.filter { it.wellId == wid && inPeriod(it.createdAt, period) }.sortedByDescending { it.createdAt }.forEach {
+                    add("${date(it.createdAt)} | ${it.itemName} | ${if (it.qtyDelta > 0) "+" else ""}${it.qtyDelta} | ${it.refType} | ${it.note}")
+                }
+            }
+            OperationalReportKind.MAINTENANCE -> buildList {
+                addAll(heading())
+                val records = state.maintenanceRecords.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                add("عدد بلاغات الصيانة: ${records.size}")
+                records.sortedByDescending { it.createdAt }.forEach { add("${date(it.createdAt)} | ${it.kind} | ${it.description} | ${it.createdByName}") }
+                state.equipmentStatuses.filter { it.wellId == wid && inPeriod(it.createdAt, period) }.forEach {
+                    add("${date(it.createdAt)} | المعدة ${it.name} | الحالة ${it.status} | ${it.note} | ${it.createdByName}")
+                }
+            }
+            OperationalReportKind.AUDIT -> buildList {
+                addAll(heading())
+                val events = state.audit.filter { (it.wellId == wid || it.wellId == null) && inPeriod(it.at, period) }
+                val notes = state.auditNotes.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                add("الأحداث الموثقة: ${events.size} | المرفوضة: ${events.count { it.result == "مرفوض" }} | الملاحظات: ${notes.size}")
+                events.sortedByDescending { it.at }.forEach { add("${date(it.at)} | ${it.actorName} | ${it.actorRole ?: "-"} | ${it.action} | ${it.entity} | ${it.result} | ${it.details}") }
+                notes.sortedByDescending { it.createdAt }.forEach { add("${date(it.createdAt)} | ${it.kind} | ${it.title} | ${it.body} | ${it.createdByName} | ${it.recommendation}") }
+            }
+            OperationalReportKind.ANNUAL_CLOSING -> {
+                val end = periodEnd(period)
+                val allCash = state.payments.filter { it.wellId == wid }
+                val afterEndNet = if (end == null) 0L else allCash.filter { date(it.createdAt) > end }
+                    .sumOf { p -> when { cashIn(p.kind) -> p.amount; cashOut(p.kind) -> -p.amount; else -> 0L } }
+                val current = boxBalanceOf(state, wid)
+                val closing = current - afterEndNet
+                val periodNet = inc - out
+                val opening = closing - periodNet
+                OperationalReport(kind, period, buildList {
+                    addAll(heading())
+                    add("رصيد افتتاح الفترة المحسوب من حركة الصندوق: ${money(opening, currency)}")
+                    add("إجمالي المقبوضات: ${money(inc, currency)}")
+                    add("إجمالي المصروفات والمدفوعات: ${money(out, currency)}")
+                    add("صافي حركة الفترة: ${money(periodNet, currency)}")
+                    add("رصيد الإقفال في نهاية الفترة: ${money(closing, currency)}")
+                    add("المستحقات غير المحصلة من سندات الفترة: ${money(due, currency)}")
+                    add("عدد السندات: ${vouchers.size} | جلسات الضخ: ${sessions.size} | عمليات التسليم: ${deliveries.size}")
+                    add("المياه المطلوبة: $requested | المضخوخة: $pumped | المسلّمة: $delivered")
+                    add("تفصيل الأرصدة المتبقية حسب الاسم:")
+                    beneficiaries.forEach { ben ->
+                        val remaining = vouchers.filter { it.beneficiaryId == ben.id && it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) }.sumOf { it.remaining }
+                        if (remaining > 0L) add("${ben.name} | المتبقي ${money(remaining, currency)}")
+                    }
+                    add("تنبيه محاسبي: رصيد الإقفال يعاد بناؤه من رصيد الصندوق الحالي وقيود القبض/الصرف المسجلة بعد نهاية الفترة. لا يشمل أي حركة نقدية لم تُسجّل في النظام.")
+                }, inc, out, due, requested, pumped, delivered, closing,
+                    note = "كشف جرد ختامي محسوب من السجل النقدي المتاح. راجع الحركات غير المسجلة قبل اعتماد الجرد.")
+            }
+            OperationalReportKind.ALL_OPERATIONS -> buildList {
+                addAll(heading())
+                add("السندات: ${vouchers.size} | المدفوعات: ${payments.size} | الضخ: ${sessions.size} | التسليم: ${deliveries.size}")
+                add("المصروفات: ${expenses.size} | المشتريات: ${purchases.size} | حركات المخزون: ${state.stockMovements.count { it.wellId == wid && inPeriod(it.createdAt, period) }}")
+                state.audit.filter { (it.wellId == wid || it.wellId == null) && inPeriod(it.at, period) }
+                    .sortedByDescending { it.at }.forEach { add("${date(it.at)} | ${it.actorName} | ${it.action} | ${it.entity} | ${it.details}") }
+            }
+        }
+        return if (kind == OperationalReportKind.ANNUAL_CLOSING) {
+            val closing = rows
+            closing
+        } else OperationalReport(kind, period, rows, inc, out, due, requested, pumped, delivered,
+            boxBalanceOf(state, wid), note = if (rows.size <= 4) "لا توجد تفاصيل مسجلة ضمن الفترة المحددة." else "")
+    }
+}
