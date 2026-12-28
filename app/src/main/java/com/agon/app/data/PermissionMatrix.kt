@@ -354,6 +354,7 @@ object CentralPermissions {
         Routes.DASHBOARD -> listOf(Res.REPORT, Res.PROFILE)
         Routes.MY_PROFILE -> listOf(Res.PROFILE)
         Routes.OPERATIONS_HUB -> listOf(Res.OPERATIONS_HUB)
+        Routes.REPORTS -> listOf(Res.REPORT)
         Routes.DEVELOPER -> listOf(Res.WELL_SETTINGS)
         else -> emptyList()
     }
