@@ -802,8 +802,7 @@ private fun AccountingTab(vm: AppViewModel) {
         }, icon = Icons.Default.Receipt)
         SecondaryButton("إلغاء الإضافة", { showInvoiceForm = false; msg = null }, icon = Icons.Default.Close)
         }
-    }
-    SectionTitle("الفواتير (${vm.invoices().size})", Icons.Default.ListAlt)
+        SectionTitle("الفواتير (${vm.invoices().size})", Icons.Default.ListAlt)
         vm.invoices().sortedByDescending { it.createdAt }.take(5).forEach { i ->
             InfoRow(i.number, "${i.partyName} · ${moneyWithCurrency(i.amount, i.currency)}")
         }
