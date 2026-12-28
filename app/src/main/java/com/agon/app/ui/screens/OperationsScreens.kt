@@ -951,6 +951,7 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var showDeliveryForm by remember { mutableStateOf(false) }
+    var expandedDeliveryId by remember { mutableStateOf<String?>(null) }
     val candidates = vm.readyForDeliveryVouchers()
     val deliverable = candidates.filter { it.pumpedQty > it.deliveredQty }
     FormScreen("التوزيع والتسليم", "تظهر السندات المعتمدة فور اعتماد أمين الصندوق، والتسليم الفعلي يتم بعد الضخ فقط") {
@@ -1019,13 +1020,23 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
         SectionTitle("سجلات التسليم", Icons.Default.History)
         val ds = s.deliveries.filter { it.wellId == vm.wellId }.sortedByDescending { it.deliveredAt }
         if (ds.isEmpty()) EmptyState("لا توجد سندات تسليم.", Icons.Default.LocalShipping)
-        ds.forEach { d ->
+        ds.forEachIndexed { index, d ->
             val v = s.vouchers.firstOrNull { it.id == d.voucherId }
+            val expanded = expandedDeliveryId == d.id
             AppCard {
-                InfoRow(d.number, "${d.qty} ${v?.unit ?: ""}")
+                InfoRow("دفعة تسليم #${index + 1} · ${d.number}", "${d.qty} ${v?.unit ?: ""}")
                 InfoRow("السند", v?.number ?: "-")
                 InfoRow("المسؤول", d.responsible)
                 InfoRow("التاريخ", formatTime(d.deliveredAt))
+                if (expanded) {
+                    InfoRow("المستفيد", v?.beneficiaryName ?: "-")
+                    InfoRow("حالة السند", v?.status?.label() ?: "-")
+                    if (d.note.isNotBlank()) InfoRow("ملاحظات التسليم", d.note)
+                    InfoRow("معرّف الدفعة", d.id)
+                }
+                SecondaryButton(if (expanded) "إخفاء التفاصيل" else "عرض التفاصيل", {
+                    expandedDeliveryId = if (expanded) null else d.id
+                }, icon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore)
             }
         }
         AppCard {
