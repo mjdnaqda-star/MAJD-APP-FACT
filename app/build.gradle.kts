@@ -20,8 +20,9 @@ android {
         applicationId = "com.aistudio.watersystem.mjdwtr"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // يمكن لخط النشر تمرير أرقام إصدار متزايدة دون تغيير إعدادات التطبيق الأساسية.
+        versionCode = providers.gradleProperty("VERSION_CODE").orNull?.toIntOrNull() ?: 1
+        versionName = providers.gradleProperty("VERSION_NAME").orNull ?: "1.0"
         // بيانات المطوّر الأساسي الوحيدة — البصمة = SHA-256("wm|" + كلمة المرور)
         buildConfigField("String", "DEV_LOGIN", "\"dev@water.sys\"")
         buildConfigField("String", "DEV_PASSWORD_HASH", "\"9dc35ef4299bca02308a70f6bea9df96cb629a64081d20a9fd4fc44e271e674b\"")
