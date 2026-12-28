@@ -60,15 +60,20 @@ object OperationalReports {
         val wid = wellId ?: return OperationalReport(kind, period, emptyList(), note = "اختر البئر أولاً")
         val well = state.wells.firstOrNull { it.id == wid }
         val currency = well?.currency ?: Currency.YER
-        val vouchers = state.vouchers.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
-        val payments = state.payments.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+        val beneficiaryRole = state.session?.role == Role.BENEFICIARY
+        val ownBeneficiaryIds = if (beneficiaryRole) state.beneficiaries.filter { it.wellId == wid && it.userId == state.session?.userId }.map { it.id }.toSet() else emptySet()
+        val vouchers = state.vouchers.filter { it.wellId == wid && inPeriod(it.createdAt, period) &&
+            (!beneficiaryRole || it.beneficiaryId in ownBeneficiaryIds) }
+        val payments = state.payments.filter { it.wellId == wid && inPeriod(it.createdAt, period) &&
+            (!beneficiaryRole || it.beneficiaryId in ownBeneficiaryIds) }
         val expenses = state.expenses.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
         val purchases = state.purchases.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
         val sessions = state.pumpingSessions.filter { it.wellId == wid && inPeriod(if (it.createdAt > 0L) it.createdAt else it.startTime, period) }
         val deliveries = state.deliveries.filter { it.wellId == wid && inPeriod(it.deliveredAt, period) }
-        val beneficiaries = state.beneficiaries.filter { it.wellId == wid && !it.archived }
+        val beneficiaries = state.beneficiaries.filter { it.wellId == wid && !it.archived &&
+            (!beneficiaryRole || it.id in ownBeneficiaryIds) }
         val wellMemberships = state.memberships.filter { it.wellId == wid && it.status == MembershipStatus.ACTIVE }
-        val wellUsers = wellMemberships.mapNotNull { membership ->
+        val wellUsers = wellMemberships.filter { !beneficiaryRole || it.userId == state.session?.userId }.mapNotNull { membership ->
             state.users.firstOrNull { it.id == membership.userId }?.let { it to membership }
         }.distinctBy { it.first.id }
         val inc = payments.filter { cashIn(it.kind) }.sumOf { it.amount }
