@@ -246,23 +246,21 @@ fun RootApp(vm: AppViewModel) {
             },
             bottomBar = {
                 if (session != null) {
-                    val primaryWorkRoute = when {
-                        vm.canNavigate(Routes.VOUCHERS) -> Routes.VOUCHERS
-                        vm.canNavigate(Routes.FINANCE) -> Routes.FINANCE
-                        vm.canNavigate(Routes.PUMPING) -> Routes.PUMPING
-                        vm.canNavigate(Routes.DELIVERY) -> Routes.DELIVERY
-                        else -> Routes.MY_PROFILE
+                    val preferredEntryRoute = when (vm.role) {
+                        Role.DEVELOPER -> Routes.INVITES
+                        Role.MANAGER, Role.ACCOUNTANT, Role.STOREKEEPER -> Routes.FINANCE
+                        Role.TREASURER, Role.BENEFICIARY -> Routes.VOUCHERS
+                        Role.OPERATOR -> Routes.PUMPING
+                        Role.DISTRIBUTOR -> Routes.DELIVERY
+                        Role.AUDITOR, null -> Routes.REPORTS
                     }
+                    val primaryWorkRoute = preferredEntryRoute.takeIf { vm.canNavigate(it) }
+                        ?: listOf(Routes.VOUCHERS, Routes.FINANCE, Routes.PUMPING, Routes.DELIVERY, Routes.INVITES, Routes.MY_PROFILE)
+                            .firstOrNull { vm.canNavigate(it) } ?: Routes.DASHBOARD
                     val destinations = listOf(
                         Triple(Routes.DASHBOARD, "الرئيسية", Icons.Default.Home),
                         Triple(Routes.OPERATIONS_HUB, "العمليات", Icons.Default.Timeline),
-                        Triple(primaryWorkRoute, when (primaryWorkRoute) {
-                            Routes.VOUCHERS -> "السندات"
-                            Routes.FINANCE -> "المالية"
-                            Routes.PUMPING -> "الضخ"
-                            Routes.DELIVERY -> "التسليم"
-                            else -> "حسابي"
-                        }, Icons.Default.AddCircle),
+                        Triple(primaryWorkRoute, "إضافة", Icons.Default.AddCircle),
                         Triple(Routes.REPORTS, "التقارير", Icons.Default.Assessment)
                     ).distinctBy { it.first }.filter { vm.canNavigate(it.first) }
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
