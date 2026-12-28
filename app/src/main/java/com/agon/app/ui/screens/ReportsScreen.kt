@@ -45,6 +45,34 @@ fun ReportsScreen(vm: AppViewModel) {
     val audit = remember(state, vm.wellId, period) {
         AuditReports.build(state, vm.wellId, period.trim())
     }
+    val operationalKinds = remember(state, vm.role) {
+        OperationalReportKind.entries.filter { kind ->
+            when (kind) {
+                OperationalReportKind.ALL_VOUCHERS -> hasPerm(state, Perm.VIEW_VOUCHERS) || hasPerm(state, Perm.VIEW_WATER_VOUCHERS)
+                OperationalReportKind.BENEFICIARIES -> hasPerm(state, Perm.VIEW_BENEFICIARIES) || hasPerm(state, Perm.VIEW_OWN_STATEMENT)
+                OperationalReportKind.FINANCE -> hasPerm(state, Perm.MANAGE_FINANCE)
+                OperationalReportKind.PUMPING -> hasPerm(state, Perm.PUMP)
+                OperationalReportKind.DELIVERY -> hasPerm(state, Perm.VIEW_DELIVERIES)
+                OperationalReportKind.USERS -> hasPerm(state, Perm.MANAGE_EMPLOYEES)
+                OperationalReportKind.EXPENSES_PURCHASES -> hasPerm(state, Perm.MANAGE_FINANCE)
+                OperationalReportKind.INVENTORY -> hasPerm(state, Perm.MANAGE_INVENTORY)
+                OperationalReportKind.MAINTENANCE -> hasPerm(state, Perm.MAINTENANCE)
+                OperationalReportKind.AUDIT -> hasPerm(state, Perm.VIEW_AUDIT)
+                OperationalReportKind.ANNUAL_CLOSING -> hasPerm(state, Perm.MANAGE_FINANCE) &&
+                    vm.role in setOf(Role.MANAGER, Role.ACCOUNTANT, Role.TREASURER)
+                OperationalReportKind.ALL_OPERATIONS -> hasPerm(state, Perm.MANAGE_FINANCE) &&
+                    vm.role in setOf(Role.MANAGER, Role.ACCOUNTANT, Role.TREASURER)
+            }
+        }
+    }
+    var selectedOperationalKind by remember(vm.role) {
+        mutableStateOf(if (vm.role == Role.BENEFICIARY) OperationalReportKind.BENEFICIARIES else OperationalReportKind.FINANCE)
+    }
+    val operationalKind = selectedOperationalKind.takeIf { it in operationalKinds }
+        ?: operationalKinds.firstOrNull() ?: OperationalReportKind.AUDIT
+    val operationalReport = remember(state, vm.wellId, operationalKind, period) {
+        OperationalReports.build(state, vm.wellId, operationalKind, period.trim())
+    }
     val wellName = state.wells.firstOrNull { it.id == vm.wellId }?.name ?: "البئر الحالي"
     val exportText = remember(report, audit, wellName, type, period) {
         buildString {
@@ -129,11 +157,72 @@ fun ReportsScreen(vm: AppViewModel) {
                         SecondaryButton(if (expanded) "إخفاء التفاصيل" else "تفاصيل السند", {
                             expandedVoucherId = if (expanded) null else voucher.id
                         }, modifier = Modifier.weight(1f), icon = Icons.Default.ExpandMore)
-                        SecondaryButton("مشاركة هذا السند", {
-                            shareReport("سند ${voucher.number} - $wellName", voucherReportLine(voucher))
-                        }, modifier = Modifier.weight(1f), icon = Icons.Default.Share)
+                        SecondaryButton("PDF السند", {
+                            val pdf = ReportExportManager.createPdf(context, "سند_${voucher.number}", voucherReportLine(voucher).lines())
+                            VoucherDocumentManager.shareFile(context, pdf, "application/pdf", "مشاركة سند ${voucher.number}")
+                        }, modifier = Modifier.weight(1f), icon = Icons.Default.PictureAsPdf)
                     }
                 }
+            }
+        }
+
+        AppCard {
+            SectionTitle("التقارير التشغيلية والختامية", Icons.Default.Analytics)
+            Text("كل تقرير يُحسب من سجلات البئر الفعلية، ويُصفّى حسب تاريخ العملية، وتُتاح الأنواع التي يسمح بها دور المستخدم فقط.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (operationalKinds.isNotEmpty()) {
+                DropdownPicker(
+                    "نوع التقرير",
+                    operationalKinds.map { it.name to it.title },
+                    operationalKind.name,
+                    { selectedOperationalKind = OperationalReportKind.valueOf(it) }
+                )
+                InfoRow("عدد تفاصيل التقرير", operationalReport.lines.size.toString())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatCard("المقبوض", formatMoney(operationalReport.totalIncome), Icons.Default.TrendingUp, Modifier.weight(1f))
+                    StatCard("المصروف", formatMoney(operationalReport.totalExpense), Icons.Default.TrendingDown, Modifier.weight(1f))
+                }
+                InfoRow("المستحقات", formatMoney(operationalReport.totalDue))
+                if (operationalKind == OperationalReportKind.PUMPING || operationalKind == OperationalReportKind.DELIVERY ||
+                    operationalKind == OperationalReportKind.BENEFICIARIES || operationalKind == OperationalReportKind.ANNUAL_CLOSING) {
+                    InfoRow("المياه المطلوبة", operationalReport.waterRequested.toString())
+                    InfoRow("المياه المضخوخة", operationalReport.waterPumped.toString())
+                    InfoRow("المياه المسلّمة", operationalReport.waterDelivered.toString())
+                }
+                if (operationalKind == OperationalReportKind.ANNUAL_CLOSING) {
+                    InfoRow("رصيد الإقفال", formatMoney(operationalReport.closingBalance))
+                }
+                if (operationalReport.lines.isEmpty()) EmptyState("لا توجد بيانات مسجلة ضمن الفترة المحددة.", Icons.Default.Inbox)
+                operationalReport.lines.forEachIndexed { index, line ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("${index + 1}. $line", style = MaterialTheme.typography.bodySmall)
+                }
+                if (operationalReport.note.isNotBlank()) {
+                    Text(operationalReport.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val title = "${operationalKind.title}_$wellName"
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton("PDF", {
+                        val pdf = ReportExportManager.createPdf(context, title, operationalReport.lines)
+                        VoucherDocumentManager.shareFile(context, pdf, "application/pdf", "مشاركة التقرير PDF")
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.PictureAsPdf)
+                    SecondaryButton("CSV", {
+                        val csv = ReportExportManager.createCsv(context, title, operationalReport.lines)
+                        VoucherDocumentManager.shareFile(context, csv, "text/csv", "مشاركة التقرير CSV")
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.TableView)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("حفظ PDF", {
+                        val pdf = ReportExportManager.createPdf(context, title, operationalReport.lines)
+                        VoucherDocumentManager.savePdfToDevice(context, pdf, "${title.replace(Regex("[^A-Za-z0-9_-]"), "_")}.pdf")
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.SaveAlt)
+                    SecondaryButton("طباعة", {
+                        val pdf = ReportExportManager.createPdf(context, title, operationalReport.lines)
+                        ReportExportManager.printPdf(context, title, pdf)
+                    }, modifier = Modifier.weight(1f), icon = Icons.Default.Print)
+                }
+            } else {
+                EmptyState("لا توجد تقارير متاحة لهذا الدور.", Icons.Default.Lock)
             }
         }
 
