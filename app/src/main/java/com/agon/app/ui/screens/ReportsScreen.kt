@@ -52,7 +52,82 @@ fun ReportsScreen(vm: AppViewModel) {
         }
     }
 
+    val wellVouchers = remember(state, vm.wellId) {
+        state.vouchers.filter { it.wellId == vm.wellId }.sortedWith(compareBy<Voucher> { it.createdAt }.thenBy { it.number })
+    }
+    var voucherFilter by remember { mutableStateOf("ALL") }
+    var expandedVoucherId by remember { mutableStateOf<String?>(null) }
+    val voucherTypes = listOf("ALL" to "كل السندات", "WATER" to "سندات المياه", "INCREASE" to "سندات الزيادة",
+        "RECEIPT" to "سندات القبض", "DISBURSEMENT" to "سندات الصرف", "PURCHASE" to "سندات المشتريات",
+        "DELIVERY" to "سندات التسليم", "TRANSFER" to "سندات التحويل", "SETTLEMENT" to "سندات التسوية")
+    val filteredVouchers = wellVouchers.filter { voucherFilter == "ALL" || it.type.name == voucherFilter }
+    fun voucherReportLine(v: Voucher): String = listOf(
+        "رقم السند: ${v.number}", "النوع: ${v.type}", "البئر: ${v.wellName.ifBlank { wellName }}",
+        "المستفيد: ${v.beneficiaryName.ifBlank { "-" }}", "المبلغ: ${moneyWithCurrency(v.amount, v.currency)}",
+        "المدفوع: ${moneyWithCurrency(v.paidAmount, v.currency)}", "الخصم: ${moneyWithCurrency(v.discount, v.currency)}",
+        "المتبقي: ${moneyWithCurrency(v.remaining, v.currency)}", "الحالة: ${v.status.label()}",
+        "طريقة الدفع: ${v.paymentMethod}", "أنشأه: ${v.createdByName}", "تاريخ الإنشاء: ${formatTime(v.createdAt)}",
+        "اعتمد بواسطة: ${v.approverName.ifBlank { v.approvedBy.ifBlank { "-" } }}",
+        "تاريخ الاعتماد: ${if (v.approvedAt > 0) formatTime(v.approvedAt) else "-"}",
+        "الملاحظات: ${v.notes.ifBlank { "-" }}", "الكمية المطلوبة: ${v.requestedQty} ${v.unit}",
+        "المضخوخ: ${v.pumpedQty}", "المسلّم: ${v.deliveredQty}",
+        "رقم العملية: ${v.operationId.ifBlank { "-" }}", "المرفقات: ${v.attachments.joinToString("، ").ifBlank { "-" }}"
+    ).joinToString("\n")
+    fun shareReport(subject: String, body: String) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        context.startActivity(Intent.createChooser(send, "مشاركة التقرير"))
+    }
+
     FormScreen("التقارير", "تقارير فعلية تتحدث مع سجلات البئر وتخضع لصلاحية دورك") {
+        AppCard {
+            SectionTitle("تقارير السندات", Icons.Default.Receipt)
+            Text("سجل مرتب حسب تاريخ الإنشاء ورقم السند، مع تقرير شامل أو مشاركة كل سند منفرداً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DropdownPicker("تصنيف السندات", voucherTypes, voucherFilter, { voucherFilter = it; expandedVoucherId = null })
+            InfoRow("عدد السندات", filteredVouchers.size.toString())
+            InfoRow("إجمالي القيمة", moneyWithCurrency(filteredVouchers.sumOf { it.amount }, vm.currentWell?.currency ?: Currency.YER))
+            InfoRow("إجمالي المدفوع", moneyWithCurrency(filteredVouchers.sumOf { it.paidAmount }, vm.currentWell?.currency ?: Currency.YER))
+            InfoRow("إجمالي المتبقي", moneyWithCurrency(filteredVouchers.sumOf { it.remaining }, vm.currentWell?.currency ?: Currency.YER))
+            PrimaryButton("مشاركة التقرير الكامل للسندات", {
+                val body = buildString {
+                    appendLine("التقرير الشامل للسندات")
+                    appendLine("البئر: $wellName")
+                    appendLine("التصنيف: ${voucherTypes.first { it.first == voucherFilter }.second}")
+                    appendLine("عدد السندات: ${filteredVouchers.size}")
+                    appendLine()
+                    filteredVouchers.forEachIndexed { index, voucher ->
+                        appendLine("========== سند ${index + 1} ==========")
+                        appendLine(voucherReportLine(voucher))
+                        appendLine()
+                    }
+                }
+                shareReport("التقرير الشامل للسندات - $wellName", body)
+            }, icon = Icons.Default.FileDownload)
+            if (filteredVouchers.isEmpty()) EmptyState("لا توجد سندات ضمن هذا التصنيف.", Icons.Default.Receipt)
+            filteredVouchers.forEachIndexed { index, voucher ->
+                val expanded = expandedVoucherId == voucher.id
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    InfoRow("${index + 1}. ${voucher.number} · ${voucher.type}", voucher.status.label())
+                    InfoRow("المستفيد", voucher.beneficiaryName.ifBlank { "-" })
+                    InfoRow("القيمة / المتبقي", "${moneyWithCurrency(voucher.amount, voucher.currency)} / ${moneyWithCurrency(voucher.remaining, voucher.currency)}")
+                    InfoRow("التاريخ", formatTime(voucher.createdAt))
+                    if (expanded) Text(voucherReportLine(voucher), style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryButton(if (expanded) "إخفاء التفاصيل" else "تفاصيل السند", {
+                            expandedVoucherId = if (expanded) null else voucher.id
+                        }, modifier = Modifier.weight(1f), icon = Icons.Default.ExpandMore)
+                        SecondaryButton("مشاركة هذا السند", {
+                            shareReport("سند ${voucher.number} - $wellName", voucherReportLine(voucher))
+                        }, modifier = Modifier.weight(1f), icon = Icons.Default.Share)
+                    }
+                }
+            }
+        }
+
         AppCard {
             SectionTitle("إعداد التقرير", Icons.Default.Assessment)
             InfoRow("البئر", wellName)
