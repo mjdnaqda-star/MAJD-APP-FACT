@@ -202,6 +202,7 @@ fun ReportsScreen(vm: AppViewModel) {
                     InfoRow("المياه المطلوبة", operationalReport.waterRequested.toString())
                     InfoRow("المياه المضخوخة", operationalReport.waterPumped.toString())
                     InfoRow("المياه المسلّمة", operationalReport.waterDelivered.toString())
+                    InfoRow("المياه المتبقية للتسليم", operationalReport.waterRemaining.toString())
                 }
                 if (operationalKind == OperationalReportKind.ANNUAL_CLOSING) {
                     InfoRow("رصيد الإقفال", formatMoney(operationalReport.closingBalance))
