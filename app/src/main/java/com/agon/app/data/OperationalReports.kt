@@ -243,8 +243,31 @@ object OperationalReports {
             }
             OperationalReportKind.ALL_OPERATIONS -> buildList {
                 addAll(heading())
-                add("السندات: ${vouchers.size} | المدفوعات: ${payments.size} | الضخ: ${sessions.size} | التسليم: ${deliveries.size}")
-                add("المصروفات: ${expenses.size} | المشتريات: ${purchases.size} | حركات المخزون: ${state.stockMovements.count { it.wellId == wid && inPeriod(it.createdAt, period) }}")
+                val stock = state.stockMovements.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                val depositsInPeriod = state.deposits.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                val entriesInPeriod = state.accountingEntries.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                val invoicesInPeriod = state.invoices.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                val maintenanceInPeriod = state.maintenanceRecords.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                val meterInPeriod = state.meterReadings.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                val pettyInPeriod = state.pettyCashMovements.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                val shiftsInPeriod = state.shifts.filter { it.wellId == wid &&
+                    (inPeriod(it.openedAt, period) || (it.closedAt > 0L && inPeriod(it.closedAt, period))) }
+                val supplyInPeriod = state.supplyOrders.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                val requestsInPeriod = state.waterRequests.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
+                add("السندات: ${vouchers.size} | المدفوعات: ${payments.size} | جلسات الضخ: ${sessions.size} | التسليمات: ${deliveries.size}")
+                add("المصروفات: ${expenses.size} | المشتريات: ${purchases.size} | حركات المخزون: ${stock.size}")
+                add("الإيداعات: ${depositsInPeriod.size} | القيود المحاسبية: ${entriesInPeriod.size} | الفواتير: ${invoicesInPeriod.size}")
+                add("الصيانة: ${maintenanceInPeriod.size} | قراءات العدادات: ${meterInPeriod.size} | حركات العهدة: ${pettyInPeriod.size}")
+                add("الورديات: ${shiftsInPeriod.size} | أوامر التوريد: ${supplyInPeriod.size} | طلبات المياه: ${requestsInPeriod.size}")
+                depositsInPeriod.forEach { add("${date(it.createdAt)} | إيداع ${money(it.amount, it.currency)} | ${it.createdByName} | إثبات ${it.proof}") }
+                entriesInPeriod.forEach { add("${date(it.createdAt)} | قيد ${it.kind} | ${it.account} | ${money(it.amount, it.currency)} | ${it.createdByName}") }
+                invoicesInPeriod.forEach { add("${date(it.createdAt)} | فاتورة ${it.number} | ${it.partyName} | ${money(it.amount, it.currency)} | ${it.createdByName}") }
+                maintenanceInPeriod.forEach { add("${date(it.createdAt)} | صيانة ${it.kind} | ${it.description} | ${it.createdByName}") }
+                meterInPeriod.forEach { add("${date(it.createdAt)} | قراءة عداد سند ${it.voucherId} | ${it.before} → ${it.after} | ${it.createdByName}") }
+                pettyInPeriod.forEach { add("${date(it.createdAt)} | عهدة ${it.kind} | ${money(it.amount, currency)} | ${it.description} | ${it.createdByName}") }
+                shiftsInPeriod.forEach { add("وردية ${it.id} | فتح ${date(it.openedAt)} | إغلاق ${if (it.closedAt > 0L) date(it.closedAt) else "مفتوحة"} | الرصيد المتوقع ${money(it.expectedBalance, currency)} | الفعلي ${money(it.actualBalance, currency)}") }
+                supplyInPeriod.forEach { add("${date(it.createdAt)} | أمر توريد ${it.number} | ${money(it.amount, it.currency)} | ${it.status} | ${it.createdByName}") }
+                requestsInPeriod.forEach { add("${date(it.createdAt)} | طلب مياه ${it.requestNumber} | ${it.requestType.label()} | ${it.status.label()} | ${it.createdByName}") }
                 state.audit.filter { (it.wellId == wid || it.wellId == null) && inPeriod(it.at, period) }
                     .sortedByDescending { it.at }.forEach { add("${date(it.at)} | ${it.actorName} | ${it.action} | ${it.entity} | ${it.details}") }
             }
