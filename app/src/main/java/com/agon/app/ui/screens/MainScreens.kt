@@ -1291,6 +1291,7 @@ fun AuditScreen(vm: AppViewModel) {
     var reportTitle by remember { mutableStateOf("") }
     var reportPeriod by remember { mutableStateOf(todayOnly(nowMillis())) }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showAuditEntryForm by remember { mutableStateOf(false) }
     var evidenceFor by remember { mutableStateOf<String?>(null) }
     var evidenceText by remember { mutableStateOf("") }
     var detailFor by remember { mutableStateOf<String?>(null) }
@@ -1305,7 +1306,9 @@ fun AuditScreen(vm: AppViewModel) {
             ChipSelector(listOf("الكل", "ملاحظة", "مخالفة", "توصية", "تقرير رقابي"), filter, { filter = it })
         }
 
-        if (vm.buttonAllowed("تسجيل ملاحظة رقابية") || vm.buttonAllowed("تسجيل مخالفة") || vm.buttonAllowed("رفع توصية")) AppCard {
+        if (vm.buttonAllowed("تسجيل ملاحظة رقابية") || vm.buttonAllowed("تسجيل مخالفة") || vm.buttonAllowed("رفع توصية")) {
+            PrimaryButton("إضافة ملاحظة رقابية", { showAuditEntryForm = true }, icon = Icons.Default.Add)
+            if (showAuditEntryForm) AppCard {
             SectionTitle("تسجيل ملاحظة / مخالفة / توصية", Icons.Default.FactCheck)
             ChipSelector(listOf("ملاحظة", "مخالفة", "تقرير رقابي", "توصية"), kind, { kind = it })
             AppTextField(title, { title = it }, "العنوان")
@@ -1319,8 +1322,10 @@ fun AuditScreen(vm: AppViewModel) {
             }
             if (vm.buttonAllowed(label)) PrimaryButton(label, {
                 val e = vm.addAuditNote(kind, title, body, "", evidence, recommendation)
-                if (e != null) msg = e else { msg = null; title = ""; body = ""; evidence = ""; recommendation = ""; vm.showToast("سُجّلت دون تعديل أي سجل أصلي") }
+                if (e != null) msg = e else { msg = null; title = ""; body = ""; evidence = ""; recommendation = ""; showAuditEntryForm = false; vm.showToast("سُجّلت دون تعديل أي سجل أصلي") }
             }, icon = Icons.Default.Add)
+            SecondaryButton("إلغاء الإضافة", { showAuditEntryForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
 
         AppCard {
