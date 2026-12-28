@@ -296,7 +296,7 @@ fun ReportsScreen(vm: AppViewModel) {
             }
         }
 
-        AppCard {
+        if (hasPerm(state, Perm.VIEW_AUDIT)) AppCard {
             SectionTitle("ملخص التدقيق والمساءلة", Icons.Default.Policy)
             InfoRow("الملاحظات الرقابية", audit.notes.toString())
             InfoRow("المخالفات", audit.violations.toString())
