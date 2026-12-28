@@ -1487,17 +1487,26 @@ fun MaintenanceScreen(vm: AppViewModel) {
         if (vm.allowed(Res.MAINTENANCE, Cap.CREATE)) {
             PrimaryButton("إضافة بلاغ صيانة", { showCreateForm = true }, icon = Icons.Default.Add)
             if (showCreateForm) AppCard {
-            SectionTitle("تسجيل بلاغ عطل / احتياج صيانة", Icons.Default.Build)
-            DropdownPicker("النوع", vm.state.value.settings.maintenanceTypes.map { it to it }, type, { type = it })
-            AppTextField(desc, { desc = it }, "وصف العطل أو الاحتياج / التقرير الفني", maxLines = 3, singleLine = false)
-            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            PrimaryButton("حفظ البلاغ الفني", {
-                val e = vm.recordFault(type, desc)
-                if (e != null) msg = e else { msg = null; desc = ""; vm.showToast("سُجّل البلاغ في سجل التدقيق") }
-            }, icon = Icons.Default.Send)
-        } else AppCard {
-            SectionTitle("متابعة الصيانة", Icons.Default.Build)
-            Text("دورك يسمح بعرض ومتابعة البلاغات الفنية دون إنشائها.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SectionTitle("تسجيل بلاغ عطل / احتياج صيانة", Icons.Default.Build)
+                DropdownPicker("النوع", vm.state.value.settings.maintenanceTypes.map { it to it }, type, { type = it })
+                AppTextField(desc, { desc = it }, "وصف العطل أو الاحتياج / التقرير الفني", maxLines = 3, singleLine = false)
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                PrimaryButton("حفظ البلاغ الفني", {
+                    val e = vm.recordFault(type, desc)
+                    if (e != null) msg = e else {
+                        msg = null
+                        desc = ""
+                        showCreateForm = false
+                        vm.showToast("سُجّل البلاغ في سجل التدقيق")
+                    }
+                }, icon = Icons.Default.Send)
+                SecondaryButton("إلغاء الإضافة", { showCreateForm = false; msg = null }, icon = Icons.Default.Close)
+            }
+        } else {
+            AppCard {
+                SectionTitle("متابعة الصيانة", Icons.Default.Build)
+                Text("دورك يسمح بعرض ومتابعة البلاغات الفنية دون إنشائها.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         SectionTitle("البلاغات الفنية (${records.size})", Icons.Default.History)
         if (records.isEmpty()) EmptyState("لا توجد بلاغات صيانة مسجلة.", Icons.Default.Build)
