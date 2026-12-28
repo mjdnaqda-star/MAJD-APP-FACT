@@ -3,6 +3,7 @@ package com.agon.app.ui.screens
 import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -124,7 +125,11 @@ fun ReportsScreen(vm: AppViewModel) {
         AppCard {
             SectionTitle("تقارير السندات", Icons.Default.Receipt)
             Text("سجل مرتب حسب تاريخ الإنشاء ورقم السند، مع تقرير شامل أو مشاركة كل سند منفرداً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            DropdownPicker("تصنيف السندات", voucherTypes, voucherFilter, { voucherFilter = it; expandedVoucherId = null })
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                voucherTypes.forEach { (value, label) ->
+                    FilterChip(selected = voucherFilter == value, onClick = { voucherFilter = value; expandedVoucherId = null }, label = { Text(label, maxLines = 1) })
+                }
+            }
             InfoRow("عدد السندات", filteredVouchers.size.toString())
             InfoRow("إجمالي القيمة", moneyWithCurrency(filteredVouchers.sumOf { it.amount }, vm.currentWell?.currency ?: Currency.YER))
             InfoRow("إجمالي المدفوع", moneyWithCurrency(filteredVouchers.sumOf { it.paidAmount }, vm.currentWell?.currency ?: Currency.YER))
@@ -185,12 +190,17 @@ fun ReportsScreen(vm: AppViewModel) {
             Text("كل تقرير يُحسب من سجلات البئر الفعلية، ويُصفّى حسب تاريخ العملية، وتُتاح الأنواع التي يسمح بها دور المستخدم فقط.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (operationalKinds.isNotEmpty()) {
-                DropdownPicker(
-                    "نوع التقرير",
-                    operationalKinds.map { it.name to it.title },
-                    operationalKind.name,
-                    { selectedOperationalKind = OperationalReportKind.valueOf(it) }
-                )
+                Text("اختر نوع التقرير", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    operationalKinds.forEach { kind ->
+                        FilterChip(
+                            selected = operationalKind == kind,
+                            onClick = { selectedOperationalKind = kind },
+                            label = { Text(kind.title, maxLines = 1) },
+                            leadingIcon = if (operationalKind == kind) ({ Icon(Icons.Default.Check, contentDescription = null) }) else null
+                        )
+                    }
+                }
                 InfoRow("عدد تفاصيل التقرير", operationalReport.lines.size.toString())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatCard("المقبوض", formatMoney(operationalReport.totalIncome), Icons.Default.TrendingUp, Modifier.weight(1f))
@@ -248,12 +258,17 @@ fun ReportsScreen(vm: AppViewModel) {
             SectionTitle("إعداد التقرير", Icons.Default.Assessment)
             InfoRow("البئر", wellName)
             if (availableTypes.isNotEmpty()) {
-                DropdownPicker(
-                    "نوع التقرير",
-                    availableTypes.map { it.name to it.label() },
-                    type.name,
-                    { value -> selectedType = StatementType.valueOf(value) }
-                )
+                Text("اختر نوع التقرير المالي", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    availableTypes.forEach { item ->
+                        FilterChip(
+                            selected = type == item,
+                            onClick = { selectedType = item },
+                            label = { Text(item.label(), maxLines = 1) },
+                            leadingIcon = if (type == item) ({ Icon(Icons.Default.Check, contentDescription = null) }) else null
+                        )
+                    }
+                }
             } else {
                 EmptyState("لا توجد تقارير مالية متاحة لهذا الدور. استخدم كشف حساب المستفيد إذا كنت مستفيداً.", Icons.Default.Lock)
             }
