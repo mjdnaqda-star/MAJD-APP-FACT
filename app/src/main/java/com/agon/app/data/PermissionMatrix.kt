@@ -50,7 +50,7 @@ private fun caps(vararg c: Cap) = c.toSet()
 fun allowed(role: Role?, res: Res, cap: Cap): Boolean = when (role) {
     Role.DEVELOPER -> when (res) {
         Res.PROFILE -> cap == Cap.VIEW
-        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.APPROVE, Cap.REJECT)
+        Res.DEVICE_ACCESS -> false
         Res.INVITE -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ARCHIVE, Cap.REJECT, Cap.MANAGE_USERS)
         Res.EMPLOYEE -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ARCHIVE, Cap.MANAGE_USERS)
         Res.WELL_SETTINGS -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ARCHIVE, Cap.MANAGE_SETTINGS)
@@ -64,7 +64,7 @@ fun allowed(role: Role?, res: Res, cap: Cap): Boolean = when (role) {
         // اعتماد سند المياه حصرياً لأمين الصندوق من الصفحة نفسها؛ المدير يتابع ويصدّر فقط
         Res.WATER_VOUCHER -> cap in caps(Cap.VIEW, Cap.EXPORT, Cap.PRINT)
         Res.WATER_REQUEST -> cap == Cap.VIEW
-        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.APPROVE, Cap.REJECT)
+        Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE)
         Res.FINANCIAL_VOUCHER -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.SUBMIT, Cap.APPROVE, Cap.REJECT, Cap.EXPORT)
         Res.PUMPING -> cap == Cap.VIEW
         Res.TASK -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EDIT, Cap.ASSIGN)
