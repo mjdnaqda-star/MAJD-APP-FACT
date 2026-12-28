@@ -1095,10 +1095,13 @@ fun WellsScreen(vm: AppViewModel) {
     var timePrice by remember { mutableStateOf("0") }
     var unit by remember { mutableStateOf("خزان") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateWellForm by remember { mutableStateOf(false) }
     var editWell by remember { mutableStateOf<Well?>(null) }
     val wells = if (vm.role == Role.DEVELOPER) s.wells else s.wells.filter { w -> s.memberships.any { it.userId == vm.session?.userId && it.wellId == w.id } }
     FormScreen("الآبار وإعداد المنظومة", "كل بئر وحدة تشغيلية ومالية مستقلة — عزل تام للبيانات") {
-        AppCard {
+        if (vm.buttonAllowed("حفظ البئر واعتماده")) {
+            PrimaryButton("إضافة بئر", { showCreateWellForm = true }, icon = Icons.Default.Add)
+            if (showCreateWellForm) AppCard {
             SectionTitle("إنشاء بئر / اعتماد إنشائه", Icons.Default.Add)
             AppTextField(name, { name = it }, "اسم البئر", icon = Icons.Default.WaterDrop)
             AppTextField(code, { code = it }, "رمز البئر", icon = Icons.Default.Key)
@@ -1118,8 +1121,10 @@ fun WellsScreen(vm: AppViewModel) {
                 Text("لا تملك صلاحية إنشاء بئر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else PrimaryButton("حفظ البئر واعتماده", {
                 val e = vm.createWell(name, code, orgId, location, managerName, managerPhone, energy, sale, currency, price, unit, timePrice)
-                if (e != null) msg = e else { msg = null; name = ""; code = ""; timePrice = "0"; vm.showToast("تم اعتماد البئر") }
+                if (e != null) msg = e else { msg = null; name = ""; code = ""; timePrice = "0"; showCreateWellForm = false; vm.showToast("تم اعتماد البئر") }
             }, icon = Icons.Default.Check)
+            SecondaryButton("إلغاء الإضافة", { showCreateWellForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         SectionTitle("الآبار (${wells.size})", Icons.Default.WaterDrop)
         wells.forEach { w ->
@@ -1187,9 +1192,12 @@ fun BeneficiariesScreen(vm: AppViewModel) {
     var notes by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateBeneficiaryForm by remember { mutableStateOf(false) }
     val list = vm.beneficiaries().filter { query.isBlank() || it.name.contains(query) || it.phone.contains(query) }
     FormScreen("المستفيدون", "بيانات مرتبطة بالبئر الحالي فقط") {
-        if (vm.allowed(Res.BENEFICIARY, Cap.CREATE)) AppCard {
+        if (vm.allowed(Res.BENEFICIARY, Cap.CREATE)) {
+            PrimaryButton("إضافة مستفيد", { showCreateBeneficiaryForm = true }, icon = Icons.Default.Add)
+            if (showCreateBeneficiaryForm) AppCard {
             SectionTitle("إضافة مستفيد", Icons.Default.Person)
             AppTextField(name, { name = it }, "الاسم", icon = Icons.Default.Person)
             AppTextField(phone, { phone = it }, "الهاتف", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
@@ -1198,8 +1206,10 @@ fun BeneficiariesScreen(vm: AppViewModel) {
             if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             PrimaryButton("حفظ المستفيد", {
                 val e = vm.addBeneficiary(name, phone, address, notes)
-                if (e != null) msg = e else { msg = null; name = ""; phone = ""; address = ""; notes = ""; vm.showToast("تم الحفظ") }
+                if (e != null) msg = e else { msg = null; name = ""; phone = ""; address = ""; notes = ""; showCreateBeneficiaryForm = false; vm.showToast("تم الحفظ") }
             }, icon = Icons.Default.Add)
+            SecondaryButton("إلغاء الإضافة", { showCreateBeneficiaryForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         AppTextField(query, { query = it }, "بحث بالاسم أو الهاتف", icon = Icons.Default.Search)
         if (list.isEmpty()) EmptyState("لا يوجد مستفيدون مطابقون.", Icons.Default.People)
