@@ -175,7 +175,17 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 InfoRow("النوع / التصنيف", "${v.type.label()} · ${if (v.type.category() == VoucherCategory.WATER_SALE) "بيع مياه" else "مالي / إداري"}")
                 InfoRow("المنشئ / دوره", "${v.createdByName} · ${v.creatorRole?.label() ?: "-"}")
                 InfoRow("المعتمد المطلوب", vm.requiredApproverLabel(v))
+                InfoRow("المدير المسؤول", v.managerName.ifBlank { "-" })
                 InfoRow("المستفيد / الطرف", v.beneficiaryName.ifBlank { v.supplierName })
+                InfoRow("المعتمد", v.approverName.ifBlank { v.approvedBy.ifBlank { "-" } })
+                InfoRow("مسؤول التشغيل", v.assignedOperatorName.ifBlank { "-" })
+                InfoRow("مسؤول التحصيل", v.assignedCollectorName.ifBlank { "-" })
+                val linkedPayments = s.payments.filter { it.voucherId == v.id && it.wellId == v.wellId }.sortedByDescending { it.createdAt }
+                val linkedSessions = s.pumpingSessions.filter { it.voucherId == v.id && it.wellId == v.wellId }.sortedByDescending { it.createdAt }
+                val linkedDeliveries = s.deliveries.filter { it.voucherId == v.id && it.wellId == v.wellId }.sortedByDescending { it.deliveredAt }
+                InfoRow("حركات السداد", "${linkedPayments.size} · آخر حركة: ${linkedPayments.firstOrNull()?.let { formatTime(it.createdAt) } ?: "-"}")
+                InfoRow("جلسات الضخ", "${linkedSessions.size} · آخر مشغّل: ${linkedSessions.firstOrNull()?.operatorName ?: "-"}")
+                InfoRow("دفعات التسليم", "${linkedDeliveries.size} · آخر موزّع: ${linkedDeliveries.firstOrNull()?.responsible ?: "-"}")
                 if (v.type == VoucherType.INCREASE && v.linkedVoucherId != null) {
                     val baseNum = s.vouchers.firstOrNull { it.id == v.linkedVoucherId }?.number ?: v.linkedVoucherId
                     InfoRow("مرتبط بالسند الأصلي", baseNum)
