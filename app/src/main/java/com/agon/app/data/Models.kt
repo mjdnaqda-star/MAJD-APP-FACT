@@ -767,7 +767,7 @@ fun defaultFeatures(): Map<String, Boolean> = mapOf(
     "pumping" to true, "delivery" to true, "finance" to true, "employees" to true,
     "notifications" to true, "audit" to true, "assistant" to true,
     "settings" to true, "maintenance" to true, "myProfile" to true,
-    "operationsHub" to true
+    "operationsHub" to true, "reports" to true
 )
 
 fun defaultRoleFeatures(): Map<String, Map<String, Boolean>> = Role.entries.associate { role ->
