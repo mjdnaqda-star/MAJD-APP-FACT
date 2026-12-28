@@ -267,7 +267,7 @@ object OperationalReports {
                 pettyInPeriod.forEach { add("${date(it.createdAt)} | عهدة ${it.kind} | ${money(it.amount, currency)} | ${it.description} | ${it.createdByName}") }
                 shiftsInPeriod.forEach { add("وردية ${it.id} | فتح ${date(it.openedAt)} | إغلاق ${if (it.closedAt > 0L) date(it.closedAt) else "مفتوحة"} | الرصيد المتوقع ${money(it.expectedBalance, currency)} | الفعلي ${money(it.actualBalance, currency)}") }
                 supplyInPeriod.forEach { add("${date(it.createdAt)} | أمر توريد ${it.number} | ${money(it.amount, it.currency)} | ${it.status} | ${it.createdByName}") }
-                requestsInPeriod.forEach { add("${date(it.createdAt)} | طلب مياه ${it.requestNumber} | ${it.requestType.label()} | ${it.status.label()} | ${it.createdByName}") }
+                requestsInPeriod.forEach { add("${date(it.createdAt)} | طلب مياه ${it.requestNumber} | ${it.requestType.label()} | ${it.status.label()} | ${it.beneficiaryName}") }
                 state.audit.filter { (it.wellId == wid || it.wellId == null) && inPeriod(it.at, period) }
                     .sortedByDescending { it.at }.forEach { add("${date(it.at)} | ${it.actorName} | ${it.action} | ${it.entity} | ${it.details}") }
             }
