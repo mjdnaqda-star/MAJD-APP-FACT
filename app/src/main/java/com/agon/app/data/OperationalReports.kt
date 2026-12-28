@@ -29,6 +29,7 @@ data class OperationalReport(
     val waterPumped: Long = 0L,
     val waterDelivered: Long = 0L,
     val closingBalance: Long = 0L,
+    val waterRemaining: Long = 0L,
     val note: String = ""
 )
 
@@ -112,7 +113,7 @@ object OperationalReports {
                     val total = bs.sumOf { (it.amount - it.discount).coerceAtLeast(0L) }
                     val paid = bs.sumOf { it.paidAmount }
                     val remaining = bs.sumOf { it.remaining }
-                    add("${ben.name} | ${bs.size} | ${qty} ${well?.unitName ?: "وحدة"} | $bp | $bd | ${money(total, currency)} | ${money(paid, currency)} | ${money(remaining, currency)}")
+                    add("${ben.name} | ${bs.size} | ${qty} ${well?.unitName ?: "وحدة"} | مضخوخ $bp | مسلّم $bd | متبقي مياه ${(qty - bd).coerceAtLeast(0)} | ${money(total, currency)} | ${money(paid, currency)} | ${money(remaining, currency)}")
                 }
                 add("دفعات مسجلة خلال الفترة:")
                 payments.filter { it.beneficiaryId != null }.sortedByDescending { it.createdAt }.forEach { p ->
@@ -232,7 +233,7 @@ object OperationalReports {
                     add("رصيد الإقفال في نهاية الفترة: ${money(closing, currency)}")
                     add("المستحقات غير المحصلة حتى تاريخ الإقفال: ${money(dueAtCutoff, currency)}")
                     add("عدد السندات خلال الفترة: ${vouchers.size} | جلسات الضخ خلال الفترة: ${sessions.size} | التسليمات خلال الفترة: ${deliveries.size}")
-                    add("إجمالي المياه حتى تاريخ الإقفال — المطلوبة: $requestedAtCutoff | المضخوخة: $pumpedAtCutoff | المسلّمة: $deliveredAtCutoff")
+                    add("إجمالي المياه حتى تاريخ الإقفال — المطلوبة: $requestedAtCutoff | المضخوخة: $pumpedAtCutoff | المسلّمة: $deliveredAtCutoff | المتبقي للتسليم: ${(requestedAtCutoff - deliveredAtCutoff).coerceAtLeast(0)}")
                     add("تفصيل الأرصدة المتبقية حسب اسم المستفيد حتى تاريخ الإقفال:")
                     beneficiaries.forEach { ben ->
                         val remaining = vouchersAtCutoff.filter { it.beneficiaryId == ben.id }.sumOf { remainingAtCutoff(it) }
@@ -273,7 +274,7 @@ object OperationalReports {
             }
         }
         return OperationalReport(kind, period, rows, inc, out, due, requested, pumped, delivered,
-            computedClosingBalance, note = if (kind == OperationalReportKind.ANNUAL_CLOSING)
+            computedClosingBalance, waterRemaining = (requested - delivered).coerceAtLeast(0), note = if (kind == OperationalReportKind.ANNUAL_CLOSING)
                 "كشف جرد ختامي محسوب من السجل النقدي المتاح. راجع الحركات غير المسجلة قبل اعتماد الجرد."
             else if (rows.size <= 4) "لا توجد تفاصيل مسجلة ضمن الفترة المحددة." else "")
     }
