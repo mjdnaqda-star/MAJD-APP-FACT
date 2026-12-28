@@ -1,0 +1,158 @@
+name: Publish Android Release (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: "رقم إصدار Android المتزايد (أكبر من الإصدار السابق)"
+        required: true
+        type: string
+      version_name:
+        description: "اسم الإصدار، مثال 1.1.0"
+        required: true
+        type: string
+      release_notes:
+        description: "ملاحظات الإصدار"
+        required: false
+        type: string
+        default: "تحسينات وإصلاحات."
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Test, build, sign and publish APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+
+      - name: Validate release inputs
+        env:
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          if ! [[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::version_code must be a positive integer."
+            exit 1
+          fi
+          if ! [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::version_name must look like 1.2 or 1.2.3."
+            exit 1
+          fi
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=v$VERSION_NAME" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: gradle
+
+      - name: Configure Android SDK 36
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=$(command -v sdkmanager || true)
+          if [ -z "$SDKMANAGER" ]; then
+            for candidate in "$SDK_DIR"/cmdline-tools/*/bin/sdkmanager; do
+              if [ -x "$candidate" ]; then SDKMANAGER="$candidate"; break; fi
+            done
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager not found."
+            exit 1
+          fi
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Prepare Firebase configuration when supplied
+        env:
+          GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -f app/google-services.json ]; then
+            echo "Using repository Firebase configuration."
+          elif [ -n "$GOOGLE_SERVICES_JSON_SECRET" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" > app/google-services.json
+            python3 -m json.tool app/google-services.json >/dev/null
+            chmod 600 app/google-services.json
+          else
+            echo "::notice::No Firebase build configuration supplied; app will use its existing local-only build behavior."
+          fi
+
+      - name: Run unit tests and compile
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:compileDebugKotlin :app:compileDebugUnitTestKotlin :app:testDebugUnitTest --no-daemon --console=plain
+
+      - name: Require permanent release signing secrets
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
+        run: |
+          MISSING=""
+          [ "$HAS_KEYSTORE" = "true" ] || MISSING="$MISSING RELEASE_KEYSTORE_BASE64"
+          [ "$HAS_STORE_PASS" = "true" ] || MISSING="$MISSING RELEASE_STORE_PASSWORD"
+          [ "$HAS_KEY_ALIAS" = "true" ] || MISSING="$MISSING RELEASE_KEY_ALIAS"
+          [ "$HAS_KEY_PASS" = "true" ] || MISSING="$MISSING RELEASE_KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Permanent signing secrets are missing:$MISSING"
+            exit 1
+          fi
+
+      - name: Build signed release APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -alias "$RELEASE_KEY_ALIAS" -storepass:env RELEASE_STORE_PASSWORD >/dev/null
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace \
+            -PVERSION_CODE="$VERSION_CODE" \
+            -PVERSION_NAME="$VERSION_NAME" \
+            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$RELEASE_STORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$RELEASE_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$RELEASE_KEY_PASSWORD"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: app-release-${{ inputs.version_name }}
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.release_notes }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::Release $RELEASE_TAG already exists; choose a new version_name."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" app/build/outputs/apk/release/app-release.apk \
+            --title "إدارة منظومة المياه $VERSION_NAME" \
+            --notes "$NOTES"
+          echo "Published $RELEASE_TAG"
+      - name: Cleanup temporary secrets
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore" app/google-services.json
