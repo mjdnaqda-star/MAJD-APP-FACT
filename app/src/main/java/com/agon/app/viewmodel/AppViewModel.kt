@@ -1540,7 +1540,7 @@ class AppViewModel @JvmOverloads constructor(
         val (number, counters) = nextNo(currentWell?.code ?: "W", "DLV", state.value.counters, state.value)
         val session = Delivery(
             id = id, number = number, voucherId = v.id, wellId = v.wellId, qty = 0,
-            responsible = actor.name, deliveredAt = 0L, note = "",
+            responsible = actor.name, deliveredAt = 0L, note = "بدء التوزيع: " + formatTime(now),
             status = "RUNNING", startedAt = now, distributorId = actor.id
         )
         repo.mutate { st ->
@@ -1576,7 +1576,8 @@ class AppViewModel @JvmOverloads constructor(
         if (progressQty > available) return "الكمية المسجلة أكبر من المتاح لهذا السند (${available} ${v.unit})"
         val now = nowMillis()
         repo.mutate { st -> st.copy(
-            deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(qty = progressQty, status = "PAUSED", pausedAt = now, note = reason) else it },
+            deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(qty = progressQty, status = "PAUSED", pausedAt = now,
+                note = listOf(it.note, "إيقاف مؤقت: " + formatTime(now) + " · " + reason).filter { item -> item.isNotBlank() }.joinToString(" | ")) else it },
             audit = st.audit + audit("إيقاف التوزيع مؤقتاً", "جلسة توزيع", sessionId, reason, d.wellId),
             syncQueue = BeneficiaryExecution.appendSyncItem(st, "Delivery", sessionId, "UPDATE", d.wellId, now,
                 state.value.session?.deviceId.orEmpty(), "delivery-pause:$sessionId:$now")
@@ -1594,7 +1595,8 @@ class AppViewModel @JvmOverloads constructor(
         if (d.status != "PAUSED") return "جلسة التوزيع ليست متوقفة مؤقتاً"
         val now = nowMillis()
         repo.mutate { st -> st.copy(
-            deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(status = "RUNNING", resumedAt = now) else it },
+            deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(status = "RUNNING", resumedAt = now,
+                note = listOf(it.note, "استئناف: " + formatTime(now)).filter { item -> item.isNotBlank() }.joinToString(" | ")) else it },
             audit = st.audit + audit("استئناف التوزيع", "جلسة توزيع", sessionId, d.number, d.wellId),
             syncQueue = BeneficiaryExecution.appendSyncItem(st, "Delivery", sessionId, "UPDATE", d.wellId, now,
                 state.value.session?.deviceId.orEmpty(), "delivery-resume:$sessionId:$now")
@@ -1626,7 +1628,7 @@ class AppViewModel @JvmOverloads constructor(
             st.copy(
                 deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(
                     qty = qty, deliveredAt = now, endedAt = now, status = if (complete) "COMPLETED" else "PARTIAL",
-                    note = listOf(d.note, note).filter { it.isNotBlank() }.joinToString(" · ")
+                    note = listOf(d.note, "إنهاء: " + formatTime(now), note).filter { it.isNotBlank() }.joinToString(" | ")
                 ) else it },
                 vouchers = st.vouchers.map { if (it.id == v.id) it.copy(
                     deliveredQty = newDelivered,
