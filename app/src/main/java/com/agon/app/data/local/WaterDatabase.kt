@@ -164,7 +164,7 @@ abstract class WaterDatabase : RoomDatabase() {
         fun buildInMemoryDatabase(context: Context): WaterDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, WaterDatabase::class.java)
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(foreignKeyCallback)
                 .build()
     }
