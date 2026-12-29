@@ -154,15 +154,18 @@ fun vouchersVisibleTo(state: AppState, role: Role?, userId: String?, wellId: Str
 }
 
 /** السندات الجاهزة للضخ لدى التشغيل — مع استبعاد سندات الزيادة المُرحّلة للأصل منعاً للتكرار. */
-fun pumpableVouchersFor(state: AppState, role: Role?, userId: String?, wellId: String?): List<Voucher> =
-    vouchersVisibleTo(state, role, userId, wellId).filter {
+fun pumpableVouchersFor(state: AppState, role: Role?, userId: String?, wellId: String?): List<Voucher> {
+    // قائمة تشغيل المضخة وبيانات تنفيذ الضخ للمشغّل فقط؛ الموزّع يستلم ناتج الضخ في شاشة التوزيع.
+    if (role != Role.OPERATOR) return emptyList()
+    return vouchersVisibleTo(state, role, userId, wellId).filter {
         it.type.category() == VoucherCategory.WATER_SALE &&
             it.status == VoucherStatus.APPROVED &&
             !it.pumpingLocked &&
             it.pumpRemaining > 0 &&
             !state.isConsolidatedIncrease(it) &&
-            (role != Role.OPERATOR || it.assignedOperatorId == null || it.assignedOperatorId == userId)
+            (it.assignedOperatorId == null || it.assignedOperatorId == userId)
     }.distinctBy { it.id }
+}
 
 /** السندات الجاهزة للتوزيع فور اعتماد أمين الصندوق — دون انتظار إسناد المدير ودون افتراض وقوع الضخ/التسليم. */
 fun readyForDeliveryVouchersFor(state: AppState, role: Role?, userId: String?, wellId: String?): List<Voucher> =
