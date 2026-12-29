@@ -527,6 +527,17 @@ class RoomDatabaseAndMigrationTest {
                     .replace(", `acceptedByUid` TEXT NOT NULL", "")
                     .replace(", `acceptedAt` INTEGER", "")
                     .replace(", `failedAttempts` INTEGER NOT NULL", "")
+            } else if (tableName == "deliveries") {
+                // The reference database is generated from the current v4 schema.
+                // Recreate the historical v2 deliveries table so MIGRATION_3_4
+                // can add these columns instead of failing with duplicate-column errors.
+                sql = sql
+                    .replace(", `status` TEXT NOT NULL", "")
+                    .replace(", `startedAt` INTEGER NOT NULL", "")
+                    .replace(", `pausedAt` INTEGER NOT NULL", "")
+                    .replace(", `resumedAt` INTEGER NOT NULL", "")
+                    .replace(", `endedAt` INTEGER NOT NULL", "")
+                    .replace(", `distributorId` TEXT NOT NULL", "")
             } else if (tableName == "sync_queue") {
                 sql = sql
                     .replace(", `collectionName` TEXT NOT NULL", "")
