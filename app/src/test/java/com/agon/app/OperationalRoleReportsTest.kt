@@ -56,10 +56,23 @@ class OperationalRoleReportsTest {
             responsible = "موزّع الاختبار",
             deliveredAt = 300L
         )
+        val activeDistribution = Delivery(
+            id = "D-REPORT-PAUSED",
+            number = "DLV-REPORT-PAUSED",
+            voucherId = voucher.id,
+            wellId = voucher.wellId,
+            qty = 0,
+            responsible = "موزّع الاختبار",
+            deliveredAt = 0L,
+            status = "PAUSED",
+            startedAt = 150L,
+            pausedAt = 180L,
+            distributorId = "U-DST"
+        )
         val state = base.copy(
             vouchers = listOf(voucher),
             pumpingSessions = listOf(session),
-            deliveries = listOf(delivery)
+            deliveries = listOf(delivery, activeDistribution)
         )
 
         val pumping = OperationalReports.build(
@@ -75,6 +88,7 @@ class OperationalRoleReportsTest {
         assertTrue(distribution.lines.any { it.contains("المتبقي للمستفيدين: 8") })
         assertTrue(distribution.lines.any { it.contains(beneficiary.name) })
         assertTrue(distribution.lines.any { it.contains("موزّع الاختبار") })
+        assertTrue(distribution.lines.any { it.contains("DLV-REPORT-PAUSED") && it.contains("متوقف مؤقتاً") })
         if (beneficiary.phone.isNotBlank()) {
             assertTrue(distribution.lines.any { it.contains(beneficiary.phone) })
         }
