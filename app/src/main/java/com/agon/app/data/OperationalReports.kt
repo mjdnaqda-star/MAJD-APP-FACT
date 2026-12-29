@@ -227,7 +227,8 @@ object OperationalReports {
                     val ben = state.beneficiaries.firstOrNull { it.id == v?.beneficiaryId && it.wellId == wid }
                     val phone = ben?.phone?.takeIf { it.isNotBlank() }
                         ?: state.users.firstOrNull { it.id == ben?.userId }?.phone.orEmpty()
-                    val remaining = ((v?.requestedQty ?: 0) - (v?.deliveredQty ?: 0)).coerceAtLeast(0)
+                    val activeProgress = activeDeliveryProgress.filter { it.voucherId == d.voucherId }.sumOf { it.qty }
+                    val remaining = ((v?.requestedQty ?: 0) - (v?.deliveredQty ?: 0) - activeProgress).coerceAtLeast(0)
                     add("${date(d.deliveredAt)} | ${d.number} | ${v?.number ?: d.voucherId} | ${ben?.name ?: v?.beneficiaryName ?: "-"} | ${phone.ifBlank { "-" }} | الكمية ${d.qty} | المتبقي ${remaining} | بدأ ${if (d.startedAt > 0L) formatTime(d.startedAt) else "-"} | توقف ${if (d.pausedAt > 0L) formatTime(d.pausedAt) else "-"} | استئناف ${if (d.resumedAt > 0L) formatTime(d.resumedAt) else "-"} | انتهى ${if (d.endedAt > 0L) formatTime(d.endedAt) else formatTime(d.deliveredAt)} | الحالة ${d.status} | الموزّع ${d.responsible} | ${d.note}")
                 }
             }
