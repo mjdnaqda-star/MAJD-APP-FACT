@@ -196,13 +196,23 @@ object OperationalReports {
                     }
                     add("${v.number} | ${v.beneficiaryName} | ${phone.ifBlank { "-" }} | ${v.requestedQty} ${v.unit} | ${v.pumpedQty} ${v.unit} | ${v.deliveredQty} ${v.unit} | ${available} ${v.unit} | ${remaining} ${v.unit} | ${status}")
                 }
-                add("حركات التسليم المسجلة:")
+                val activeDistributionSessions = state.deliveries.filter {
+                    it.wellId == wid && it.status in setOf("RUNNING", "PAUSED") &&
+                        inPeriod(if (it.startedAt > 0L) it.startedAt else it.deliveredAt, period)
+                }
+                add("جلسات التوزيع المفتوحة أو المتوقفة مؤقتاً: ${activeDistributionSessions.size}")
+                activeDistributionSessions.sortedByDescending { it.startedAt }.forEach { d ->
+                    val v = state.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == wid }
+                    add("جلسة ${d.number} | ${v?.beneficiaryName ?: "-"} | ${if (d.status == "PAUSED") "متوقف مؤقتاً" else "جارٍ التوزيع"} | بدأ ${date(d.startedAt)} ${formatTime(d.startedAt)} | توقف ${if (d.pausedAt > 0L) formatTime(d.pausedAt) else "-"} | استئناف ${if (d.resumedAt > 0L) formatTime(d.resumedAt) else "-"} | الموزّع ${d.responsible}")
+                }
+                add("حركات التسليم المكتملة والمسجلة:")
                 deliveries.sortedByDescending { it.deliveredAt }.forEach { d ->
                     val v = state.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == wid }
                     val ben = state.beneficiaries.firstOrNull { it.id == v?.beneficiaryId && it.wellId == wid }
                     val phone = ben?.phone?.takeIf { it.isNotBlank() }
                         ?: state.users.firstOrNull { it.id == ben?.userId }?.phone.orEmpty()
-                    add("${date(d.deliveredAt)} | ${d.number} | ${v?.number ?: d.voucherId} | ${ben?.name ?: v?.beneficiaryName ?: "-"} | ${phone.ifBlank { "-" }} | الكمية ${d.qty} | الموزّع ${d.responsible} | ${d.note}")
+                    val remaining = ((v?.requestedQty ?: 0) - (v?.deliveredQty ?: 0)).coerceAtLeast(0)
+                    add("${date(d.deliveredAt)} | ${d.number} | ${v?.number ?: d.voucherId} | ${ben?.name ?: v?.beneficiaryName ?: "-"} | ${phone.ifBlank { "-" }} | الكمية ${d.qty} | المتبقي ${remaining} | بدأ ${if (d.startedAt > 0L) formatTime(d.startedAt) else "-"} | توقف ${if (d.pausedAt > 0L) formatTime(d.pausedAt) else "-"} | استئناف ${if (d.resumedAt > 0L) formatTime(d.resumedAt) else "-"} | انتهى ${if (d.endedAt > 0L) formatTime(d.endedAt) else formatTime(d.deliveredAt)} | الحالة ${d.status} | الموزّع ${d.responsible} | ${d.note}")
                 }
             }
             OperationalReportKind.USERS -> buildList {
