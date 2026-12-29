@@ -996,6 +996,7 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
                 InfoRow("الكمية المحفوظة في الجلسة", active.qty.toString() + " " + activeVoucher.unit)
                 if (active.pausedAt > 0) InfoRow("آخر إيقاف مؤقت", formatTime(active.pausedAt))
                 if (active.resumedAt > 0) InfoRow("آخر استئناف", formatTime(active.resumedAt))
+                if (active.note.isNotBlank()) Text(active.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 InfoRow("المتاح بعد الكمية المحفوظة", "${(activeVoucher.pumpedQty - activeVoucher.deliveredQty - active.qty).coerceAtLeast(0)} ${activeVoucher.unit}")
                 AppTextField(qty, { qty = it }, "إجمالي الكمية الموزعة في هذه الجلسة حتى الآن", keyboardType = KeyboardType.Number)
                 AppTextField(note, { note = it }, "ملاحظات التوزيع", maxLines = 2, singleLine = false)
