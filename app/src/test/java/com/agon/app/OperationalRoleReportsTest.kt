@@ -1,0 +1,72 @@
+package com.agon.app
+
+import com.agon.app.data.*
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OperationalRoleReportsTest {
+    @Test
+    fun pumpingAndDeliveryReportsShowSeparateBalancesAndBeneficiaryIdentity() {
+        val base = seededTestState()
+        val beneficiary = base.beneficiaries.first()
+        val original = base.vouchers.first()
+        val voucher = original.copy(
+            id = "V-REPORT-ROLE",
+            number = "WTR-REPORT-ROLE",
+            wellId = beneficiary.wellId,
+            type = VoucherType.WATER,
+            beneficiaryId = beneficiary.id,
+            beneficiaryName = beneficiary.name,
+            status = VoucherStatus.APPROVED,
+            requestedQty = 10,
+            pumpedQty = 6,
+            deliveredQty = 2,
+            pumpingLocked = false
+        )
+        val session = PumpingSession(
+            id = "PS-REPORT-ROLE",
+            voucherId = voucher.id,
+            wellId = voucher.wellId,
+            seq = 1,
+            qty = 6,
+            energy = voucher.energy,
+            startTime = 100L,
+            endTime = 200L,
+            operatorName = "مشغّل الاختبار",
+            operatorId = "U-OPR",
+            operatorRole = Role.OPERATOR,
+            createdAt = 200L
+        )
+        val delivery = Delivery(
+            id = "D-REPORT-ROLE",
+            number = "DLV-REPORT-ROLE",
+            voucherId = voucher.id,
+            wellId = voucher.wellId,
+            qty = 2,
+            responsible = "موزّع الاختبار",
+            deliveredAt = 300L
+        )
+        val state = base.copy(
+            vouchers = listOf(voucher),
+            pumpingSessions = listOf(session),
+            deliveries = listOf(delivery)
+        )
+
+        val pumping = OperationalReports.build(
+            state, voucher.wellId, OperationalReportKind.PUMPING, ""
+        )
+        assertTrue(pumping.lines.any { it.contains("المتبقي للموزّعين: 4") })
+        assertTrue(pumping.lines.any { it.contains(beneficiary.name) && it.contains("4") })
+        assertTrue(pumping.lines.any { it.contains("مشغّل الاختبار") })
+
+        val distribution = OperationalReports.build(
+            state, voucher.wellId, OperationalReportKind.DELIVERY, ""
+        )
+        assertTrue(distribution.lines.any { it.contains("المتبقي للمستفيدين: 8") })
+        assertTrue(distribution.lines.any { it.contains(beneficiary.name) })
+        assertTrue(distribution.lines.any { it.contains("موزّع الاختبار") })
+        if (beneficiary.phone.isNotBlank()) {
+            assertTrue(distribution.lines.any { it.contains(beneficiary.phone) })
+        }
+    }
+}
