@@ -172,7 +172,7 @@ object OperationalReports {
                 add("تفاصيل جلسات الضخ:")
                 sessions.sortedByDescending { if (it.createdAt > 0L) it.createdAt else it.startTime }.forEach { ps ->
                     val v = state.vouchers.firstOrNull { it.id == ps.voucherId && it.wellId == wid }
-                    add("${date(if (ps.createdAt > 0L) ps.createdAt else ps.startTime)} | ${v?.number ?: ps.voucherId} | ${v?.beneficiaryName ?: "-"} | جلسة ${ps.seq} | الكمية ${ps.qty} | المشغّل ${ps.operatorName} | الحالة ${ps.statusLabelAr()} | المدة ${ps.durationMinutes} دقيقة | ${ps.note}")
+                    add("${date(if (ps.createdAt > 0L) ps.createdAt else ps.startTime)} | معرّف الجلسة ${ps.id} | ${v?.number ?: ps.voucherId} | ${v?.beneficiaryName ?: "-"} | جلسة ${ps.seq} | الكمية ${ps.qty} | المشغّل ${ps.operatorName} | الحالة ${ps.statusLabelAr()} | المدة ${ps.durationMinutes} دقيقة | ${ps.note}")
                 }
             }
             OperationalReportKind.DELIVERY -> buildList {
