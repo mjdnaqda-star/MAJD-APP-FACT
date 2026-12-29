@@ -996,7 +996,7 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
                 InfoRow("الكمية المحفوظة في الجلسة", active.qty.toString() + " " + activeVoucher.unit)
                 if (active.pausedAt > 0) InfoRow("آخر إيقاف مؤقت", formatTime(active.pausedAt))
                 if (active.resumedAt > 0) InfoRow("آخر استئناف", formatTime(active.resumedAt))
-                InfoRow("المتاح لهذا المستفيد", "${(activeVoucher.pumpedQty - activeVoucher.deliveredQty).coerceAtLeast(0)} ${activeVoucher.unit}")
+                InfoRow("المتاح بعد الكمية المحفوظة", "${(activeVoucher.pumpedQty - activeVoucher.deliveredQty - active.qty).coerceAtLeast(0)} ${activeVoucher.unit}")
                 AppTextField(qty, { qty = it }, "إجمالي الكمية الموزعة في هذه الجلسة حتى الآن", keyboardType = KeyboardType.Number)
                 AppTextField(note, { note = it }, "ملاحظات التوزيع", maxLines = 2, singleLine = false)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1054,8 +1054,10 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
                 val ben = s.beneficiaries.firstOrNull { it.id == v.beneficiaryId && it.wellId == v.wellId }
                 val phone = ben?.phone?.ifBlank { null }
                     ?: s.users.firstOrNull { it.id == ben?.userId }?.phone.orEmpty()
-                val remaining = (v.requestedQty - v.deliveredQty).coerceAtLeast(0)
-                val available = (v.pumpedQty - v.deliveredQty).coerceAtLeast(0)
+                val inProgressQty = s.deliveries.filter { it.voucherId == v.id && it.wellId == v.wellId && it.status in setOf("RUNNING", "PAUSED") }.sumOf { it.qty }
+                val deliveredToDate = v.deliveredQty + inProgressQty
+                val remaining = (v.requestedQty - deliveredToDate).coerceAtLeast(0)
+                val available = (v.pumpedQty - deliveredToDate).coerceAtLeast(0)
                 val status = when {
                     remaining == 0 -> "اكتملت العملية"
                     v.deliveredQty > 0 -> "توزيع جزئي"
@@ -1077,7 +1079,8 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
             records.forEach { d ->
                 val v = s.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == d.wellId }
                 val ben = s.beneficiaries.firstOrNull { it.id == v?.beneficiaryId && it.wellId == d.wellId }
-                val remaining = ((v?.requestedQty ?: 0) - (v?.deliveredQty ?: 0)).coerceAtLeast(0)
+                val inProgressQty = s.deliveries.filter { it.voucherId == d.voucherId && it.wellId == d.wellId && it.status in setOf("RUNNING", "PAUSED") }.sumOf { it.qty }
+                val remaining = ((v?.requestedQty ?: 0) - (v?.deliveredQty ?: 0) - inProgressQty).coerceAtLeast(0)
                 val stateLabel = when (d.status) {
                     "RUNNING" -> "جارٍ التوزيع"
                     "PAUSED" -> "متوقف مؤقتاً"
