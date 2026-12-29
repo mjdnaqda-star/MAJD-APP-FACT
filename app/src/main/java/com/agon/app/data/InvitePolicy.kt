@@ -178,6 +178,12 @@ fun checkCreateStaffInvite(
     if (state.wells.none { it.id == wid }) {
         return PolicyResult.Denied("البئر غير موجود")
     }
+    if (targetRole == Role.DISTRIBUTOR && (
+            state.memberships.any { it.wellId == wid && it.role == Role.DISTRIBUTOR && it.status == MembershipStatus.ACTIVE } ||
+            state.invitations.any { it.wellId == wid && it.role == Role.DISTRIBUTOR && it.status == InviteStatus.PENDING }
+        )) {
+        return PolicyResult.Denied("هذا البئر لديه موزّع بالفعل أو دعوة موزّع معلّقة — لكل بئر موزّع واحد فقط")
+    }
     return PolicyResult.Allowed(Role.MANAGER)
 }
 
@@ -548,6 +554,12 @@ object InviteExecution {
         }
         if (inv.type == InviteType.STAFF && (inv.role == Role.MANAGER || inv.role == Role.DEVELOPER)) {
             return deniedAudit(expiredState, guestActor, "محاولة قبول دعوة", inv.id, inv.wellId, now, "دور الدعوة غير صالح لدعوات الموظفين", auditId)
+        }
+        if (inv.role == Role.DISTRIBUTOR && expiredState.memberships.any {
+                it.wellId == inv.wellId && it.role == Role.DISTRIBUTOR && it.status == MembershipStatus.ACTIVE
+            }) {
+            return deniedAudit(expiredState, guestActor, "محاولة قبول دعوة موزّع", inv.id, inv.wellId, now,
+                "هذا البئر لديه موزّع نشط بالفعل — لا يمكن إضافة موزّع ثانٍ", auditId)
         }
         val finalName = name.trim().ifBlank { inv.targetName.trim() }
         if (finalName.isBlank()) {
