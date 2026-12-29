@@ -1731,18 +1731,17 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
             SectionTitle("بيانات ومسؤوليات الدور الحالي", Icons.Default.Badge)
             InfoRow("الدور", vm.role?.label() ?: "غير محدد")
             InfoRow("المستخدم", vm.actorName)
-            when (vm.role) {
+            if (vm.cloudStatus.value.isOwner) {
+                InfoRow("المؤسسات", s.organizations.size.toString())
+                InfoRow("الآبار", s.wells.size.toString())
+                InfoRow("العضويات", s.memberships.size.toString())
+                InfoRow("نطاق البيانات", "جميع آبار المؤسسة وإعداداتها وتقاريرها")
+            } else when (vm.role) {
                 Role.DEVELOPER -> {
                     InfoRow("المؤسسات المسجلة", s.organizations.size.toString())
                     InfoRow("الآبار المسجلة", s.wells.size.toString())
                     InfoRow("مساحات العمل/العضويات المحلية", s.memberships.size.toString())
                     InfoRow("نطاق الإدارة", "إدارة المنصة والدعوات والمزامنة؛ دون تنفيذ العمليات المالية")
-                }
-                Role.OWNER -> {
-                    InfoRow("المؤسسات", s.organizations.size.toString())
-                    InfoRow("الآبار", s.wells.size.toString())
-                    InfoRow("العضويات", s.memberships.size.toString())
-                    InfoRow("نطاق البيانات", "جميع آبار المؤسسة وإعداداتها وتقاريرها")
                 }
                 Role.MANAGER -> {
                     InfoRow("البئر المخصص", well?.name ?: "لم يتم تحديد بئر")
