@@ -1727,6 +1727,75 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }
             }
         }
+        AppCard {
+            SectionTitle("بيانات ومسؤوليات الدور الحالي", Icons.Default.Badge)
+            InfoRow("الدور", vm.role?.label() ?: "غير محدد")
+            InfoRow("المستخدم", vm.actorName)
+            when (vm.role) {
+                Role.DEVELOPER -> {
+                    InfoRow("المؤسسات المسجلة", s.organizations.size.toString())
+                    InfoRow("الآبار المسجلة", s.wells.size.toString())
+                    InfoRow("مساحات العمل/العضويات المحلية", s.memberships.size.toString())
+                    InfoRow("نطاق الإدارة", "إدارة المنصة والدعوات والمزامنة؛ دون تنفيذ العمليات المالية")
+                }
+                Role.OWNER -> {
+                    InfoRow("المؤسسات", s.organizations.size.toString())
+                    InfoRow("الآبار", s.wells.size.toString())
+                    InfoRow("العضويات", s.memberships.size.toString())
+                    InfoRow("نطاق البيانات", "جميع آبار المؤسسة وإعداداتها وتقاريرها")
+                }
+                Role.MANAGER -> {
+                    InfoRow("البئر المخصص", well?.name ?: "لم يتم تحديد بئر")
+                    InfoRow("المستفيدون في البئر", s.beneficiaries.count { it.wellId == vm.wellId && !it.archived }.toString())
+                    InfoRow("السندات في البئر", s.vouchers.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("نطاق البيانات", "بيانات البئر المخصص والموظفون والعمليات والموافقات الإدارية")
+                }
+                Role.TREASURER -> {
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("رصيد الصندوق", moneyWithCurrency(vm.boxBalance(), well?.currency ?: Currency.YER))
+                    InfoRow("سندات المياه", s.vouchers.count { it.wellId == vm.wellId && it.type.category() == VoucherCategory.WATER_SALE }.toString())
+                    InfoRow("الدفعات المسجلة", s.payments.count { it.wellId == vm.wellId }.toString())
+                }
+                Role.ACCOUNTANT -> {
+                    val summary = vm.summary()
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("الإيرادات", formatMoney(summary.income))
+                    InfoRow("المصروفات", formatMoney(summary.expenses))
+                    InfoRow("مستحقات الموردين", formatMoney(summary.purchaseDue))
+                }
+                Role.OPERATOR -> {
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("جلسات الضخ", s.pumpingSessions.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("جلسات نشطة", s.pumpingSessions.count { it.wellId == vm.wellId && it.status in listOf("RUNNING", "PAUSED") }.toString())
+                    InfoRow("نطاق البيانات", "التشغيل والضخ والقراءات والصيانة المسموح بها")
+                }
+                Role.DISTRIBUTOR -> {
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("عمليات التسليم", s.deliveries.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("سندات جاهزة للتسليم", vm.readyForDeliveryVouchers().size.toString())
+                    InfoRow("نطاق البيانات", "التوزيع والتسليم الفعلي فقط؛ لا صلاحية تشغيل المضخة")
+                }
+                Role.AUDITOR -> {
+                    InfoRow("البئر/النطاق الحالي", well?.name ?: "نطاق المؤسسة")
+                    InfoRow("سجلات التدقيق", s.audit.size.toString())
+                    InfoRow("نطاق البيانات", "الاطلاع والتدقيق وإعداد الملاحظات دون تعديل السجلات التشغيلية")
+                }
+                Role.STOREKEEPER -> {
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("الموردون", s.suppliers.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("المشتريات", s.purchases.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("نطاق البيانات", "المخزون والاستلام والصرف والجرد ضمن البئر")
+                }
+                Role.BENEFICIARY -> {
+                    InfoRow("البئر المرتبط", well?.name ?: "-")
+                    InfoRow("الحساب", vm.currentUser?.phone?.ifBlank { vm.currentUser?.email.orEmpty() } ?: "-")
+                    InfoRow("سنداتي", s.vouchers.count { it.beneficiaryId == vm.currentUser?.id }.toString())
+                    InfoRow("نطاق البيانات", "طلباتك وسنداتك ومدفوعاتك وكشف حسابك فقط")
+                }
+                null -> InfoRow("الحالة", "لا يوجد دور نشط")
+            }
+        }
+
         CloudSyncCard(vm)
         AppCard {
             val queue = vm.syncQueueItems()
@@ -1756,8 +1825,18 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
             InfoRow("وضع التشغيل الحالي", modeLabel)
             InfoRow("عمليات في قائمة الانتظار", queue.size.toString())
             InfoRow("الحالة الفعلية", actualStatus)
-            queue.take(5).forEach { q ->
-                InfoRow("${q.entityType} · ${q.action}", "${q.status.label()} · ${formatTime(q.createdAt)}")
+            queue.take(10).forEach { q ->
+                InfoRow(
+                    "${q.collectionName.ifBlank { q.entityType }} · ${q.action}",
+                    "${q.status.label()} · محاولات: ${q.attempts} · ${formatTime(q.createdAt)}"
+                )
+                if (q.lastError.isNotBlank()) {
+                    Text(
+                        "سبب الرفض: ${q.lastError}",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
         AppCard {
