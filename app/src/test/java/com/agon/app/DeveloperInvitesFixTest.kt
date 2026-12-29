@@ -157,6 +157,35 @@ class DeveloperInvitesFixTest {
     }
 
     @Test
+    fun eachWellAllowsOnlyOneActiveOrPendingDistributorInvite() {
+        val now = nowMillis()
+        val state = multiWellState().copy(session = Session("U-MGR", Role.MANAGER, WELL_ID, now, now))
+        val actor = state.actor()
+        val first = InviteExecution.createStaffInvite(
+            state = state, actor = actor, requestedWellId = WELL_ID,
+            phone = "0551234501", targetRole = Role.DISTRIBUTOR, targetName = "الموزّع الأول",
+            inviteId = "INV-DST-1", code = "INV-STF-DST001", now = now, auditId = "A-DST-1"
+        )
+        assertTrue(first is InviteOutcome.Success)
+        val pendingState = (first as InviteOutcome.Success).state
+        val second = InviteExecution.createStaffInvite(
+            state = pendingState, actor = actor, requestedWellId = WELL_ID,
+            phone = "0551234502", targetRole = Role.DISTRIBUTOR, targetName = "موزّع ثانٍ",
+            inviteId = "INV-DST-2", code = "INV-STF-DST002", now = now + 1L, auditId = "A-DST-2"
+        )
+        assertTrue(second is InviteOutcome.Denied)
+        assertTrue((second as InviteOutcome.Denied).reason.contains("موزّع واحد"))
+
+        val activeDistributorState = state.copy(
+            memberships = state.memberships + Membership(
+                id = "M-DST-ACTIVE", userId = "U-DST", orgId = ORG_ID, wellId = WELL_ID,
+                role = Role.DISTRIBUTOR, status = MembershipStatus.ACTIVE, createdAt = now
+            )
+        )
+        assertTrue(checkCreateStaffInvite(activeDistributorState, actor, WELL_ID, Role.DISTRIBUTOR) is PolicyResult.Denied)
+    }
+
+    @Test
     fun managerCannotCreateManagerInviteEvenViaDirectCallAndAuditRecordsAttempt() {
         val now = nowMillis()
         val state = multiWellState().copy(session = Session("U-MGR", Role.MANAGER, WELL_ID, now, now))
