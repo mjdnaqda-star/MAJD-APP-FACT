@@ -146,11 +146,11 @@ object OperationalReports {
                 val requestedForPump = pumpVouchers.sumOf { it.requestedQty.toLong() }
                 val pumpedForPump = pumpVouchers.sumOf { it.pumpedQty.toLong() }
                 val remainingForPump = pumpVouchers.sumOf { it.pumpRemaining.toLong() }
-                add("سندات التشغيل: \${pumpVouchers.size} | المطلوب رفعه للموزّعين: \${requestedForPump} | رفعه المشغّلون: \${pumpedForPump} | المتبقي للموزّعين: \${remainingForPump}")
+                add("سندات التشغيل: ${pumpVouchers.size} | المطلوب رفعه للموزّعين: ${requestedForPump} | رفعه المشغّلون: ${pumpedForPump} | المتبقي للموزّعين: ${remainingForPump}")
                 add("تفصيل كل سند: رقم السند | المستفيد | الهاتف | المطلوب رفعه | المرفوع فعلياً | المتبقي للموزّع | المشغّل | الحالة")
                 pumpVouchers.sortedByDescending { it.createdAt }.forEach { v ->
                     val ben = state.beneficiaries.firstOrNull { it.id == v.beneficiaryId && it.wellId == wid }
-                    val phone = ben?.phone?.ifBlank { null }
+                    val phone = ben?.phone?.takeIf { it.isNotBlank() }
                         ?: state.users.firstOrNull { it.id == ben?.userId }?.phone.orEmpty()
                     val voucherSessions = sessions.filter { it.voucherId == v.id }
                     val operator = v.assignedOperatorName.ifBlank {
@@ -161,12 +161,12 @@ object OperationalReports {
                         v.pumpedQty > 0 -> "رفع جزئي"
                         else -> "بانتظار التشغيل"
                     }
-                    add("\${v.number} | \${v.beneficiaryName} | \${phone.ifBlank { "-" }} | \${v.requestedQty} \${v.unit} | \${v.pumpedQty} \${v.unit} | \${v.pumpRemaining} \${v.unit} | \${operator} | \${status}")
+                    add("${v.number} | ${v.beneficiaryName} | ${phone.ifBlank { "-" }} | ${v.requestedQty} ${v.unit} | ${v.pumpedQty} ${v.unit} | ${v.pumpRemaining} ${v.unit} | ${operator} | ${status}")
                 }
                 add("تفاصيل جلسات الضخ:")
                 sessions.sortedByDescending { if (it.createdAt > 0L) it.createdAt else it.startTime }.forEach { ps ->
                     val v = state.vouchers.firstOrNull { it.id == ps.voucherId && it.wellId == wid }
-                    add("\${date(if (ps.createdAt > 0L) ps.createdAt else ps.startTime)} | \${v?.number ?: ps.voucherId} | \${v?.beneficiaryName ?: "-"} | جلسة \${ps.seq} | الكمية \${ps.qty} | المشغّل \${ps.operatorName} | الحالة \${ps.statusLabelAr()} | المدة \${ps.durationMinutes} دقيقة | \${ps.note}")
+                    add("${date(if (ps.createdAt > 0L) ps.createdAt else ps.startTime)} | ${v?.number ?: ps.voucherId} | ${v?.beneficiaryName ?: "-"} | جلسة ${ps.seq} | الكمية ${ps.qty} | المشغّل ${ps.operatorName} | الحالة ${ps.statusLabelAr()} | المدة ${ps.durationMinutes} دقيقة | ${ps.note}")
                 }
             }
             OperationalReportKind.DELIVERY -> buildList {
@@ -180,11 +180,11 @@ object OperationalReports {
                 val pumpedForDelivery = deliveryVouchers.sumOf { it.pumpedQty.toLong() }
                 val deliveredForBeneficiaries = deliveryVouchers.sumOf { it.deliveredQty.toLong() }
                 val remainingForBeneficiaries = deliveryVouchers.sumOf { (it.requestedQty - it.deliveredQty).coerceAtLeast(0).toLong() }
-                add("سندات التوزيع: \${deliveryVouchers.size} | المطلوب للمستفيدين: \${requestedForDelivery} | استلمه الموزّعون من المشغّلين: \${pumpedForDelivery} | وزّعوه فعلياً: \${deliveredForBeneficiaries} | المتبقي للمستفيدين: \${remainingForBeneficiaries}")
+                add("سندات التوزيع: ${deliveryVouchers.size} | المطلوب للمستفيدين: ${requestedForDelivery} | استلمه الموزّعون من المشغّلين: ${pumpedForDelivery} | وزّعوه فعلياً: ${deliveredForBeneficiaries} | المتبقي للمستفيدين: ${remainingForBeneficiaries}")
                 add("كشف المستفيدين: رقم السند | اسم المستفيد | الهاتف | المطلوب | المستلم من المشغّل | الموزع للمستفيد | المتاح للتوزيع | المتبقي للمستفيد | حالة التوزيع")
                 deliveryVouchers.sortedBy { it.beneficiaryName }.forEach { v ->
                     val ben = state.beneficiaries.firstOrNull { it.id == v.beneficiaryId && it.wellId == wid }
-                    val phone = ben?.phone?.ifBlank { null }
+                    val phone = ben?.phone?.takeIf { it.isNotBlank() }
                         ?: state.users.firstOrNull { it.id == ben?.userId }?.phone.orEmpty()
                     val available = (v.pumpedQty - v.deliveredQty).coerceAtLeast(0)
                     val remaining = (v.requestedQty - v.deliveredQty).coerceAtLeast(0)
@@ -194,15 +194,15 @@ object OperationalReports {
                         available > 0 -> "جاهز للتوزيع"
                         else -> "بانتظار ضخ المشغّل"
                     }
-                    add("\${v.number} | \${v.beneficiaryName} | \${phone.ifBlank { "-" }} | \${v.requestedQty} \${v.unit} | \${v.pumpedQty} \${v.unit} | \${v.deliveredQty} \${v.unit} | \${available} \${v.unit} | \${remaining} \${v.unit} | \${status}")
+                    add("${v.number} | ${v.beneficiaryName} | ${phone.ifBlank { "-" }} | ${v.requestedQty} ${v.unit} | ${v.pumpedQty} ${v.unit} | ${v.deliveredQty} ${v.unit} | ${available} ${v.unit} | ${remaining} ${v.unit} | ${status}")
                 }
                 add("حركات التسليم المسجلة:")
                 deliveries.sortedByDescending { it.deliveredAt }.forEach { d ->
                     val v = state.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == wid }
                     val ben = state.beneficiaries.firstOrNull { it.id == v?.beneficiaryId && it.wellId == wid }
-                    val phone = ben?.phone?.ifBlank { null }
+                    val phone = ben?.phone?.takeIf { it.isNotBlank() }
                         ?: state.users.firstOrNull { it.id == ben?.userId }?.phone.orEmpty()
-                    add("\${date(d.deliveredAt)} | \${d.number} | \${v?.number ?: d.voucherId} | \${ben?.name ?: v?.beneficiaryName ?: "-"} | \${phone.ifBlank { "-" }} | الكمية \${d.qty} | الموزّع \${d.responsible} | \${d.note}")
+                    add("${date(d.deliveredAt)} | ${d.number} | ${v?.number ?: d.voucherId} | ${ben?.name ?: v?.beneficiaryName ?: "-"} | ${phone.ifBlank { "-" }} | الكمية ${d.qty} | الموزّع ${d.responsible} | ${d.note}")
                 }
             }
             OperationalReportKind.USERS -> buildList {
