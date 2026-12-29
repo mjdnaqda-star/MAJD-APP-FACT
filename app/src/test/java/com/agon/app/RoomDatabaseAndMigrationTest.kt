@@ -546,6 +546,20 @@ class RoomDatabaseAndMigrationTest {
         val sqlite = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
         ddlStatements.forEach { sqlite.execSQL(it) }
 
+        // Keep the legacy v2 fixture deterministic even if Room's generated DDL query
+        // omits the parent table from sqlite_master on a fresh Robolectric database.
+        val hasOrganizations = sqlite.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='organizations'", null
+        ).use { it.moveToFirst() }
+        if (!hasOrganizations) {
+            sqlite.execSQL(
+                "CREATE TABLE organizations (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL, createdAt INTEGER NOT NULL, active INTEGER NOT NULL)"
+            )
+            sqlite.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS index_organizations_code ON organizations (code)"
+            )
+        }
+
         // Seed rows in v2 schema using explicit column names
         sqlite.execSQL(
             "INSERT INTO organizations (id, name, code, createdAt, active) VALUES ('ORG-V2', 'مؤسسة قديمة', 'ORGV2', 1000, 1)"
