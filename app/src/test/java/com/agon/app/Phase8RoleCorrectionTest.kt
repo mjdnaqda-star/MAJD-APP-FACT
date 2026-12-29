@@ -167,6 +167,9 @@ class Phase8RoleCorrectionTest {
         assertFalse(allowed(op, Res.FINANCIAL_VOUCHER, Cap.VIEW))
         assertFalse(canOpen(state(op), Routes.FINANCE))
         val dst = Role.DISTRIBUTOR
+        assertFalse(allowed(dst, Res.PUMPING, Cap.CREATE))
+        assertFalse(allowed(dst, Res.PUMPING, Cap.EXECUTE))
+        assertFalse(canOpen(state(dst), Routes.PUMPING))
         assertTrue(allowed(dst, Res.DELIVERY, Cap.CREATE))
         assertTrue(allowed(dst, Res.DELIVERY, Cap.EXECUTE))
         assertFalse(allowed(dst, Res.WATER_VOUCHER, Cap.CREATE))
