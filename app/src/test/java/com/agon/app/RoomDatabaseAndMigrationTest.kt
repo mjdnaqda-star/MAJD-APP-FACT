@@ -560,6 +560,32 @@ class RoomDatabaseAndMigrationTest {
             )
         }
 
+        fun ensureLegacyTable(table: String, createSql: String) {
+            val exists = sqlite.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", arrayOf(table)
+            ).use { it.moveToFirst() }
+            if (!exists) sqlite.execSQL(createSql)
+        }
+        ensureLegacyTable(
+            "invitations",
+            """CREATE TABLE invitations (
+                id TEXT NOT NULL PRIMARY KEY, code TEXT NOT NULL, phone TEXT NOT NULL,
+                role TEXT NOT NULL, orgId TEXT NOT NULL, wellId TEXT, type TEXT NOT NULL,
+                status TEXT NOT NULL, createdAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL,
+                createdBy TEXT NOT NULL, createdByName TEXT NOT NULL, usedAt INTEGER,
+                attempts TEXT NOT NULL, targetName TEXT NOT NULL, reissuedFromId TEXT,
+                allowedPermissions TEXT NOT NULL
+            )"""
+        )
+        ensureLegacyTable(
+            "sync_queue",
+            """CREATE TABLE sync_queue (
+                id TEXT NOT NULL PRIMARY KEY, entityType TEXT NOT NULL, entityId TEXT NOT NULL,
+                action TEXT NOT NULL, wellId TEXT, createdAt INTEGER NOT NULL, status TEXT NOT NULL,
+                deviceId TEXT NOT NULL, transactionKey TEXT NOT NULL
+            )"""
+        )
+
         // Seed rows in v2 schema using explicit column names
         sqlite.execSQL(
             "INSERT INTO organizations (id, name, code, createdAt, active) VALUES ('ORG-V2', 'مؤسسة قديمة', 'ORGV2', 1000, 1)"
