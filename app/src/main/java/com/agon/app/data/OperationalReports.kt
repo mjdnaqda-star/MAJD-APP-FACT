@@ -219,7 +219,7 @@ object OperationalReports {
                 activeDistributionSessions.sortedByDescending { it.startedAt }.forEach { d ->
                     val v = state.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == wid }
                     val remaining = ((v?.requestedQty ?: 0) - (v?.deliveredQty ?: 0) - d.qty).coerceAtLeast(0)
-                    add("جلسة ${d.number} | ${v?.beneficiaryName ?: "-"} | ${if (d.status == "PAUSED") "متوقف مؤقتاً" else "جارٍ التوزيع"} | الموزع حتى الآن ${d.qty} | المتبقي ${remaining} | بدأ ${date(d.startedAt)} ${formatTime(d.startedAt)} | توقف ${if (d.pausedAt > 0L) formatTime(d.pausedAt) else "-"} | استئناف ${if (d.resumedAt > 0L) formatTime(d.resumedAt) else "-"} | الموزّع ${d.responsible}")
+                    add("جلسة ${d.number} | ${v?.beneficiaryName ?: "-"} | ${if (d.status == "PAUSED") "متوقف مؤقتاً" else "جارٍ التوزيع"} | الموزع حتى الآن ${d.qty} | المتبقي ${remaining} | بدأ ${date(d.startedAt)} ${formatTime(d.startedAt)} | توقف ${if (d.pausedAt > 0L) formatTime(d.pausedAt) else "-"} | استئناف ${if (d.resumedAt > 0L) formatTime(d.resumedAt) else "-"} | الموزّع ${d.responsible} | ${d.note}")
                 }
                 add("حركات التسليم المكتملة والمسجلة:")
                 deliveries.sortedByDescending { it.deliveredAt }.forEach { d ->
