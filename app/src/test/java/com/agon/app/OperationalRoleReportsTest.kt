@@ -61,7 +61,7 @@ class OperationalRoleReportsTest {
             number = "DLV-REPORT-PAUSED",
             voucherId = voucher.id,
             wellId = voucher.wellId,
-            qty = 0,
+            qty = 3,
             responsible = "موزّع الاختبار",
             deliveredAt = 0L,
             status = "PAUSED",
@@ -85,10 +85,10 @@ class OperationalRoleReportsTest {
         val distribution = OperationalReports.build(
             state, voucher.wellId, OperationalReportKind.DELIVERY, ""
         )
-        assertTrue(distribution.lines.any { it.contains("المتبقي للمستفيدين: 8") })
+        assertTrue(distribution.lines.any { it.contains("المتبقي للمستفيدين: 5") })
         assertTrue(distribution.lines.any { it.contains(beneficiary.name) })
         assertTrue(distribution.lines.any { it.contains("موزّع الاختبار") })
-        assertTrue(distribution.lines.any { it.contains("DLV-REPORT-PAUSED") && it.contains("متوقف مؤقتاً") })
+        assertTrue(distribution.lines.any { it.contains("DLV-REPORT-PAUSED") && it.contains("متوقف مؤقتاً") && it.contains("الموزع حتى الآن 3") })
         if (beneficiary.phone.isNotBlank()) {
             assertTrue(distribution.lines.any { it.contains(beneficiary.phone) })
         }
