@@ -1,6 +1,10 @@
 package com.agon.app.data.cloud
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.agon.app.data.AppRepository
 import com.agon.app.data.AppState
 import com.agon.app.data.Invitation
@@ -139,6 +143,28 @@ class CloudSyncEngine(
     private var inFlightBatches = 0
     private var retryAttempts = 0
     private var lastPushFailed = false
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    @Volatile private var networkCallbackRegistered = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            onNetworkAvailable()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                onNetworkAvailable()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            worker.execute {
+                _status.update {
+                    it.copy(notice = "انقطع الاتصال مؤقتاً — ستُرفع التعديلات تلقائياً عند عودة الإنترنت")
+                }
+            }
+        }
+    }
 
     private fun auth() = FirebaseAuth.getInstance()
     private fun db() = FirebaseFirestore.getInstance()
@@ -156,9 +182,13 @@ class CloudSyncEngine(
         }
         migrateLegacyDirtyIntoRoomIfNeeded()
         bindRepositoryObserver()
+        registerNetworkCallback()
         auth().addAuthStateListener { worker.execute { refreshAuthPhase() } }
-        worker.execute { updateOutboxCounters() }
-        worker.execute { refreshAuthPhase() }
+        worker.execute {
+            updateOutboxCounters()
+            refreshAuthPhase()
+            if (hasValidatedInternet()) onNetworkAvailable()
+        }
     }
 
     private fun migrateLegacyDirtyIntoRoomIfNeeded() {
@@ -229,8 +259,60 @@ class CloudSyncEngine(
     }
 
     fun shutdown() {
+        unregisterNetworkCallback()
         worker.execute { stopListening() }
         worker.shutdown()
+    }
+
+    /**
+     * إعادة تشغيل الرفع تلقائياً عند عودة الإنترنت.
+     * لا يطلب هذا المسار بريداً أو كلمة مرور من الموظف؛ يعتمد على جلسة Firebase
+     * الموثقة ومساحة العمل المحفوظة محلياً، ثم يعيد إرسال صندوق الصادر الدائم.
+     */
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        runCatching {
+            connectivityManager.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build(),
+                networkCallback
+            )
+            networkCallbackRegistered = true
+        }.onFailure {
+            _status.update { state ->
+                state.copy(notice = "تعذر تفعيل مراقبة الإنترنت التلقائية — ستستمر محاولات Firebase المعتادة")
+            }
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+        networkCallbackRegistered = false
+    }
+
+    private fun hasValidatedInternet(): Boolean {
+        val network = connectivityManager.activeNetwork ?: return false
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun onNetworkAvailable() {
+        worker.execute {
+            if (!hasValidatedInternet()) return@execute
+            refreshAuthPhase()
+            val ws = workspaceId ?: return@execute
+            if (auth().currentUser == null) return@execute
+            retryFuture?.cancel(false)
+            retryFuture = null
+            retryAttempts = 0
+            if (dirty.isNotEmpty()) pushAllDirtyOrQueued(ws)
+            _status.update {
+                it.copy(notice = "عاد الإنترنت — جارٍ رفع التعديلات المحلية تلقائياً")
+            }
+        }
     }
 
     /* ------------------------------ الحساب السحابي ------------------------------ */
