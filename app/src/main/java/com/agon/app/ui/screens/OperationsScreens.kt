@@ -976,9 +976,10 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
             SectionTitle("ملخص خزان الموزّع", Icons.Default.WaterDrop)
             InfoRow("البئر", vm.currentWell?.name ?: "-")
             InfoRow("إجمالي المضخوخ", candidates.sumOf { it.pumpedQty }.toString())
-            InfoRow("إجمالي الموزّع", candidates.sumOf { it.deliveredQty }.toString())
-            InfoRow("المتاح من ضخ المشغّل", candidates.sumOf { (it.pumpedQty - it.deliveredQty).coerceAtLeast(0) }.toString())
-            InfoRow("المتبقي للمستفيدين", candidates.sumOf { (it.requestedQty - it.deliveredQty).coerceAtLeast(0) }.toString())
+            val progressByVoucher = s.deliveries.filter { it.wellId == vm.wellId && it.status in setOf("RUNNING", "PAUSED") }.groupBy { it.voucherId }
+            InfoRow("إجمالي الموزّع", candidates.sumOf { it.deliveredQty + progressByVoucher[it.id].orEmpty().sumOf { d -> d.qty } }.toString())
+            InfoRow("المتاح من ضخ المشغّل", candidates.sumOf { (it.pumpedQty - it.deliveredQty - progressByVoucher[it.id].orEmpty().sumOf { d -> d.qty }).coerceAtLeast(0) }.toString())
+            InfoRow("المتبقي للمستفيدين", candidates.sumOf { (it.requestedQty - it.deliveredQty - progressByVoucher[it.id].orEmpty().sumOf { d -> d.qty }).coerceAtLeast(0) }.toString())
         }
 
         if (active != null && activeVoucher != null) {
@@ -1053,22 +1054,25 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
             if (candidates.isEmpty()) EmptyState("لا توجد سندات معتمدة لهذا البئر.")
             candidates.sortedBy { it.beneficiaryName }.forEach { v ->
                 val ben = s.beneficiaries.firstOrNull { it.id == v.beneficiaryId && it.wellId == v.wellId }
-                val phone = ben?.phone?.ifBlank { null }
+                val phone = ben?.phone?.takeIf { it.isNotBlank() }
                     ?: s.users.firstOrNull { it.id == ben?.userId }?.phone.orEmpty()
-                val inProgressQty = s.deliveries.filter { it.voucherId == v.id && it.wellId == v.wellId && it.status in setOf("RUNNING", "PAUSED") }.sumOf { it.qty }
+                val activeForVoucher = s.deliveries.filter { it.voucherId == v.id && it.wellId == v.wellId && it.status in setOf("RUNNING", "PAUSED") }
+                val inProgressQty = activeForVoucher.sumOf { it.qty }
                 val deliveredToDate = v.deliveredQty + inProgressQty
                 val remaining = (v.requestedQty - deliveredToDate).coerceAtLeast(0)
                 val available = (v.pumpedQty - deliveredToDate).coerceAtLeast(0)
                 val status = when {
                     remaining == 0 -> "اكتملت العملية"
-                    v.deliveredQty > 0 -> "توزيع جزئي"
+                    activeForVoucher.any { it.status == "PAUSED" } -> "متوقف مؤقتاً"
+                    activeForVoucher.any { it.status == "RUNNING" } -> "جارٍ التوزيع"
+                    deliveredToDate > 0 -> "توزيع جزئي"
                     available > 0 -> "جاهز للتوزيع"
                     else -> "بانتظار ضخ المشغّل"
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 InfoRow("${v.number} · ${v.beneficiaryName}", status)
                 InfoRow("الهاتف", phone.ifBlank { "-" })
-                InfoRow("المطلوب / المستلم / المتبقي", "${v.requestedQty} / ${v.deliveredQty} / ${remaining} ${v.unit}")
+                InfoRow("المطلوب / المستلم / المتبقي", "${v.requestedQty} / ${deliveredToDate} / ${remaining} ${v.unit}")
                 InfoRow("المضخوخ / المتاح بالخزان", "${v.pumpedQty} / ${available} ${v.unit}")
             }
         }
