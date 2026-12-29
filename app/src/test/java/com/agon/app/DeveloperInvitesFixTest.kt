@@ -159,7 +159,11 @@ class DeveloperInvitesFixTest {
     @Test
     fun eachWellAllowsOnlyOneActiveOrPendingDistributorInvite() {
         val now = nowMillis()
-        val state = multiWellState().copy(session = Session("U-MGR", Role.MANAGER, WELL_ID, now, now))
+        val base = multiWellState()
+        val state = base.copy(
+            session = Session("U-MGR", Role.MANAGER, WELL_ID, now, now),
+            memberships = base.memberships.filterNot { it.wellId == WELL_ID && it.role == Role.DISTRIBUTOR }
+        )
         val actor = state.actor()
         val first = InviteExecution.createStaffInvite(
             state = state, actor = actor, requestedWellId = WELL_ID,
