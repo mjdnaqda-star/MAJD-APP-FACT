@@ -142,8 +142,10 @@ object OperationalReports {
             }
             OperationalReportKind.PUMPING -> buildList {
                 addAll(heading())
-                val pumpVouchers = vouchers.filter {
-                    it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) &&
+                val pumpVoucherIds = sessions.map { it.voucherId }.toSet()
+                val pumpVouchers = state.vouchers.filter {
+                    it.wellId == wid && (inPeriod(it.createdAt, period) || it.id in pumpVoucherIds) &&
+                        it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) &&
                         it.status in setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
                         !state.isConsolidatedIncrease(it)
                 }.distinctBy { it.id }
@@ -175,8 +177,10 @@ object OperationalReports {
             }
             OperationalReportKind.DELIVERY -> buildList {
                 addAll(heading())
-                val deliveryVouchers = vouchers.filter {
-                    it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) &&
+                val deliveryVoucherIds = (deliveries.map { it.voucherId } + activeDeliveryProgress.map { it.voucherId }).toSet()
+                val deliveryVouchers = state.vouchers.filter {
+                    it.wellId == wid && (inPeriod(it.createdAt, period) || it.id in deliveryVoucherIds) &&
+                        it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) &&
                         it.status in setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
                         !state.isConsolidatedIncrease(it)
                 }.distinctBy { it.id }
@@ -213,7 +217,8 @@ object OperationalReports {
                 add("جلسات التوزيع المفتوحة أو المتوقفة مؤقتاً: ${activeDistributionSessions.size}")
                 activeDistributionSessions.sortedByDescending { it.startedAt }.forEach { d ->
                     val v = state.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == wid }
-                    add("جلسة ${d.number} | ${v?.beneficiaryName ?: "-"} | ${if (d.status == "PAUSED") "متوقف مؤقتاً" else "جارٍ التوزيع"} | بدأ ${date(d.startedAt)} ${formatTime(d.startedAt)} | توقف ${if (d.pausedAt > 0L) formatTime(d.pausedAt) else "-"} | استئناف ${if (d.resumedAt > 0L) formatTime(d.resumedAt) else "-"} | الموزّع ${d.responsible}")
+                    val remaining = ((v?.requestedQty ?: 0) - (v?.deliveredQty ?: 0) - d.qty).coerceAtLeast(0)
+                    add("جلسة ${d.number} | ${v?.beneficiaryName ?: "-"} | ${if (d.status == "PAUSED") "متوقف مؤقتاً" else "جارٍ التوزيع"} | الموزع حتى الآن ${d.qty} | المتبقي ${remaining} | بدأ ${date(d.startedAt)} ${formatTime(d.startedAt)} | توقف ${if (d.pausedAt > 0L) formatTime(d.pausedAt) else "-"} | استئناف ${if (d.resumedAt > 0L) formatTime(d.resumedAt) else "-"} | الموزّع ${d.responsible}")
                 }
                 add("حركات التسليم المكتملة والمسجلة:")
                 deliveries.sortedByDescending { it.deliveredAt }.forEach { d ->
