@@ -735,6 +735,7 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var orgName by remember { mutableStateOf("") }
     var orgCode by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateOrgForm by remember { mutableStateOf(false) }
     FormScreen("لوحة المطوّر وإدارة المنصة", "إدارة النظام العام دون صلاحيات مالية تشغيلية تلقائية على الآبار") {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard("المؤسسات", s.organizations.size.toString(), Icons.Default.Business, Modifier.weight(1f))
@@ -746,18 +747,24 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
         }
         val focusManager = LocalFocusManager.current
         AppCard {
-            SectionTitle("إدارة المؤسسات", Icons.Default.Business)
-            AppTextField(orgName, { orgName = it }, "اسم المؤسسة / الجمعية", icon = Icons.Default.Business, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
-            AppTextField(orgCode, { orgCode = it }, "رمز المؤسسة (اختياري)", icon = Icons.Default.Key, imeAction = ImeAction.Done, onImeAction = { focusManager.clearFocus() }, autoCorrect = false)
-            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            if (!vm.buttonAllowed("إنشاء مؤسسة")) {
-                Text("لا تملك صلاحية إنشاء مؤسسة.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            } else PrimaryButton("إنشاء مؤسسة", {
-                val e = vm.createOrganization(orgName, orgCode)
-                if (e != null) msg = e else { msg = "تم إنشاء المؤسسة"; orgName = ""; orgCode = "" }
-            }, icon = Icons.Default.Add)
+            SectionTitle("المؤسسات المسجلة (${s.organizations.size})", Icons.Default.Business)
+            if (s.organizations.isEmpty()) EmptyState("لا توجد مؤسسات مسجلة بعد.", Icons.Default.Business)
             s.organizations.forEach { org ->
                 InfoRow(org.code, "${org.name}${if (org.workspaceId.isNotBlank()) " · ${org.workspaceId}" else ""}")
+            }
+        }
+        if (vm.buttonAllowed("إنشاء مؤسسة")) {
+            PrimaryButton("إضافة مؤسسة", { showCreateOrgForm = true }, icon = Icons.Default.Add)
+            if (showCreateOrgForm) AppCard {
+                SectionTitle("إضافة مؤسسة", Icons.Default.Business)
+                AppTextField(orgName, { orgName = it }, "اسم المؤسسة / الجمعية", icon = Icons.Default.Business, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
+                AppTextField(orgCode, { orgCode = it }, "رمز المؤسسة (اختياري)", icon = Icons.Default.Key, imeAction = ImeAction.Done, onImeAction = { focusManager.clearFocus() }, autoCorrect = false)
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                PrimaryButton("حفظ المؤسسة", {
+                    val e = vm.createOrganization(orgName, orgCode)
+                    if (e != null) msg = e else { msg = null; orgName = ""; orgCode = ""; showCreateOrgForm = false; vm.showToast("تم إنشاء المؤسسة") }
+                }, icon = Icons.Default.Add)
+                SecondaryButton("إلغاء الإضافة", { showCreateOrgForm = false; msg = null }, icon = Icons.Default.Close)
             }
         }
         val cloudStatus by vm.cloudStatus.collectAsState()
@@ -895,6 +902,7 @@ fun InvitesScreen(vm: AppViewModel) {
     var staffRole by remember { mutableStateOf(Role.ACCOUNTANT) }
     var selectedPerms by remember { mutableStateOf(managerAssignablePermissions.toSet()) }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateInviteForm by remember { mutableStateOf(false) }
 
     LaunchedEffect(s.organizations.size) {
         if (orgId.isBlank() || s.organizations.none { it.id == orgId }) {
@@ -926,8 +934,9 @@ fun InvitesScreen(vm: AppViewModel) {
 
     FormScreen("إدارة الدعوات", "واجهة محصورة بحسابي المطوّر والمدير فقط — التحقق من الرمز والهاتف والصلاحية") {
         val inviteFocusManager = LocalFocusManager.current
-        AppCard {
-            SectionTitle(if (isDev) "إنشاء دعوة مدير" else "إنشاء دعوة موظف إلى بئرك", Icons.Default.QrCode)
+        if (canCreate) PrimaryButton("إضافة دعوة", { showCreateInviteForm = true }, icon = Icons.Default.Add)
+        if (showCreateInviteForm) AppCard {
+            SectionTitle(if (isDev) "إضافة دعوة مدير" else "إضافة دعوة موظف إلى بئرك", Icons.Default.QrCode)
             AppTextField(targetName, { targetName = it }, if (isDev) "اسم المدير المدعو" else "اسم الموظف المدعو", icon = Icons.Default.Person, imeAction = ImeAction.Next, onImeAction = { inviteFocusManager.moveFocus(FocusDirection.Down) })
             AppTextField(phone, { phone = it }, "رقم هاتف المدعو (مطابقة إلزامية)", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done, onImeAction = { inviteFocusManager.clearFocus() }, autoCorrect = false)
             if (isDev) {
@@ -988,8 +997,10 @@ fun InvitesScreen(vm: AppViewModel) {
                     }
                     phone = ""
                     targetName = ""
+                    showCreateInviteForm = false
                 }
             }, icon = Icons.Default.Send)
+            SecondaryButton("إلغاء الإضافة", { showCreateInviteForm = false; msg = null }, icon = Icons.Default.Close)
         }
         SectionTitle("الدعوات (${visible.size})", Icons.Default.ListAlt)
         if (visible.isEmpty()) EmptyState("لا توجد دعوات في نطاق صلاحيتك.", Icons.Default.QrCode)
