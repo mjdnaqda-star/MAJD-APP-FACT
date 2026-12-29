@@ -70,7 +70,11 @@ object OperationalReports {
         val expenses = state.expenses.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
         val purchases = state.purchases.filter { it.wellId == wid && inPeriod(it.createdAt, period) }
         val sessions = state.pumpingSessions.filter { it.wellId == wid && inPeriod(if (it.createdAt > 0L) it.createdAt else it.startTime, period) }
-        val deliveries = state.deliveries.filter { it.wellId == wid && inPeriod(it.deliveredAt, period) }
+        val deliveries = state.deliveries.filter { it.wellId == wid && it.deliveredAt > 0L && inPeriod(it.deliveredAt, period) }
+        val activeDeliveryProgress = state.deliveries.filter {
+            it.wellId == wid && it.status in setOf("RUNNING", "PAUSED") &&
+                inPeriod(if (it.startedAt > 0L) it.startedAt else it.deliveredAt, period)
+        }
         val beneficiaries = state.beneficiaries.filter { it.wellId == wid && !it.archived &&
             (!beneficiaryRole || it.id in ownBeneficiaryIds) }
         val wellMemberships = state.memberships.filter { it.wellId == wid && it.status == MembershipStatus.ACTIVE }
@@ -84,7 +88,7 @@ object OperationalReports {
             !state.isConsolidatedIncrease(it) }.sumOf { it.remaining }
         val requested = vouchers.filter { it.type == VoucherType.WATER || it.type == VoucherType.INCREASE }.sumOf { it.requestedQty.toLong() }
         val pumped = sessions.sumOf { it.qty.toLong() }
-        val delivered = deliveries.sumOf { it.qty.toLong() }
+        val delivered = deliveries.sumOf { it.qty.toLong() } + activeDeliveryProgress.sumOf { it.qty.toLong() }
 
         fun heading() = listOf(
             "البئر: ${well?.name ?: wid}",
@@ -178,28 +182,34 @@ object OperationalReports {
                 }.distinctBy { it.id }
                 val requestedForDelivery = deliveryVouchers.sumOf { it.requestedQty.toLong() }
                 val pumpedForDelivery = deliveryVouchers.sumOf { it.pumpedQty.toLong() }
-                val deliveredForBeneficiaries = deliveryVouchers.sumOf { it.deliveredQty.toLong() }
-                val remainingForBeneficiaries = deliveryVouchers.sumOf { (it.requestedQty - it.deliveredQty).coerceAtLeast(0).toLong() }
+                val deliveredForBeneficiaries = deliveryVouchers.sumOf { v ->
+                    v.deliveredQty.toLong() + activeDeliveryProgress.filter { it.voucherId == v.id }.sumOf { it.qty.toLong() }
+                }
+                val remainingForBeneficiaries = deliveryVouchers.sumOf { v ->
+                    (v.requestedQty - v.deliveredQty - activeDeliveryProgress.filter { it.voucherId == v.id }.sumOf { it.qty }).coerceAtLeast(0).toLong()
+                }
                 add("سندات التوزيع: ${deliveryVouchers.size} | المطلوب للمستفيدين: ${requestedForDelivery} | استلمه الموزّعون من المشغّلين: ${pumpedForDelivery} | وزّعوه فعلياً: ${deliveredForBeneficiaries} | المتبقي للمستفيدين: ${remainingForBeneficiaries}")
                 add("كشف المستفيدين: رقم السند | اسم المستفيد | الهاتف | المطلوب | المستلم من المشغّل | الموزع للمستفيد | المتاح للتوزيع | المتبقي للمستفيد | حالة التوزيع")
                 deliveryVouchers.sortedBy { it.beneficiaryName }.forEach { v ->
                     val ben = state.beneficiaries.firstOrNull { it.id == v.beneficiaryId && it.wellId == wid }
                     val phone = ben?.phone?.takeIf { it.isNotBlank() }
                         ?: state.users.firstOrNull { it.id == ben?.userId }?.phone.orEmpty()
-                    val available = (v.pumpedQty - v.deliveredQty).coerceAtLeast(0)
-                    val remaining = (v.requestedQty - v.deliveredQty).coerceAtLeast(0)
+                    val activeForVoucher = activeDeliveryProgress.filter { it.voucherId == v.id }
+                    val inProgressQty = activeForVoucher.sumOf { it.qty }
+                    val deliveredToDate = v.deliveredQty + inProgressQty
+                    val available = (v.pumpedQty - deliveredToDate).coerceAtLeast(0)
+                    val remaining = (v.requestedQty - deliveredToDate).coerceAtLeast(0)
                     val status = when {
                         remaining == 0 -> "اكتمل"
-                        v.deliveredQty > 0 -> "توزيع جزئي"
+                        activeForVoucher.any { it.status == "PAUSED" } -> "متوقف مؤقتاً"
+                        activeForVoucher.any { it.status == "RUNNING" } -> "جارٍ التوزيع"
+                        deliveredToDate > 0 -> "توزيع جزئي"
                         available > 0 -> "جاهز للتوزيع"
                         else -> "بانتظار ضخ المشغّل"
                     }
-                    add("${v.number} | ${v.beneficiaryName} | ${phone.ifBlank { "-" }} | ${v.requestedQty} ${v.unit} | ${v.pumpedQty} ${v.unit} | ${v.deliveredQty} ${v.unit} | ${available} ${v.unit} | ${remaining} ${v.unit} | ${status}")
+                    add("${v.number} | ${v.beneficiaryName} | ${phone.ifBlank { "-" }} | ${v.requestedQty} ${v.unit} | ${v.pumpedQty} ${v.unit} | ${deliveredToDate} ${v.unit} | ${available} ${v.unit} | ${remaining} ${v.unit} | ${status}")
                 }
-                val activeDistributionSessions = state.deliveries.filter {
-                    it.wellId == wid && it.status in setOf("RUNNING", "PAUSED") &&
-                        inPeriod(if (it.startedAt > 0L) it.startedAt else it.deliveredAt, period)
-                }
+                val activeDistributionSessions = activeDeliveryProgress
                 add("جلسات التوزيع المفتوحة أو المتوقفة مؤقتاً: ${activeDistributionSessions.size}")
                 activeDistributionSessions.sortedByDescending { it.startedAt }.forEach { d ->
                     val v = state.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == wid }
