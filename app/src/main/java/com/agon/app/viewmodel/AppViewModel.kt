@@ -1560,7 +1560,7 @@ class AppViewModel @JvmOverloads constructor(
         else repo.lastStorageError.value ?: "تعذر بدء جلسة التوزيع"
     }
 
-    fun pauseDistribution(sessionId: String, reason: String): String? {
+    fun pauseDistribution(sessionId: String, qtyText: String, reason: String): String? {
         if (role != Role.DISTRIBUTOR) return "إيقاف التوزيع من صلاحية الموزّع فقط"
         guard(Res.DELIVERY, Cap.CREATE)?.let { return it }
         val actor = state.value.actor()
@@ -1568,9 +1568,15 @@ class AppViewModel @JvmOverloads constructor(
             ?: return "جلسة التوزيع غير موجودة"
         if (d.distributorId != actor.id) return "لا يمكنك إيقاف جلسة موزّع آخر"
         if (d.status != "RUNNING") return "جلسة التوزيع ليست قيد التشغيل"
+        val v = state.value.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == d.wellId }
+            ?: return "السند المرتبط غير موجود"
+        val progressQty = qtyText.toIntOrNull() ?: d.qty
+        if (progressQty < d.qty) return "لا يمكن إنقاص كمية التوزيع المسجلة سابقاً"
+        val available = (v.pumpedQty - v.deliveredQty).coerceAtLeast(0)
+        if (progressQty > available) return "الكمية المسجلة أكبر من المتاح لهذا السند (${available} ${v.unit})"
         val now = nowMillis()
         repo.mutate { st -> st.copy(
-            deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(status = "PAUSED", pausedAt = now, note = reason) else it },
+            deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(qty = progressQty, status = "PAUSED", pausedAt = now, note = reason) else it },
             audit = st.audit + audit("إيقاف التوزيع مؤقتاً", "جلسة توزيع", sessionId, reason, d.wellId),
             syncQueue = BeneficiaryExecution.appendSyncItem(st, "Delivery", sessionId, "UPDATE", d.wellId, now,
                 state.value.session?.deviceId.orEmpty(), "delivery-pause:$sessionId:$now")
@@ -1610,7 +1616,8 @@ class AppViewModel @JvmOverloads constructor(
         val v = state.value.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == d.wellId }
             ?: return "السند المرتبط غير موجود"
         val available = (v.pumpedQty - v.deliveredQty).coerceAtLeast(0)
-        if (qty > available) return "الكمية أكبر من المتاح في الخزان لهذا السند ($available ${v.unit})"
+        if (qty < d.qty) return "الكمية أقل من الكمية التي تم حفظها قبل الإيقاف المؤقت ("+"$"+"{d.qty})"
+        if (qty > available) return "الكمية أكبر من المتاح في الخزان لهذا السند ("+"$"+"{available} "+"$"+"{v.unit})"
         val now = nowMillis()
         val key = "distribution-complete:$sessionId"
         val newDelivered = v.deliveredQty + qty
