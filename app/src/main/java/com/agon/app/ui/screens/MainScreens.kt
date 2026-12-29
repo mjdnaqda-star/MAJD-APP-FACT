@@ -243,14 +243,12 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             }
             Role.DISTRIBUTOR -> {
                 val readyDelivery = vm.readyForDeliveryVouchers()
-                val readyPump = vm.pumpableVouchers()
                 val wellDeliveries = s.deliveries.filter { it.wellId == vm.wellId }
                 val readyNowCount = readyDelivery.count { it.pumpedQty > it.deliveredQty }
                 val waitingPumpCount = readyDelivery.count { it.pumpedQty <= it.deliveredQty }
                 AppCard {
-                    SectionTitle("لوحة التوزيع والضخ", Icons.Default.LocalShipping)
+                    SectionTitle("لوحة توزيع المياه", Icons.Default.LocalShipping)
                     InfoRow("البئر", well?.name ?: "-")
-                    InfoRow("سندات جاهزة للضخ", readyPump.size.toString())
                     InfoRow("سندات معتمدة للتوزيع", readyDelivery.size.toString())
                     InfoRow("جاهز للتسليم الفعلي / بانتظار الضخ", "$readyNowCount / $waitingPumpCount")
                     InfoRow("المضخوخ المتاح للتسليم", readyDelivery.sumOf { (it.pumpedQty - it.deliveredQty).coerceAtLeast(0) }.toString())
@@ -259,22 +257,19 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     Triple("المسلّم", sum.delivered.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
-                    Triple("الضخ", Routes.PUMPING, Icons.Default.WaterDrop),
                     Triple("التوزيع والتسليم", Routes.DELIVERY, Icons.Default.LocalShipping),
                     Triple("سندات المياه", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("الإشعارات", Routes.NOTIFICATIONS, Icons.Default.Notifications),
                     Triple("الإعدادات", Routes.SETTINGS, Icons.Default.Settings)))
-                SectionTitle("سندات معتمدة جاهزة للضخ والتوزيع", Icons.Default.ListAlt)
+                SectionTitle("السندات المعتمدة للتوزيع", Icons.Default.ListAlt)
                 if (readyDelivery.isEmpty()) EmptyState("لا توجد سندات معتمدة للتشغيل والتوزيع في هذا البئر حالياً.")
                 readyDelivery.take(6).forEach { v ->
                     val canDeliverNow = v.pumpedQty > v.deliveredQty
-                    val canPumpNow = vm.allowed(Res.PUMPING, Cap.EXECUTE, v.wellId) &&
-                        v.status == VoucherStatus.APPROVED && !v.pumpingLocked && v.pumpRemaining > 0
                     val incs = vm.linkedIncreasesFor(v.id)
                     AppCard {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(v.number, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                            StatusChip(if (canDeliverNow) "جاهز للتسليم الفعلي" else "معتمد · بانتظار الضخ", if (canDeliverNow) Success else Warning)
+                            StatusChip(if (canDeliverNow) "جاهز للتوزيع" else "بانتظار المشغّل", if (canDeliverNow) Success else Warning)
                         }
                         InfoRow("المستفيد", v.beneficiaryName)
                         InfoRow("المطلوب / المضخوخ / المسلّم", "${v.requestedQty} / ${v.pumpedQty} / ${v.deliveredQty} ${v.unit}")
@@ -283,13 +278,11 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SecondaryButton("التفاصيل", { vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL) }, modifier = Modifier.weight(1f), icon = Icons.Default.Visibility)
-                            if (canPumpNow) {
-                                Button(
-                                    onClick = { vm.selectPumpingVoucher(v.id); onNavigate(Routes.PUMPING) },
-                                    modifier = Modifier.weight(1f).testTag("btn_dist_pump_${v.id}")
-                                ) { Text("الضخ") }
+                            if (canDeliverNow) {
+                                Button(onClick = { onNavigate(Routes.DELIVERY) }, modifier = Modifier.weight(1f)) { Text("التوزيع") }
+                            } else {
+                                Text("بانتظار تسجيل المشغّل لكمية الضخ", color = Warning)
                             }
-                            Button(onClick = { onNavigate(Routes.DELIVERY) }, modifier = Modifier.weight(1f)) { Text("التوزيع") }
                         }
                     }
                 }
