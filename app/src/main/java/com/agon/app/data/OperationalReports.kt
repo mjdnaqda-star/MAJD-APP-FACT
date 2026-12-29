@@ -180,6 +180,7 @@ object OperationalReports {
                 val deliveryVoucherIds = (deliveries.map { it.voucherId } + activeDeliveryProgress.map { it.voucherId }).toSet()
                 val deliveryVouchers = state.vouchers.filter {
                     it.wellId == wid && (inPeriod(it.createdAt, period) || it.id in deliveryVoucherIds) &&
+                        (!beneficiaryRole || (it.beneficiaryId != null && it.beneficiaryId in ownBeneficiaryIds)) &&
                         it.type in setOf(VoucherType.WATER, VoucherType.INCREASE) &&
                         it.status in setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
                         !state.isConsolidatedIncrease(it)
