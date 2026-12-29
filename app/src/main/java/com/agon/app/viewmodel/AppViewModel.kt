@@ -1618,8 +1618,8 @@ class AppViewModel @JvmOverloads constructor(
         val v = state.value.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == d.wellId }
             ?: return "السند المرتبط غير موجود"
         val available = (v.pumpedQty - v.deliveredQty).coerceAtLeast(0)
-        if (qty < d.qty) return "الكمية أقل من الكمية التي تم حفظها قبل الإيقاف المؤقت ("+"$"+"{d.qty})"
-        if (qty > available) return "الكمية أكبر من المتاح في الخزان لهذا السند ("+"$"+"{available} "+"$"+"{v.unit})"
+        if (qty < d.qty) return "الكمية أقل من الكمية التي تم حفظها قبل الإيقاف المؤقت (" + d.qty + ")"
+        if (qty > available) return "الكمية أكبر من المتاح في الخزان لهذا السند (" + available + " " + v.unit + ")"
         val now = nowMillis()
         val key = "distribution-complete:$sessionId"
         val newDelivered = v.deliveredQty + qty
