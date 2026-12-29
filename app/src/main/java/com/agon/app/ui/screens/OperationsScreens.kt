@@ -991,16 +991,18 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
                 InfoRow("رقم الجلسة / السند", "${active.number} / ${activeVoucher.number}")
                 InfoRow("المستفيد", activeVoucher.beneficiaryName)
                 InfoRow("الموزّع", active.responsible)
+                LaunchedEffect(active.id, active.qty) { qty = active.qty.takeIf { it > 0 }?.toString().orEmpty() }
                 InfoRow("وقت البدء", if (active.startedAt > 0) formatTime(active.startedAt) else "-")
+                InfoRow("الكمية المحفوظة في الجلسة", active.qty.toString() + " " + activeVoucher.unit)
                 if (active.pausedAt > 0) InfoRow("آخر إيقاف مؤقت", formatTime(active.pausedAt))
                 if (active.resumedAt > 0) InfoRow("آخر استئناف", formatTime(active.resumedAt))
                 InfoRow("المتاح لهذا المستفيد", "${(activeVoucher.pumpedQty - activeVoucher.deliveredQty).coerceAtLeast(0)} ${activeVoucher.unit}")
-                AppTextField(qty, { qty = it }, "الكمية التي تم توزيعها فعلياً", keyboardType = KeyboardType.Number)
+                AppTextField(qty, { qty = it }, "إجمالي الكمية الموزعة في هذه الجلسة حتى الآن", keyboardType = KeyboardType.Number)
                 AppTextField(note, { note = it }, "ملاحظات التوزيع", maxLines = 2, singleLine = false)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (active.status == "RUNNING") {
                         SecondaryButton("إيقاف مؤقت", {
-                            val e = vm.pauseDistribution(active.id, pauseReason.ifBlank { "إيقاف مؤقت" })
+                            val e = vm.pauseDistribution(active.id, qty, pauseReason.ifBlank { "إيقاف مؤقت" })
                             if (e != null) msg = e else { msg = null; vm.showToast("تم حفظ الإيقاف المؤقت ووقته") }
                         }, modifier = Modifier.weight(1f), icon = Icons.Default.Pause)
                     } else {
@@ -1018,7 +1020,7 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
                     }, modifier = Modifier.weight(1f), icon = Icons.Default.Check)
                 }
                 AppTextField(pauseReason, { pauseReason = it }, "سبب الإيقاف المؤقت (اختياري)")
-                Text("لن تُخصم الكمية من رصيد المستفيد إلا عند إنهاء الجلسة وحفظ الكمية الفعلية.",
+                Text("عند الإيقاف المؤقت تُحفظ الكمية الحالية ووقت الإيقاف. عند الاستئناف أدخل الإجمالي التراكمي لهذه الجلسة، ثم أنهِها لحساب المتبقي.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
