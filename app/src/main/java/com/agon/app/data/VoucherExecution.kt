@@ -471,6 +471,8 @@ object DeliveryExecution {
     ): DeliveryOutcome {
         val v = state.vouchers.firstOrNull { it.id == voucherId }
             ?: return DeliveryOutcome.Denied("السند غير موجود")
+        if (actor.role != Role.DISTRIBUTOR)
+            return DeliveryOutcome.Denied("تسجيل تسليم المياه من صلاحية الموزّع المرتبط بالبئر فقط")
         val cap = requireCapability(state, actor, Res.DELIVERY, Cap.CREATE, v.wellId)
         if (cap is PolicyResult.Denied) return DeliveryOutcome.Denied(cap.reason)
         if (state.isConsolidatedIncrease(v))
