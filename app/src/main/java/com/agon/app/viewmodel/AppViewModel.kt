@@ -1519,7 +1519,136 @@ class AppViewModel @JvmOverloads constructor(
     fun readyForDeliveryVouchers() = readyForDeliveryVouchersFor(state.value, role, session?.userId, wellId)
 
     fun deliveries(voucherId: String) = state.value.deliveries.filter { it.voucherId == voucherId && it.wellId == wellId }
+
+    fun activeDistributionSession(): Delivery? = state.value.deliveries
+        .filter { it.wellId == wellId && it.status in setOf("RUNNING", "PAUSED") }
+        .maxByOrNull { it.startedAt }
+
+    /** بدء جلسة توزيع فعلية للموزّع الوحيد المرتبط بالبئر. */
+    fun startDistribution(voucherId: String): String? {
+        if (role != Role.DISTRIBUTOR) return "بدء التوزيع من صلاحية الموزّع فقط"
+        val v = state.value.vouchers.firstOrNull { it.id == voucherId && it.wellId == wellId }
+            ?: return "السند غير موجود في هذا البئر"
+        guard(Res.DELIVERY, Cap.CREATE, v.wellId)?.let { return it }
+        if (v.status !in setOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED))
+            return "لا يمكن التوزيع قبل اعتماد السند"
+        if (v.pumpedQty - v.deliveredQty <= 0) return "لا توجد مياه مضخوخة متاحة لهذا المستفيد"
+        if (activeDistributionSession() != null) return "توجد جلسة توزيع مفتوحة؛ أكملها أو أوقفها مؤقتاً أولاً"
+        val actor = state.value.actor()
+        val now = nowMillis()
+        val id = uid("D")
+        val (number, counters) = nextNo(currentWell?.code ?: "W", "DLV", state.value.counters, state.value)
+        val session = Delivery(
+            id = id, number = number, voucherId = v.id, wellId = v.wellId, qty = 0,
+            responsible = actor.name, deliveredAt = 0L, note = "بدء التوزيع: " + formatTime(now),
+            status = "RUNNING", startedAt = now, distributorId = actor.id
+        )
+        repo.mutate { st ->
+            if (st.deliveries.any { it.wellId == v.wellId && it.status in setOf("RUNNING", "PAUSED") }) st
+            else st.copy(
+                deliveries = st.deliveries + session,
+                counters = counters,
+                audit = st.audit + audit("بدء توزيع المياه", "جلسة توزيع", id,
+                    "السند ${v.number} · المتاح ${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}", v.wellId),
+                syncQueue = BeneficiaryExecution.appendSyncItem(
+                    st, "Delivery", id, "CREATE", v.wellId, now,
+                    state.value.session?.deviceId.orEmpty(), "delivery-start:$id"
+                )
+            )
+        }
+        return if (state.value.deliveries.any { it.id == id }) null
+        else repo.lastStorageError.value ?: "تعذر بدء جلسة التوزيع"
+    }
+
+    fun pauseDistribution(sessionId: String, qtyText: String, reason: String): String? {
+        if (role != Role.DISTRIBUTOR) return "إيقاف التوزيع من صلاحية الموزّع فقط"
+        guard(Res.DELIVERY, Cap.CREATE)?.let { return it }
+        val actor = state.value.actor()
+        val d = state.value.deliveries.firstOrNull { it.id == sessionId && it.wellId == wellId }
+            ?: return "جلسة التوزيع غير موجودة"
+        if (d.distributorId != actor.id) return "لا يمكنك إيقاف جلسة موزّع آخر"
+        if (d.status != "RUNNING") return "جلسة التوزيع ليست قيد التشغيل"
+        val v = state.value.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == d.wellId }
+            ?: return "السند المرتبط غير موجود"
+        val progressQty = qtyText.toIntOrNull() ?: d.qty
+        if (progressQty < d.qty) return "لا يمكن إنقاص كمية التوزيع المسجلة سابقاً"
+        val available = (v.pumpedQty - v.deliveredQty).coerceAtLeast(0)
+        if (progressQty > available) return "الكمية المسجلة أكبر من المتاح لهذا السند (${available} ${v.unit})"
+        val now = nowMillis()
+        repo.mutate { st -> st.copy(
+            deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(qty = progressQty, status = "PAUSED", pausedAt = now,
+                note = listOf(it.note, "إيقاف مؤقت: " + formatTime(now) + " · " + reason).filter { item -> item.isNotBlank() }.joinToString(" | ")) else it },
+            audit = st.audit + audit("إيقاف التوزيع مؤقتاً", "جلسة توزيع", sessionId, reason, d.wellId),
+            syncQueue = BeneficiaryExecution.appendSyncItem(st, "Delivery", sessionId, "UPDATE", d.wellId, now,
+                state.value.session?.deviceId.orEmpty(), "delivery-pause:$sessionId:$now")
+        ) }
+        return repo.lastStorageError.value
+    }
+
+    fun resumeDistribution(sessionId: String): String? {
+        if (role != Role.DISTRIBUTOR) return "استئناف التوزيع من صلاحية الموزّع فقط"
+        guard(Res.DELIVERY, Cap.CREATE)?.let { return it }
+        val actor = state.value.actor()
+        val d = state.value.deliveries.firstOrNull { it.id == sessionId && it.wellId == wellId }
+            ?: return "جلسة التوزيع غير موجودة"
+        if (d.distributorId != actor.id) return "لا يمكنك استئناف جلسة موزّع آخر"
+        if (d.status != "PAUSED") return "جلسة التوزيع ليست متوقفة مؤقتاً"
+        val now = nowMillis()
+        repo.mutate { st -> st.copy(
+            deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(status = "RUNNING", resumedAt = now,
+                note = listOf(it.note, "استئناف: " + formatTime(now)).filter { item -> item.isNotBlank() }.joinToString(" | ")) else it },
+            audit = st.audit + audit("استئناف التوزيع", "جلسة توزيع", sessionId, d.number, d.wellId),
+            syncQueue = BeneficiaryExecution.appendSyncItem(st, "Delivery", sessionId, "UPDATE", d.wellId, now,
+                state.value.session?.deviceId.orEmpty(), "delivery-resume:$sessionId:$now")
+        ) }
+        return repo.lastStorageError.value
+    }
+
+    /** إنهاء جلسة التوزيع وتثبيت الكمية المسلّمة والمتبقية في السند. */
+    fun completeDistribution(sessionId: String, qtyText: String, note: String): String? {
+        if (role != Role.DISTRIBUTOR) return "إنهاء التوزيع من صلاحية الموزّع فقط"
+        guard(Res.DELIVERY, Cap.CREATE)?.let { return it }
+        val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"
+        if (qty <= 0) return "الكمية يجب أن تكون أكبر من صفر"
+        val actor = state.value.actor()
+        val d = state.value.deliveries.firstOrNull { it.id == sessionId && it.wellId == wellId }
+            ?: return "جلسة التوزيع غير موجودة"
+        if (d.distributorId != actor.id) return "لا يمكنك إنهاء جلسة موزّع آخر"
+        if (d.status !in setOf("RUNNING", "PAUSED")) return "جلسة التوزيع منتهية مسبقاً"
+        val v = state.value.vouchers.firstOrNull { it.id == d.voucherId && it.wellId == d.wellId }
+            ?: return "السند المرتبط غير موجود"
+        val available = (v.pumpedQty - v.deliveredQty).coerceAtLeast(0)
+        if (qty < d.qty) return "الكمية أقل من الكمية التي تم حفظها قبل الإيقاف المؤقت (" + d.qty + ")"
+        if (qty > available) return "الكمية أكبر من المتاح في الخزان لهذا السند (" + available + " " + v.unit + ")"
+        val now = nowMillis()
+        val key = "distribution-complete:$sessionId"
+        val newDelivered = v.deliveredQty + qty
+        val complete = newDelivered >= v.requestedQty
+        val ok = repo.transactGuarded(key, actor, Res.DELIVERY, Cap.CREATE, v.wellId) { st ->
+            st.copy(
+                deliveries = st.deliveries.map { if (it.id == sessionId) it.copy(
+                    qty = qty, deliveredAt = now, endedAt = now, status = if (complete) "COMPLETED" else "PARTIAL",
+                    note = listOf(d.note, "إنهاء: " + formatTime(now), note).filter { it.isNotBlank() }.joinToString(" | ")
+                ) else it },
+                vouchers = st.vouchers.map { if (it.id == v.id) it.copy(
+                    deliveredQty = newDelivered,
+                    auditTrail = it.auditTrail + VoucherAudit(
+                        VoucherAction.EXECUTED, actor.id, actor.name, actor.role, now, it.status, 0L,
+                        "توزيع فعلي $qty ${it.unit} · المتبقي للمستفيد ${(it.requestedQty - newDelivered).coerceAtLeast(0)}"
+                    )
+                ) else it },
+                executedTransactionIds = st.executedTransactionIds + key,
+                audit = st.audit + audit("إنهاء جلسة التوزيع", "جلسة توزيع", sessionId,
+                    "${d.number} · سُلّم $qty ${v.unit} · المتبقي ${(v.requestedQty - newDelivered).coerceAtLeast(0)}", v.wellId),
+                syncQueue = BeneficiaryExecution.appendSyncItem(st, "Delivery", sessionId, "UPDATE", v.wellId, now,
+                    state.value.session?.deviceId.orEmpty(), key)
+            )
+        }
+        return if (ok) null else repo.lastStorageError.value ?: "تعذر إنهاء جلسة التوزيع أو تم تسجيلها مسبقاً"
+    }
+
     fun addDelivery(voucherId: String, qtyText: String, responsible: String, note: String): String? {
+        if (role != Role.DISTRIBUTOR) return "تسجيل التسليم من صلاحية الموزّع فقط";
         val v = voucher(voucherId) ?: return "السند غير موجود"
         guard(Res.DELIVERY, Cap.CREATE, v.wellId)?.let { return it }
         val qty = qtyText.toIntOrNull() ?: return "أدخل كمية صحيحة"

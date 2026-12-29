@@ -320,11 +320,23 @@ data class DeliveryEntity(
     val qty: Int,
     val responsible: String,
     val deliveredAt: Long,
-    val note: String
+    val note: String,
+    val status: String,
+    val startedAt: Long,
+    val pausedAt: Long,
+    val resumedAt: Long,
+    val endedAt: Long,
+    val distributorId: String
 )
 
-fun Delivery.toEntity() = DeliveryEntity(id, number, voucherId, wellId, qty, responsible, deliveredAt, note)
-fun DeliveryEntity.toDomain() = Delivery(id, number, voucherId, wellId, qty, responsible, deliveredAt, note)
+fun Delivery.toEntity() = DeliveryEntity(
+    id, number, voucherId, wellId, qty, responsible, deliveredAt, note,
+    status, startedAt, pausedAt, resumedAt, endedAt, distributorId
+)
+fun DeliveryEntity.toDomain() = Delivery(
+    id, number, voucherId, wellId, qty, responsible, deliveredAt, note,
+    status, startedAt, pausedAt, resumedAt, endedAt, distributorId
+)
 
 @Entity(
     tableName = "meter_readings",

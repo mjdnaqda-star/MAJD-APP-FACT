@@ -146,7 +146,7 @@ fun allowed(role: Role?, res: Res, cap: Cap): Boolean = when (role) {
     Role.DISTRIBUTOR -> when (res) {
         Res.PROFILE -> cap == Cap.VIEW
         Res.DEVICE_ACCESS -> cap in caps(Cap.VIEW, Cap.CREATE)
-        Res.PUMPING -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EXECUTE)
+        // الموزّع يستلم الكمية بعد اكتمال الضخ؛ لا يبدأ ولا ينفّذ جلسات الضخ.
         Res.DELIVERY -> cap in caps(Cap.VIEW, Cap.CREATE, Cap.EXECUTE)
         Res.WATER_VOUCHER -> cap in caps(Cap.VIEW, Cap.EXPORT, Cap.PRINT)
         Res.REPORT, Res.EQUIPMENT, Res.BENEFICIARY, Res.OPERATIONS_HUB -> cap == Cap.VIEW
@@ -354,6 +354,7 @@ object CentralPermissions {
         Routes.DASHBOARD -> listOf(Res.REPORT, Res.PROFILE)
         Routes.MY_PROFILE -> listOf(Res.PROFILE)
         Routes.OPERATIONS_HUB -> listOf(Res.OPERATIONS_HUB)
+        Routes.REPORTS -> listOf(Res.REPORT)
         Routes.DEVELOPER -> listOf(Res.WELL_SETTINGS)
         else -> emptyList()
     }

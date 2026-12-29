@@ -457,7 +457,11 @@ fun parseDecimalSafe(input: String): BigDecimal = try {
 
 @Serializable data class Delivery(
     val id: String, val number: String, val voucherId: String, val wellId: String,
-    val qty: Int, val responsible: String, val deliveredAt: Long, val note: String = ""
+    val qty: Int, val responsible: String, val deliveredAt: Long, val note: String = "",
+    // جلسة توزيع قابلة للاستئناف؛ deliveredAt يظل صفراً حتى تسجيل التسليم الفعلي.
+    val status: String = "COMPLETED", val startedAt: Long = 0L,
+    val pausedAt: Long = 0L, val resumedAt: Long = 0L, val endedAt: Long = 0L,
+    val distributorId: String = ""
 )
 
 @Serializable data class Approval(
@@ -767,7 +771,7 @@ fun defaultFeatures(): Map<String, Boolean> = mapOf(
     "pumping" to true, "delivery" to true, "finance" to true, "employees" to true,
     "notifications" to true, "audit" to true, "assistant" to true,
     "settings" to true, "maintenance" to true, "myProfile" to true,
-    "operationsHub" to true
+    "operationsHub" to true, "reports" to true
 )
 
 fun defaultRoleFeatures(): Map<String, Map<String, Boolean>> = Role.entries.associate { role ->

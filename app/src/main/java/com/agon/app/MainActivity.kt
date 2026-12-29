@@ -244,6 +244,38 @@ fun RootApp(vm: AppViewModel) {
                     }
                 }
             },
+            bottomBar = {
+                if (session != null) {
+                    val preferredEntryRoute = when (vm.role) {
+                        Role.DEVELOPER -> Routes.INVITES
+                        Role.MANAGER, Role.ACCOUNTANT, Role.STOREKEEPER -> Routes.FINANCE
+                        Role.TREASURER, Role.BENEFICIARY -> Routes.VOUCHERS
+                        Role.OPERATOR -> Routes.PUMPING
+                        Role.DISTRIBUTOR -> Routes.DELIVERY
+                        Role.AUDITOR, null -> Routes.REPORTS
+                    }
+                    val primaryWorkRoute = preferredEntryRoute.takeIf { vm.canNavigate(it) }
+                        ?: listOf(Routes.VOUCHERS, Routes.FINANCE, Routes.PUMPING, Routes.DELIVERY, Routes.INVITES, Routes.MY_PROFILE)
+                            .firstOrNull { vm.canNavigate(it) } ?: Routes.DASHBOARD
+                    val destinations = listOf(
+                        Triple(Routes.DASHBOARD, "الرئيسية", Icons.Default.Home),
+                        Triple(Routes.OPERATIONS_HUB, "العمليات", Icons.Default.Timeline),
+                        Triple(primaryWorkRoute, "إضافة", Icons.Default.AddCircle),
+                        Triple(Routes.REPORTS, "التقارير", Icons.Default.Assessment)
+                    ).distinctBy { it.first }.filter { vm.canNavigate(it.first) }
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        destinations.forEach { (route, label, icon) ->
+                            NavigationBarItem(
+                                selected = currentRoute == route,
+                                onClick = { go(route) },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label, maxLines = 1) },
+                                alwaysShowLabel = true
+                            )
+                        }
+                    }
+                }
+            },
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { padding ->
             NavHost(navController = navController, startDestination = Routes.LOGIN, modifier = Modifier.padding(padding)) {
@@ -276,6 +308,7 @@ fun RootApp(vm: AppViewModel) {
                 guarded(Routes.ASSISTANT, vm, { go(Routes.DASHBOARD) }) { AssistantScreen(vm) { go(it) } }
                 guarded(Routes.MY_PROFILE, vm, { go(Routes.DASHBOARD) }) { MyProfileScreen(vm) { go(it) } }
                 guarded(Routes.OPERATIONS_HUB, vm, { go(Routes.DASHBOARD) }) { OperationsHubScreen(vm) { go(it) } }
+                guarded(Routes.REPORTS, vm, { go(Routes.DASHBOARD) }) { ReportsScreen(vm) }
                 guarded(Routes.SETTINGS, vm, { go(Routes.DASHBOARD) }) { SettingsScreen(vm) { go(Routes.LOGIN) } }
                 composable(Routes.DENIED) { AccessDeniedScreen { go(Routes.DASHBOARD) } }
             }
@@ -307,6 +340,7 @@ private fun iconFor(route: String) = when (route) {
     Routes.ASSISTANT -> Icons.Default.SmartToy
     Routes.MY_PROFILE -> Icons.Default.AccountCircle
     Routes.OPERATIONS_HUB -> Icons.Default.Timeline
+    Routes.REPORTS -> Icons.Default.Assessment
     Routes.SETTINGS -> Icons.Default.Settings
     else -> Icons.Default.ListAlt
 }

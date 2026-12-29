@@ -471,6 +471,8 @@ object DeliveryExecution {
     ): DeliveryOutcome {
         val v = state.vouchers.firstOrNull { it.id == voucherId }
             ?: return DeliveryOutcome.Denied("السند غير موجود")
+        if (actor.role != Role.DISTRIBUTOR)
+            return DeliveryOutcome.Denied("تسجيل تسليم المياه من صلاحية الموزّع المرتبط بالبئر فقط")
         val cap = requireCapability(state, actor, Res.DELIVERY, Cap.CREATE, v.wellId)
         if (cap is PolicyResult.Denied) return DeliveryOutcome.Denied(cap.reason)
         if (state.isConsolidatedIncrease(v))
@@ -487,7 +489,11 @@ object DeliveryExecution {
         if (state.executedTransactionIds.contains(key))
             return DeliveryOutcome.Denied("تم تسجيل دفعة التسليم هذه مسبقاً — يُمنع التكرار")
 
-        val d = Delivery(deliveryId, deliveryNo, voucherId, v.wellId, qty, responsible.ifBlank { actor.name }, now, note)
+        val d = Delivery(
+            id = deliveryId, number = deliveryNo, voucherId = voucherId, wellId = v.wellId,
+            qty = qty, responsible = responsible.ifBlank { actor.name }, deliveredAt = now, note = note,
+            status = "COMPLETED", startedAt = now, endedAt = now, distributorId = actor.id
+        )
         val newDelivered = v.deliveredQty + qty
         val canClose = newDelivered >= v.requestedQty && v.remaining == 0L && v.pumpingLocked
         val nextStatus = if (canClose) VoucherStatus.CLOSED else v.status

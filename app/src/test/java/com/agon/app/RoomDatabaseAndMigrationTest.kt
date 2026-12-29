@@ -222,7 +222,10 @@ class RoomDatabaseAndMigrationTest {
                 energy = EnergyType.SOLAR, startTime = 3000L, endTime = 3600L,
                 operatorName = "مشغّل", createdAt = 3600L
             )
-            val deliv = Delivery("DLV-1", "WELL-01-DLV-000001", "V-1", "W-1", 2, "موزع", 4000L)
+            val deliv = Delivery(
+                "DLV-1", "WELL-01-DLV-000001", "V-1", "W-1", 0, "موزع", 0L,
+                status = "PAUSED", startedAt = 3500L, pausedAt = 3900L, distributorId = "U-DST"
+            )
             val exp = Expense(
                 id = "EXP-1", number = "WELL-01-DIS-000001", wellId = "W-1", category = "وقود",
                 amount = 50000L, currency = Currency.YER, reason = "تشغيل",
@@ -282,6 +285,10 @@ class RoomDatabaseAndMigrationTest {
         assertEquals("REC-001", reloaded.payments.first().receiptNo)
         assertEquals(1, reloaded.pumpingSessions.size)
         assertEquals(1, reloaded.deliveries.size)
+        assertEquals("PAUSED", reloaded.deliveries.first().status)
+        assertEquals(3500L, reloaded.deliveries.first().startedAt)
+        assertEquals(3900L, reloaded.deliveries.first().pausedAt)
+        assertEquals("U-DST", reloaded.deliveries.first().distributorId)
         assertEquals(1, reloaded.expenses.size)
         assertEquals(1, reloaded.purchases.size)
         assertEquals(1, reloaded.suppliers.size)
@@ -520,6 +527,17 @@ class RoomDatabaseAndMigrationTest {
                     .replace(", `acceptedByUid` TEXT NOT NULL", "")
                     .replace(", `acceptedAt` INTEGER", "")
                     .replace(", `failedAttempts` INTEGER NOT NULL", "")
+            } else if (tableName == "deliveries") {
+                // The reference database is generated from the current v4 schema.
+                // Recreate the historical v2 deliveries table so MIGRATION_3_4
+                // can add these columns instead of failing with duplicate-column errors.
+                sql = sql
+                    .replace(", `status` TEXT NOT NULL", "")
+                    .replace(", `startedAt` INTEGER NOT NULL", "")
+                    .replace(", `pausedAt` INTEGER NOT NULL", "")
+                    .replace(", `resumedAt` INTEGER NOT NULL", "")
+                    .replace(", `endedAt` INTEGER NOT NULL", "")
+                    .replace(", `distributorId` TEXT NOT NULL", "")
             } else if (tableName == "sync_queue") {
                 sql = sql
                     .replace(", `collectionName` TEXT NOT NULL", "")
@@ -538,6 +556,46 @@ class RoomDatabaseAndMigrationTest {
 
         val sqlite = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
         ddlStatements.forEach { sqlite.execSQL(it) }
+
+        // Keep the legacy v2 fixture deterministic even if Room's generated DDL query
+        // omits the parent table from sqlite_master on a fresh Robolectric database.
+        val hasOrganizations = sqlite.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='organizations'", null
+        ).use { it.moveToFirst() }
+        if (!hasOrganizations) {
+            sqlite.execSQL(
+                "CREATE TABLE organizations (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL, createdAt INTEGER NOT NULL, active INTEGER NOT NULL)"
+            )
+            sqlite.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS index_organizations_code ON organizations (code)"
+            )
+        }
+
+        fun ensureLegacyTable(table: String, createSql: String) {
+            val exists = sqlite.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", arrayOf(table)
+            ).use { it.moveToFirst() }
+            if (!exists) sqlite.execSQL(createSql)
+        }
+        ensureLegacyTable(
+            "invitations",
+            """CREATE TABLE invitations (
+                id TEXT NOT NULL PRIMARY KEY, code TEXT NOT NULL, phone TEXT NOT NULL,
+                role TEXT NOT NULL, orgId TEXT NOT NULL, wellId TEXT, type TEXT NOT NULL,
+                status TEXT NOT NULL, createdAt INTEGER NOT NULL, expiresAt INTEGER NOT NULL,
+                createdBy TEXT NOT NULL, createdByName TEXT NOT NULL, usedAt INTEGER,
+                attempts TEXT NOT NULL, targetName TEXT NOT NULL, reissuedFromId TEXT,
+                allowedPermissions TEXT NOT NULL
+            )"""
+        )
+        ensureLegacyTable(
+            "sync_queue",
+            """CREATE TABLE sync_queue (
+                id TEXT NOT NULL PRIMARY KEY, entityType TEXT NOT NULL, entityId TEXT NOT NULL,
+                action TEXT NOT NULL, wellId TEXT, createdAt INTEGER NOT NULL, status TEXT NOT NULL,
+                deviceId TEXT NOT NULL, transactionKey TEXT NOT NULL
+            )"""
+        )
 
         // Seed rows in v2 schema using explicit column names
         sqlite.execSQL(

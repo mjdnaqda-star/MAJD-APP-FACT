@@ -86,12 +86,15 @@ private fun PaymentsTab(vm: AppViewModel) {
     var amount by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showPaymentForm by remember { mutableStateOf(false) }
     val vouchers = vm.visibleVouchers().filter {
         it.remaining > 0 && it.status != VoucherStatus.CANCELLED && !vm.isConsolidatedIncrease(it)
     }
     val purchases = vm.purchases().filter { it.remaining > 0 && (it.status == DocStatus.APPROVED || it.status == DocStatus.EXECUTED) }
     val expenses = vm.expenses().filter { it.remaining > 0 && (it.status == DocStatus.APPROVED || it.status == DocStatus.EXECUTED) }
-    if (vm.allowed(Res.FUND, Cap.EXECUTE)) AppCard {
+    if (vm.allowed(Res.FUND, Cap.EXECUTE)) {
+        PrimaryButton("إضافة دفعة", { showPaymentForm = true }, icon = Icons.Default.Add)
+        if (showPaymentForm) AppCard {
         SectionTitle("تسجيل دفعة مرتبطة", Icons.Default.Paid)
         Text("حدد المستفيد أو السند أو المورد أو العملية — الدفعات ترتبط بالسند المحدد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ChipSelector(listOf("سند", "مستفيد", "مورد", "شراء", "مصروف"), target, { target = it })
@@ -113,8 +116,10 @@ private fun PaymentsTab(vm: AppViewModel) {
                 if (target == "شراء") purchaseId else null,
                 if (target == "مصروف") expenseId else null,
                 amount, note)
-            if (e != null) msg = e else { msg = null; amount = ""; note = ""; vm.showToast("تم تسجيل الدفعة وربطها") }
+            if (e != null) msg = e else { msg = null; amount = ""; note = ""; showPaymentForm = false; vm.showToast("تم تسجيل الدفعة وربطها") }
         }, icon = Icons.Default.Check)
+        SecondaryButton("إلغاء الإضافة", { showPaymentForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("سندات معتمدة عليها متبقي — تسوية بسند قبض", Icons.Default.Receipt)
     vouchers.filter {
@@ -330,7 +335,10 @@ private fun ExpensesTab(vm: AppViewModel) {
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
     var msg by remember { mutableStateOf<String?>(null) }
     var attach by remember { mutableStateOf("") }
-    if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.CREATE)) AppCard {
+    var showCreateForm by remember { mutableStateOf(false) }
+    if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.CREATE)) {
+        PrimaryButton("إضافة سند صرف", { showCreateForm = true }, icon = Icons.Default.Add)
+        if (showCreateForm) AppCard {
         SectionTitle("إنشاء سند صرف — اعتماد متبادل", Icons.Default.Add)
         InfoRow("المنشئ", vm.role?.label() ?: "-")
         InfoRow("المعتمد الإلزامي", if (vm.role == Role.MANAGER) Role.ACCOUNTANT.label() else Role.MANAGER.label())
@@ -342,9 +350,11 @@ private fun ExpensesTab(vm: AppViewModel) {
         PrimaryButton("إرسال للطرف الآخر للاعتماد والتنفيذ", {
             val e = vm.createFinancialVoucher(VoucherType.DISBURSEMENT, amount, "سند صرف", method,
                 notes = reason, attachments = listOfNotNull(attach.trim().takeIf { it.isNotBlank() }))
-            if (e != null) msg = e else { msg = null; amount = ""; reason = ""; attach = ""; vm.showToast("أُنشئ السند بانتظار الطرف الآخر") }
+            if (e != null) msg = e else { msg = null; amount = ""; reason = ""; attach = ""; showCreateForm = false; vm.showToast("أُنشئ السند بانتظار الطرف الآخر") }
         }, icon = Icons.Default.Send)
         Text("يُخصم من الصندوق مرة واحدة فقط بعد الاعتماد، داخل معاملة ذرية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SecondaryButton("إلغاء الإضافة", { showCreateForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("سندات الصرف", Icons.Default.ListAlt)
     val list = vm.financialVouchers(VoucherType.DISBURSEMENT).sortedByDescending { it.createdAt }
@@ -366,7 +376,10 @@ private fun PurchasesTab(vm: AppViewModel) {
     var method by remember { mutableStateOf(PaymentMethod.DEFERRED) }
     var msg by remember { mutableStateOf<String?>(null) }
     var attachP by remember { mutableStateOf("") }
-    if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.CREATE)) AppCard {
+    var showCreateForm by remember { mutableStateOf(false) }
+    if (vm.allowed(Res.FINANCIAL_VOUCHER, Cap.CREATE)) {
+        PrimaryButton("إضافة سند مشتريات", { showCreateForm = true }, icon = Icons.Default.Add)
+        if (showCreateForm) AppCard {
         SectionTitle("إنشاء سند مشتريات — اعتماد متبادل", Icons.Default.ShoppingCart)
         InfoRow("المعتمد الإلزامي", if (vm.role == Role.MANAGER) Role.ACCOUNTANT.label() else Role.MANAGER.label())
         val supOptions: List<Pair<String?, String>> = listOf(null to "مورد جديد بالاسم") + vm.suppliers().map { it.id to it.name }
@@ -388,9 +401,11 @@ private fun PurchasesTab(vm: AppViewModel) {
                 supplierName = supplierName, itemName = item, itemUnit = unit, itemQty = q,
                 receivedQty = 0, invoiceNumber = invoice, notes = item,
                 attachments = listOfNotNull(attachP.trim().takeIf { it.isNotBlank() }))
-            if (e != null) msg = e else { msg = null; item = ""; qty = "1"; price = ""; received = ""; invoice = ""; attachP = ""; vm.showToast("أُنشئ السند بانتظار الطرف الآخر") }
+            if (e != null) msg = e else { msg = null; item = ""; qty = "1"; price = ""; received = ""; invoice = ""; attachP = ""; showCreateForm = false; vm.showToast("أُنشئ السند بانتظار الطرف الآخر") }
         }, icon = Icons.Default.Send)
         Text("لا يُحدّث المخزون قبل إثبات الاستلام الفعلي من المحصّل، ولا تُربط الفاتورة قبل اعتماد الطرف الآخر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SecondaryButton("إلغاء الإضافة", { showCreateForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("سندات المشتريات", Icons.Default.ListAlt)
     val list = vm.financialVouchers(VoucherType.PURCHASE).sortedByDescending { it.createdAt }
@@ -406,18 +421,23 @@ private fun SuppliersTab(vm: AppViewModel) {
     var phone by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showSupplierForm by remember { mutableStateOf(false) }
     var payFor by remember { mutableStateOf<String?>(null) }
     var payAmount by remember { mutableStateOf("") }
-    if (vm.allowed(Res.PURCHASE, Cap.CREATE)) AppCard {
-        SectionTitle("إضافة مورد", Icons.Default.Factory)
+    if (vm.allowed(Res.PURCHASE, Cap.CREATE)) {
+        PrimaryButton("إضافة مورد", { showSupplierForm = true }, icon = Icons.Default.Add)
+        if (showSupplierForm) AppCard {
+        SectionTitle("بيانات المورد الجديد", Icons.Default.Factory)
         AppTextField(name, { name = it }, "اسم المورد", icon = Icons.Default.Factory)
         AppTextField(phone, { phone = it }, "الهاتف", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
         AppTextField(notes, { notes = it }, "ملاحظات")
         if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         PrimaryButton("حفظ المورد", {
             val e = vm.addSupplier(name, phone, notes)
-            if (e != null) msg = e else { msg = null; name = ""; phone = ""; notes = ""; vm.showToast("تم الحفظ") }
+            if (e != null) msg = e else { msg = null; name = ""; phone = ""; notes = ""; showSupplierForm = false; vm.showToast("تم الحفظ") }
         }, icon = Icons.Default.Add)
+        SecondaryButton("إلغاء الإضافة", { showSupplierForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("كشف حساب الموردين", Icons.Default.ListAlt)
     vm.suppliers().forEach { sup ->
@@ -453,8 +473,11 @@ private fun InventoryTab(vm: AppViewModel) {
     var delta by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
-    if (vm.allowed(Res.INVENTORY, Cap.CREATE)) AppCard {
-        SectionTitle("إضافة صنف", Icons.Default.Inventory)
+    var showItemForm by remember { mutableStateOf(false) }
+    if (vm.allowed(Res.INVENTORY, Cap.CREATE)) {
+        PrimaryButton("إضافة صنف للمخزون", { showItemForm = true }, icon = Icons.Default.Add)
+        if (showItemForm) AppCard {
+        SectionTitle("بيانات الصنف الجديد", Icons.Default.Inventory)
         AppTextField(name, { name = it }, "اسم الصنف", icon = Icons.Default.Inventory)
         AppTextField(unit, { unit = it }, "الوحدة")
         AppTextField(qty, { qty = it }, "الكمية الافتتاحية", keyboardType = KeyboardType.Number)
@@ -463,8 +486,10 @@ private fun InventoryTab(vm: AppViewModel) {
         if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         PrimaryButton("حفظ الصنف", {
             val e = vm.addInventoryItem(name, unit, qty, minQty, location)
-            if (e != null) msg = e else { msg = null; name = ""; qty = "0"; vm.showToast("تم الحفظ") }
+            if (e != null) msg = e else { msg = null; name = ""; qty = "0"; showItemForm = false; vm.showToast("تم الحفظ") }
         }, icon = Icons.Default.Add)
+        SecondaryButton("إلغاء الإضافة", { showItemForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("الأصناف والأرصدة", Icons.Default.ListAlt)
     val items = vm.inventoryItems()
@@ -503,14 +528,19 @@ private fun ShiftsTab(vm: AppViewModel) {
     var actual by remember { mutableStateOf("0") }
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
-    if (vm.allowed(Res.FUND, Cap.CREATE)) AppCard {
+    var showOpenShiftForm by remember { mutableStateOf(false) }
+    if (vm.allowed(Res.FUND, Cap.CREATE)) {
+        PrimaryButton("فتح وردية", { showOpenShiftForm = true }, icon = Icons.Default.Add)
+        if (showOpenShiftForm) AppCard {
         SectionTitle("فتح وردية", Icons.Default.PlayArrow)
         AppTextField(opening, { opening = it }, "الرصيد الافتتاحي", keyboardType = KeyboardType.Decimal)
         if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         PrimaryButton("فتح الوردية", {
             val e = vm.openShift(opening)
-            if (e != null) msg = e else { msg = null; vm.showToast("تم فتح الوردية") }
+            if (e != null) msg = e else { msg = null; showOpenShiftForm = false; vm.showToast("تم فتح الوردية") }
         }, icon = Icons.Default.Add)
+        SecondaryButton("إلغاء الإضافة", { showOpenShiftForm = false; msg = null }, icon = Icons.Default.Close)
+        }
     }
     SectionTitle("الورديات", Icons.Default.ListAlt)
     val shifts = vm.shifts().sortedByDescending { it.openedAt }
@@ -558,6 +588,9 @@ private fun CollectionTab(vm: AppViewModel) {
     var meterBefore by remember { mutableStateOf("") }
     var meterAfter by remember { mutableStateOf("") }
     var showOrders by remember { mutableStateOf(false) }
+    var showSupplyOrderForm by remember { mutableStateOf(false) }
+    var showPettyCashForm by remember { mutableStateOf(false) }
+    var showMeterReadingForm by remember { mutableStateOf(false) }
 
     // كشف التحصيل اليومي — أرقام فعلية فقط
     AppCard {
@@ -578,14 +611,18 @@ private fun CollectionTab(vm: AppViewModel) {
     AppCard {
         SectionTitle("أوامر التوريد والإيداع", Icons.Default.AccountBalanceWallet)
         if (vm.buttonAllowed("إنشاء أمر توريد")) {
+            PrimaryButton("إضافة أمر توريد", { showSupplyOrderForm = true }, icon = Icons.Default.Add)
+            if (showSupplyOrderForm) {
             AppTextField(soAmount, { soAmount = it }, "مبلغ أمر التوريد", keyboardType = KeyboardType.Decimal)
             AppTextField(soPurpose, { soPurpose = it }, "الغرض")
             PrimaryButton("إنشاء أمر توريد", {
                 val e = vm.createBankSupplyOrder(soAmount, soPurpose)
-                if (e != null) msg = e else { msg = null; soAmount = ""; soPurpose = ""; vm.showToast("أُنشئ أمر التوريد للمحصّل") }
+                if (e != null) msg = e else { msg = null; soAmount = ""; soPurpose = ""; showSupplyOrderForm = false; vm.showToast("أُنشئ أمر التوريد للمحصّل") }
             }, icon = Icons.Default.Send)
             Text("المحصّل وحده ينفّذ الإيداع الفعلي؛ لا يُنشأ الإيداع بمجرد إنشاء الأمر.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SecondaryButton("إلغاء الإضافة", { showSupplyOrderForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         SecondaryButton(if (showOrders) "إخفاء أوامر التوريد" else "عرض أمر التوريد", { showOrders = !showOrders }, icon = Icons.Default.Visibility)
         if (showOrders) vm.supplyOrders().sortedByDescending { it.createdAt }.forEach { o ->
@@ -615,12 +652,16 @@ private fun CollectionTab(vm: AppViewModel) {
     AppCard {
         SectionTitle("العهدة النقدية", Icons.Default.AccountBalanceWallet)
         if (vm.buttonAllowed("إنشاء عهدة نقدية")) {
+            PrimaryButton("إضافة عهدة نقدية", { showPettyCashForm = true }, icon = Icons.Default.Add)
+            if (showPettyCashForm) {
             AppTextField(pcCeiling, { pcCeiling = it }, "سقف العهدة", keyboardType = KeyboardType.Decimal)
             AppTextField(pcOpening, { pcOpening = it }, "الرصيد الافتتاحي", keyboardType = KeyboardType.Decimal)
             SecondaryButton("إنشاء عهدة نقدية", {
                 val e = vm.createPettyCashFund(pcCeiling, pcOpening)
-                if (e != null) msg = e else { msg = null; pcCeiling = ""; pcOpening = ""; vm.showToast("أُنشئت العهدة بانتظار التوقيعين") }
+                if (e != null) msg = e else { msg = null; pcCeiling = ""; pcOpening = ""; showPettyCashForm = false; vm.showToast("أُنشئت العهدة بانتظار التوقيعين") }
             }, icon = Icons.Default.Add)
+            SecondaryButton("إلغاء الإضافة", { showPettyCashForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         vm.pettyCashFunds().forEach { f ->
             AppCard {
@@ -656,7 +697,9 @@ private fun CollectionTab(vm: AppViewModel) {
     }
 
     // قراءة العدادات عند التكليف
-    if (vm.buttonAllowed("تسجيل قراءة العداد")) AppCard {
+    if (vm.buttonAllowed("تسجيل قراءة العداد")) {
+        PrimaryButton("إضافة قراءة عداد", { showMeterReadingForm = true }, icon = Icons.Default.Add)
+        if (showMeterReadingForm) AppCard {
         SectionTitle("قراءة العدادات (عند التكليف)", Icons.Default.ListAlt)
         val assigned = vm.visibleVouchers().filter { it.assignedCollectorId == vm.session?.userId }
         DropdownPicker("السند المكلّف", assigned.map { it.id to it.number }, meterVoucher, { meterVoucher = it })
@@ -664,8 +707,10 @@ private fun CollectionTab(vm: AppViewModel) {
         AppTextField(meterAfter, { meterAfter = it }, "القراءة بعد")
         PrimaryButton("تسجيل قراءة العداد", {
             val e = vm.recordMeterReading(meterVoucher ?: "", meterBefore, meterAfter)
-            if (e != null) msg = e else { msg = null; meterBefore = ""; meterAfter = ""; vm.showToast("سُجّلت القراءة") }
+            if (e != null) msg = e else { msg = null; meterBefore = ""; meterAfter = ""; showMeterReadingForm = false; vm.showToast("سُجّلت القراءة") }
         }, icon = Icons.Default.Check)
+        SecondaryButton("إلغاء الإضافة", { showMeterReadingForm = false; msg = null }, icon = Icons.Default.Close)
+        }
         vm.meterReadings().take(5).forEach { InfoRow("${it.before} → ${it.after}", formatTime(it.createdAt)) }
     }
     if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -731,8 +776,12 @@ private fun AccountingTab(vm: AppViewModel) {
     var msg by remember { mutableStateOf<String?>(null) }
     var showFund by remember { mutableStateOf(false) }
     var showStock by remember { mutableStateOf(false) }
+    var showAccountingEntryForm by remember { mutableStateOf(false) }
+    var showInvoiceForm by remember { mutableStateOf(false) }
 
-    if (vm.allowed(Res.ACCOUNT_ENTRY, Cap.CREATE)) AppCard {
+    if (vm.allowed(Res.ACCOUNT_ENTRY, Cap.CREATE)) {
+        PrimaryButton("إضافة قيد محاسبي", { showAccountingEntryForm = true }, icon = Icons.Default.Add)
+        if (showAccountingEntryForm) AppCard {
         SectionTitle("الدفاتر والسجلات المالية — إضافة قيد محاسبي", Icons.Default.ListAlt)
         ChipSelector(listOf("إيراد", "مصروف"), entryKind, { entryKind = it })
         AppTextField(entryAmount, { entryAmount = it }, "المبلغ", keyboardType = KeyboardType.Decimal)
@@ -743,25 +792,31 @@ private fun AccountingTab(vm: AppViewModel) {
         val label = if (entryKind == "إيراد") "تسجيل إيراد محاسبي" else "تسجيل مصروف محاسبي"
         if (vm.buttonAllowed(label)) PrimaryButton(label, {
             val e = vm.addAccountingEntry(entryKind, entryAmount, account, entryDesc, entryAttach)
-            if (e != null) msg = e else { msg = null; entryAmount = ""; account = ""; entryDesc = ""; entryAttach = ""; vm.showToast("سُجّل القيد الدفتري") }
+            if (e != null) msg = e else { msg = null; entryAmount = ""; account = ""; entryDesc = ""; entryAttach = ""; showAccountingEntryForm = false; vm.showToast("سُجّل القيد الدفتري") }
         }, icon = Icons.Default.Add)
         Text("القيود الدفترية لا تُغيّر رصيد الصندوق؛ القبض والصرف الفعليان للمحصّل.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SecondaryButton("إلغاء الإضافة", { showAccountingEntryForm = false; msg = null }, icon = Icons.Default.Close)
+        }
         SectionTitle("القيود المسجلة (${vm.accountingEntries().size})", Icons.Default.History)
         vm.accountingEntries().sortedByDescending { it.createdAt }.take(5).forEach { e ->
             AppCard { InfoRow("${e.kind} · ${e.account}", moneyWithCurrency(e.amount, e.currency)); InfoRow("الوقت", formatTime(e.createdAt)) }
         }
     }
 
-    if (vm.buttonAllowed("إصدار فاتورة")) AppCard {
+    if (vm.buttonAllowed("إصدار فاتورة")) {
+        PrimaryButton("إضافة فاتورة", { showInvoiceForm = true }, icon = Icons.Default.Add)
+        if (showInvoiceForm) AppCard {
         SectionTitle("إصدار فاتورة", Icons.Default.Receipt)
         AppTextField(invParty, { invParty = it }, "الطرف")
         AppTextField(invAmount, { invAmount = it }, "المبلغ", keyboardType = KeyboardType.Decimal)
         AppTextField(invDesc, { invDesc = it }, "البيان")
         PrimaryButton("إصدار فاتورة", {
             val e = vm.issueInvoice(invParty, invAmount, invDesc)
-            if (e != null) msg = e else { msg = null; invParty = ""; invAmount = ""; invDesc = ""; vm.showToast("صدرت الفاتورة") }
+            if (e != null) msg = e else { msg = null; invParty = ""; invAmount = ""; invDesc = ""; showInvoiceForm = false; vm.showToast("صدرت الفاتورة") }
         }, icon = Icons.Default.Receipt)
+        SecondaryButton("إلغاء الإضافة", { showInvoiceForm = false; msg = null }, icon = Icons.Default.Close)
+        }
         SectionTitle("الفواتير (${vm.invoices().size})", Icons.Default.ListAlt)
         vm.invoices().sortedByDescending { it.createdAt }.take(5).forEach { i ->
             InfoRow(i.number, "${i.partyName} · ${moneyWithCurrency(i.amount, i.currency)}")

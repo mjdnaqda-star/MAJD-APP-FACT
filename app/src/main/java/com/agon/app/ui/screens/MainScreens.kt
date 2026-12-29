@@ -243,14 +243,12 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             }
             Role.DISTRIBUTOR -> {
                 val readyDelivery = vm.readyForDeliveryVouchers()
-                val readyPump = vm.pumpableVouchers()
                 val wellDeliveries = s.deliveries.filter { it.wellId == vm.wellId }
                 val readyNowCount = readyDelivery.count { it.pumpedQty > it.deliveredQty }
                 val waitingPumpCount = readyDelivery.count { it.pumpedQty <= it.deliveredQty }
                 AppCard {
-                    SectionTitle("لوحة التوزيع والضخ", Icons.Default.LocalShipping)
+                    SectionTitle("لوحة توزيع المياه", Icons.Default.LocalShipping)
                     InfoRow("البئر", well?.name ?: "-")
-                    InfoRow("سندات جاهزة للضخ", readyPump.size.toString())
                     InfoRow("سندات معتمدة للتوزيع", readyDelivery.size.toString())
                     InfoRow("جاهز للتسليم الفعلي / بانتظار الضخ", "$readyNowCount / $waitingPumpCount")
                     InfoRow("المضخوخ المتاح للتسليم", readyDelivery.sumOf { (it.pumpedQty - it.deliveredQty).coerceAtLeast(0) }.toString())
@@ -259,22 +257,19 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     Triple("المسلّم", sum.delivered.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
-                    Triple("الضخ", Routes.PUMPING, Icons.Default.WaterDrop),
                     Triple("التوزيع والتسليم", Routes.DELIVERY, Icons.Default.LocalShipping),
                     Triple("سندات المياه", Routes.VOUCHERS, Icons.Default.Receipt),
                     Triple("الإشعارات", Routes.NOTIFICATIONS, Icons.Default.Notifications),
                     Triple("الإعدادات", Routes.SETTINGS, Icons.Default.Settings)))
-                SectionTitle("سندات معتمدة جاهزة للضخ والتوزيع", Icons.Default.ListAlt)
+                SectionTitle("السندات المعتمدة للتوزيع", Icons.Default.ListAlt)
                 if (readyDelivery.isEmpty()) EmptyState("لا توجد سندات معتمدة للتشغيل والتوزيع في هذا البئر حالياً.")
                 readyDelivery.take(6).forEach { v ->
                     val canDeliverNow = v.pumpedQty > v.deliveredQty
-                    val canPumpNow = vm.allowed(Res.PUMPING, Cap.EXECUTE, v.wellId) &&
-                        v.status == VoucherStatus.APPROVED && !v.pumpingLocked && v.pumpRemaining > 0
                     val incs = vm.linkedIncreasesFor(v.id)
                     AppCard {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(v.number, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                            StatusChip(if (canDeliverNow) "جاهز للتسليم الفعلي" else "معتمد · بانتظار الضخ", if (canDeliverNow) Success else Warning)
+                            StatusChip(if (canDeliverNow) "جاهز للتوزيع" else "بانتظار المشغّل", if (canDeliverNow) Success else Warning)
                         }
                         InfoRow("المستفيد", v.beneficiaryName)
                         InfoRow("المطلوب / المضخوخ / المسلّم", "${v.requestedQty} / ${v.pumpedQty} / ${v.deliveredQty} ${v.unit}")
@@ -283,13 +278,11 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SecondaryButton("التفاصيل", { vm.selectVoucher(v.id); onNavigate(Routes.VOUCHER_DETAIL) }, modifier = Modifier.weight(1f), icon = Icons.Default.Visibility)
-                            if (canPumpNow) {
-                                Button(
-                                    onClick = { vm.selectPumpingVoucher(v.id); onNavigate(Routes.PUMPING) },
-                                    modifier = Modifier.weight(1f).testTag("btn_dist_pump_${v.id}")
-                                ) { Text("الضخ") }
+                            if (canDeliverNow) {
+                                Button(onClick = { onNavigate(Routes.DELIVERY) }, modifier = Modifier.weight(1f)) { Text("التوزيع") }
+                            } else {
+                                Text("بانتظار تسجيل المشغّل لكمية الضخ", color = Warning)
                             }
-                            Button(onClick = { onNavigate(Routes.DELIVERY) }, modifier = Modifier.weight(1f)) { Text("التوزيع") }
                         }
                     }
                 }
@@ -735,6 +728,7 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var orgName by remember { mutableStateOf("") }
     var orgCode by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateOrgForm by remember { mutableStateOf(false) }
     FormScreen("لوحة المطوّر وإدارة المنصة", "إدارة النظام العام دون صلاحيات مالية تشغيلية تلقائية على الآبار") {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard("المؤسسات", s.organizations.size.toString(), Icons.Default.Business, Modifier.weight(1f))
@@ -746,18 +740,24 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
         }
         val focusManager = LocalFocusManager.current
         AppCard {
-            SectionTitle("إدارة المؤسسات", Icons.Default.Business)
-            AppTextField(orgName, { orgName = it }, "اسم المؤسسة / الجمعية", icon = Icons.Default.Business, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
-            AppTextField(orgCode, { orgCode = it }, "رمز المؤسسة (اختياري)", icon = Icons.Default.Key, imeAction = ImeAction.Done, onImeAction = { focusManager.clearFocus() }, autoCorrect = false)
-            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            if (!vm.buttonAllowed("إنشاء مؤسسة")) {
-                Text("لا تملك صلاحية إنشاء مؤسسة.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            } else PrimaryButton("إنشاء مؤسسة", {
-                val e = vm.createOrganization(orgName, orgCode)
-                if (e != null) msg = e else { msg = "تم إنشاء المؤسسة"; orgName = ""; orgCode = "" }
-            }, icon = Icons.Default.Add)
+            SectionTitle("المؤسسات المسجلة (${s.organizations.size})", Icons.Default.Business)
+            if (s.organizations.isEmpty()) EmptyState("لا توجد مؤسسات مسجلة بعد.", Icons.Default.Business)
             s.organizations.forEach { org ->
                 InfoRow(org.code, "${org.name}${if (org.workspaceId.isNotBlank()) " · ${org.workspaceId}" else ""}")
+            }
+        }
+        if (vm.buttonAllowed("إنشاء مؤسسة")) {
+            PrimaryButton("إضافة مؤسسة", { showCreateOrgForm = true }, icon = Icons.Default.Add)
+            if (showCreateOrgForm) AppCard {
+                SectionTitle("إضافة مؤسسة", Icons.Default.Business)
+                AppTextField(orgName, { orgName = it }, "اسم المؤسسة / الجمعية", icon = Icons.Default.Business, imeAction = ImeAction.Next, onImeAction = { focusManager.moveFocus(FocusDirection.Down) })
+                AppTextField(orgCode, { orgCode = it }, "رمز المؤسسة (اختياري)", icon = Icons.Default.Key, imeAction = ImeAction.Done, onImeAction = { focusManager.clearFocus() }, autoCorrect = false)
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                PrimaryButton("حفظ المؤسسة", {
+                    val e = vm.createOrganization(orgName, orgCode)
+                    if (e != null) msg = e else { msg = null; orgName = ""; orgCode = ""; showCreateOrgForm = false; vm.showToast("تم إنشاء المؤسسة") }
+                }, icon = Icons.Default.Add)
+                SecondaryButton("إلغاء الإضافة", { showCreateOrgForm = false; msg = null }, icon = Icons.Default.Close)
             }
         }
         val cloudStatus by vm.cloudStatus.collectAsState()
@@ -895,6 +895,7 @@ fun InvitesScreen(vm: AppViewModel) {
     var staffRole by remember { mutableStateOf(Role.ACCOUNTANT) }
     var selectedPerms by remember { mutableStateOf(managerAssignablePermissions.toSet()) }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateInviteForm by remember { mutableStateOf(false) }
 
     LaunchedEffect(s.organizations.size) {
         if (orgId.isBlank() || s.organizations.none { it.id == orgId }) {
@@ -926,8 +927,9 @@ fun InvitesScreen(vm: AppViewModel) {
 
     FormScreen("إدارة الدعوات", "واجهة محصورة بحسابي المطوّر والمدير فقط — التحقق من الرمز والهاتف والصلاحية") {
         val inviteFocusManager = LocalFocusManager.current
-        AppCard {
-            SectionTitle(if (isDev) "إنشاء دعوة مدير" else "إنشاء دعوة موظف إلى بئرك", Icons.Default.QrCode)
+        if (canCreate) PrimaryButton("إضافة دعوة", { showCreateInviteForm = true }, icon = Icons.Default.Add)
+        if (showCreateInviteForm) AppCard {
+            SectionTitle(if (isDev) "إضافة دعوة مدير" else "إضافة دعوة موظف إلى بئرك", Icons.Default.QrCode)
             AppTextField(targetName, { targetName = it }, if (isDev) "اسم المدير المدعو" else "اسم الموظف المدعو", icon = Icons.Default.Person, imeAction = ImeAction.Next, onImeAction = { inviteFocusManager.moveFocus(FocusDirection.Down) })
             AppTextField(phone, { phone = it }, "رقم هاتف المدعو (مطابقة إلزامية)", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done, onImeAction = { inviteFocusManager.clearFocus() }, autoCorrect = false)
             if (isDev) {
@@ -988,8 +990,10 @@ fun InvitesScreen(vm: AppViewModel) {
                     }
                     phone = ""
                     targetName = ""
+                    showCreateInviteForm = false
                 }
             }, icon = Icons.Default.Send)
+            SecondaryButton("إلغاء الإضافة", { showCreateInviteForm = false; msg = null }, icon = Icons.Default.Close)
         }
         SectionTitle("الدعوات (${visible.size})", Icons.Default.ListAlt)
         if (visible.isEmpty()) EmptyState("لا توجد دعوات في نطاق صلاحيتك.", Icons.Default.QrCode)
@@ -1095,10 +1099,13 @@ fun WellsScreen(vm: AppViewModel) {
     var timePrice by remember { mutableStateOf("0") }
     var unit by remember { mutableStateOf("خزان") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateWellForm by remember { mutableStateOf(false) }
     var editWell by remember { mutableStateOf<Well?>(null) }
     val wells = if (vm.role == Role.DEVELOPER) s.wells else s.wells.filter { w -> s.memberships.any { it.userId == vm.session?.userId && it.wellId == w.id } }
     FormScreen("الآبار وإعداد المنظومة", "كل بئر وحدة تشغيلية ومالية مستقلة — عزل تام للبيانات") {
-        AppCard {
+        if (vm.buttonAllowed("حفظ البئر واعتماده")) {
+            PrimaryButton("إضافة بئر", { showCreateWellForm = true }, icon = Icons.Default.Add)
+            if (showCreateWellForm) AppCard {
             SectionTitle("إنشاء بئر / اعتماد إنشائه", Icons.Default.Add)
             AppTextField(name, { name = it }, "اسم البئر", icon = Icons.Default.WaterDrop)
             AppTextField(code, { code = it }, "رمز البئر", icon = Icons.Default.Key)
@@ -1118,8 +1125,10 @@ fun WellsScreen(vm: AppViewModel) {
                 Text("لا تملك صلاحية إنشاء بئر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else PrimaryButton("حفظ البئر واعتماده", {
                 val e = vm.createWell(name, code, orgId, location, managerName, managerPhone, energy, sale, currency, price, unit, timePrice)
-                if (e != null) msg = e else { msg = null; name = ""; code = ""; timePrice = "0"; vm.showToast("تم اعتماد البئر") }
+                if (e != null) msg = e else { msg = null; name = ""; code = ""; timePrice = "0"; showCreateWellForm = false; vm.showToast("تم اعتماد البئر") }
             }, icon = Icons.Default.Check)
+            SecondaryButton("إلغاء الإضافة", { showCreateWellForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         SectionTitle("الآبار (${wells.size})", Icons.Default.WaterDrop)
         wells.forEach { w ->
@@ -1187,9 +1196,12 @@ fun BeneficiariesScreen(vm: AppViewModel) {
     var notes by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateBeneficiaryForm by remember { mutableStateOf(false) }
     val list = vm.beneficiaries().filter { query.isBlank() || it.name.contains(query) || it.phone.contains(query) }
     FormScreen("المستفيدون", "بيانات مرتبطة بالبئر الحالي فقط") {
-        if (vm.allowed(Res.BENEFICIARY, Cap.CREATE)) AppCard {
+        if (vm.allowed(Res.BENEFICIARY, Cap.CREATE)) {
+            PrimaryButton("إضافة مستفيد", { showCreateBeneficiaryForm = true }, icon = Icons.Default.Add)
+            if (showCreateBeneficiaryForm) AppCard {
             SectionTitle("إضافة مستفيد", Icons.Default.Person)
             AppTextField(name, { name = it }, "الاسم", icon = Icons.Default.Person)
             AppTextField(phone, { phone = it }, "الهاتف", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
@@ -1198,8 +1210,10 @@ fun BeneficiariesScreen(vm: AppViewModel) {
             if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             PrimaryButton("حفظ المستفيد", {
                 val e = vm.addBeneficiary(name, phone, address, notes)
-                if (e != null) msg = e else { msg = null; name = ""; phone = ""; address = ""; notes = ""; vm.showToast("تم الحفظ") }
+                if (e != null) msg = e else { msg = null; name = ""; phone = ""; address = ""; notes = ""; showCreateBeneficiaryForm = false; vm.showToast("تم الحفظ") }
             }, icon = Icons.Default.Add)
+            SecondaryButton("إلغاء الإضافة", { showCreateBeneficiaryForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
         AppTextField(query, { query = it }, "بحث بالاسم أو الهاتف", icon = Icons.Default.Search)
         if (list.isEmpty()) EmptyState("لا يوجد مستفيدون مطابقون.", Icons.Default.People)
@@ -1281,6 +1295,7 @@ fun AuditScreen(vm: AppViewModel) {
     var reportTitle by remember { mutableStateOf("") }
     var reportPeriod by remember { mutableStateOf(todayOnly(nowMillis())) }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showAuditEntryForm by remember { mutableStateOf(false) }
     var evidenceFor by remember { mutableStateOf<String?>(null) }
     var evidenceText by remember { mutableStateOf("") }
     var detailFor by remember { mutableStateOf<String?>(null) }
@@ -1295,7 +1310,9 @@ fun AuditScreen(vm: AppViewModel) {
             ChipSelector(listOf("الكل", "ملاحظة", "مخالفة", "توصية", "تقرير رقابي"), filter, { filter = it })
         }
 
-        if (vm.buttonAllowed("تسجيل ملاحظة رقابية") || vm.buttonAllowed("تسجيل مخالفة") || vm.buttonAllowed("رفع توصية")) AppCard {
+        if (vm.buttonAllowed("تسجيل ملاحظة رقابية") || vm.buttonAllowed("تسجيل مخالفة") || vm.buttonAllowed("رفع توصية")) {
+            PrimaryButton("إضافة ملاحظة رقابية", { showAuditEntryForm = true }, icon = Icons.Default.Add)
+            if (showAuditEntryForm) AppCard {
             SectionTitle("تسجيل ملاحظة / مخالفة / توصية", Icons.Default.FactCheck)
             ChipSelector(listOf("ملاحظة", "مخالفة", "تقرير رقابي", "توصية"), kind, { kind = it })
             AppTextField(title, { title = it }, "العنوان")
@@ -1309,8 +1326,10 @@ fun AuditScreen(vm: AppViewModel) {
             }
             if (vm.buttonAllowed(label)) PrimaryButton(label, {
                 val e = vm.addAuditNote(kind, title, body, "", evidence, recommendation)
-                if (e != null) msg = e else { msg = null; title = ""; body = ""; evidence = ""; recommendation = ""; vm.showToast("سُجّلت دون تعديل أي سجل أصلي") }
+                if (e != null) msg = e else { msg = null; title = ""; body = ""; evidence = ""; recommendation = ""; showAuditEntryForm = false; vm.showToast("سُجّلت دون تعديل أي سجل أصلي") }
             }, icon = Icons.Default.Add)
+            SecondaryButton("إلغاء الإضافة", { showAuditEntryForm = false; msg = null }, icon = Icons.Default.Close)
+            }
         }
 
         AppCard {
@@ -1481,28 +1500,48 @@ fun MaintenanceScreen(vm: AppViewModel) {
     var type by remember { mutableStateOf(vm.state.value.settings.maintenanceTypes.firstOrNull() ?: "صيانة") }
     var desc by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateForm by remember { mutableStateOf(false) }
+    var expandedMaintenanceId by remember { mutableStateOf<String?>(null) }
     val records = vm.maintenanceRecords()
-    FormScreen("الصيانة", "تسجيل الأعطال والاحتياجات والتقارير الفنية — بلا أثر مالي أو مخزني") {
-        if (vm.allowed(Res.MAINTENANCE, Cap.CREATE)) AppCard {
-            SectionTitle("تسجيل بلاغ عطل / احتياج صيانة", Icons.Default.Build)
-            DropdownPicker("النوع", vm.state.value.settings.maintenanceTypes.map { it to it }, type, { type = it })
-            AppTextField(desc, { desc = it }, "وصف العطل أو الاحتياج / التقرير الفني", maxLines = 3, singleLine = false)
-            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            PrimaryButton("حفظ البلاغ الفني", {
-                val e = vm.recordFault(type, desc)
-                if (e != null) msg = e else { msg = null; desc = ""; vm.showToast("سُجّل البلاغ في سجل التدقيق") }
-            }, icon = Icons.Default.Send)
-        } else AppCard {
-            SectionTitle("متابعة الصيانة", Icons.Default.Build)
-            Text("دورك يسمح بعرض ومتابعة البلاغات الفنية دون إنشائها.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    FormScreen("الصيانة", "سجل البلاغات الفنية المحفوظة — وإضافة البلاغ من نموذج مستقل") {
+        if (vm.allowed(Res.MAINTENANCE, Cap.CREATE)) {
+            PrimaryButton("إضافة بلاغ صيانة", { showCreateForm = true }, icon = Icons.Default.Add)
+            if (showCreateForm) AppCard {
+                SectionTitle("تسجيل بلاغ عطل / احتياج صيانة", Icons.Default.Build)
+                DropdownPicker("النوع", vm.state.value.settings.maintenanceTypes.map { it to it }, type, { type = it })
+                AppTextField(desc, { desc = it }, "وصف العطل أو الاحتياج / التقرير الفني", maxLines = 3, singleLine = false)
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                PrimaryButton("حفظ البلاغ الفني", {
+                    val e = vm.recordFault(type, desc)
+                    if (e != null) msg = e else {
+                        msg = null
+                        desc = ""
+                        showCreateForm = false
+                        vm.showToast("سُجّل البلاغ في سجل التدقيق")
+                    }
+                }, icon = Icons.Default.Send)
+                SecondaryButton("إلغاء الإضافة", { showCreateForm = false; msg = null }, icon = Icons.Default.Close)
+            }
+        } else {
+            AppCard {
+                SectionTitle("متابعة الصيانة", Icons.Default.Build)
+                Text("دورك يسمح بعرض ومتابعة البلاغات الفنية دون إنشائها.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         SectionTitle("البلاغات الفنية (${records.size})", Icons.Default.History)
         if (records.isEmpty()) EmptyState("لا توجد بلاغات صيانة مسجلة.", Icons.Default.Build)
-        records.sortedByDescending { it.createdAt }.forEach { r ->
+        records.sortedByDescending { it.createdAt }.forEachIndexed { index, r ->
+            val expanded = expandedMaintenanceId == r.id
             AppCard {
-                InfoRow(r.kind, formatTime(r.createdAt))
+                InfoRow("بلاغ صيانة #${index + 1} · ${r.kind}", formatTime(r.createdAt))
                 InfoRow("المشغّل", r.createdByName)
-                Text(r.description, style = MaterialTheme.typography.bodySmall)
+                if (expanded) {
+                    Text(r.description, style = MaterialTheme.typography.bodySmall)
+                    InfoRow("معرّف البلاغ", r.id)
+                }
+                SecondaryButton(if (expanded) "إخفاء التفاصيل" else "عرض التفاصيل", {
+                    expandedMaintenanceId = if (expanded) null else r.id
+                }, icon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore)
             }
         }
     }
@@ -1681,6 +1720,74 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }
             }
         }
+        AppCard {
+            SectionTitle("بيانات ومسؤوليات الدور الحالي", Icons.Default.Badge)
+            InfoRow("الدور", vm.role?.label() ?: "غير محدد")
+            InfoRow("المستخدم", vm.actorName)
+            if (vm.cloudStatus.value.isOwner) {
+                InfoRow("المؤسسات", s.organizations.size.toString())
+                InfoRow("الآبار", s.wells.size.toString())
+                InfoRow("العضويات", s.memberships.size.toString())
+                InfoRow("نطاق البيانات", "جميع آبار المؤسسة وإعداداتها وتقاريرها")
+            } else when (vm.role) {
+                Role.DEVELOPER -> {
+                    InfoRow("المؤسسات المسجلة", s.organizations.size.toString())
+                    InfoRow("الآبار المسجلة", s.wells.size.toString())
+                    InfoRow("مساحات العمل/العضويات المحلية", s.memberships.size.toString())
+                    InfoRow("نطاق الإدارة", "إدارة المنصة والدعوات والمزامنة؛ دون تنفيذ العمليات المالية")
+                }
+                Role.MANAGER -> {
+                    InfoRow("البئر المخصص", well?.name ?: "لم يتم تحديد بئر")
+                    InfoRow("المستفيدون في البئر", s.beneficiaries.count { it.wellId == vm.wellId && !it.archived }.toString())
+                    InfoRow("السندات في البئر", s.vouchers.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("نطاق البيانات", "بيانات البئر المخصص والموظفون والعمليات والموافقات الإدارية")
+                }
+                Role.TREASURER -> {
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("رصيد الصندوق", moneyWithCurrency(vm.boxBalance(), well?.currency ?: Currency.YER))
+                    InfoRow("سندات المياه", s.vouchers.count { it.wellId == vm.wellId && it.type.category() == VoucherCategory.WATER_SALE }.toString())
+                    InfoRow("الدفعات المسجلة", s.payments.count { it.wellId == vm.wellId }.toString())
+                }
+                Role.ACCOUNTANT -> {
+                    val summary = vm.summary()
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("الإيرادات", formatMoney(summary.income))
+                    InfoRow("المصروفات", formatMoney(summary.expenses))
+                    InfoRow("مستحقات الموردين", formatMoney(summary.purchaseDue))
+                }
+                Role.OPERATOR -> {
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("جلسات الضخ", s.pumpingSessions.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("جلسات نشطة", s.pumpingSessions.count { it.wellId == vm.wellId && it.status in listOf("RUNNING", "PAUSED") }.toString())
+                    InfoRow("نطاق البيانات", "التشغيل والضخ والقراءات والصيانة المسموح بها")
+                }
+                Role.DISTRIBUTOR -> {
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("عمليات التسليم", s.deliveries.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("سندات جاهزة للتسليم", vm.readyForDeliveryVouchers().size.toString())
+                    InfoRow("نطاق البيانات", "التوزيع والتسليم الفعلي فقط؛ لا صلاحية تشغيل المضخة")
+                }
+                Role.AUDITOR -> {
+                    InfoRow("البئر/النطاق الحالي", well?.name ?: "نطاق المؤسسة")
+                    InfoRow("سجلات التدقيق", s.audit.size.toString())
+                    InfoRow("نطاق البيانات", "الاطلاع والتدقيق وإعداد الملاحظات دون تعديل السجلات التشغيلية")
+                }
+                Role.STOREKEEPER -> {
+                    InfoRow("البئر المخصص", well?.name ?: "-")
+                    InfoRow("الموردون", s.suppliers.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("المشتريات", s.purchases.count { it.wellId == vm.wellId }.toString())
+                    InfoRow("نطاق البيانات", "المخزون والاستلام والصرف والجرد ضمن البئر")
+                }
+                Role.BENEFICIARY -> {
+                    InfoRow("البئر المرتبط", well?.name ?: "-")
+                    InfoRow("الحساب", vm.currentUser?.phone?.ifBlank { vm.currentUser?.loginId.orEmpty() } ?: "-")
+                    InfoRow("سنداتي", s.vouchers.count { it.beneficiaryId == vm.currentUser?.id }.toString())
+                    InfoRow("نطاق البيانات", "طلباتك وسنداتك ومدفوعاتك وكشف حسابك فقط")
+                }
+                null -> InfoRow("الحالة", "لا يوجد دور نشط")
+            }
+        }
+
         CloudSyncCard(vm)
         AppCard {
             val queue = vm.syncQueueItems()
@@ -1710,8 +1817,18 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
             InfoRow("وضع التشغيل الحالي", modeLabel)
             InfoRow("عمليات في قائمة الانتظار", queue.size.toString())
             InfoRow("الحالة الفعلية", actualStatus)
-            queue.take(5).forEach { q ->
-                InfoRow("${q.entityType} · ${q.action}", "${q.status.label()} · ${formatTime(q.createdAt)}")
+            queue.take(10).forEach { q ->
+                InfoRow(
+                    "${q.collectionName.ifBlank { q.entityType }} · ${q.action}",
+                    "${q.status.label()} · محاولات: ${q.attempts} · ${formatTime(q.createdAt)}"
+                )
+                if (q.lastError.isNotBlank()) {
+                    Text(
+                        "سبب الرفض: ${q.lastError}",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
         AppCard {
