@@ -222,7 +222,10 @@ class RoomDatabaseAndMigrationTest {
                 energy = EnergyType.SOLAR, startTime = 3000L, endTime = 3600L,
                 operatorName = "مشغّل", createdAt = 3600L
             )
-            val deliv = Delivery("DLV-1", "WELL-01-DLV-000001", "V-1", "W-1", 2, "موزع", 4000L)
+            val deliv = Delivery(
+                "DLV-1", "WELL-01-DLV-000001", "V-1", "W-1", 0, "موزع", 0L,
+                status = "PAUSED", startedAt = 3500L, pausedAt = 3900L, distributorId = "U-DST"
+            )
             val exp = Expense(
                 id = "EXP-1", number = "WELL-01-DIS-000001", wellId = "W-1", category = "وقود",
                 amount = 50000L, currency = Currency.YER, reason = "تشغيل",
@@ -282,6 +285,10 @@ class RoomDatabaseAndMigrationTest {
         assertEquals("REC-001", reloaded.payments.first().receiptNo)
         assertEquals(1, reloaded.pumpingSessions.size)
         assertEquals(1, reloaded.deliveries.size)
+        assertEquals("PAUSED", reloaded.deliveries.first().status)
+        assertEquals(3500L, reloaded.deliveries.first().startedAt)
+        assertEquals(3900L, reloaded.deliveries.first().pausedAt)
+        assertEquals("U-DST", reloaded.deliveries.first().distributorId)
         assertEquals(1, reloaded.expenses.size)
         assertEquals(1, reloaded.purchases.size)
         assertEquals(1, reloaded.suppliers.size)
