@@ -127,46 +127,32 @@ class DistributorPumpingAndSessionTest {
     }
 
     @Test
-    fun scenario1_distributorCanOpenAndExecutePumpingWhileOperatorRemainsIntact() {
+    fun scenario1_onlyOperatorCanExecutePumpingAndDistributorIsDeliveryOnly() {
         val (_, repo, vm) = newViewModelWith(seedWithExtraWell())
 
+        // الموزّع لا يفتح شاشة الضخ ولا يبدأ جلسة ضخ.
         assertNull(vm.login("0500000007", "123456"))
         assertEquals(Role.DISTRIBUTOR, vm.role)
-        assertTrue(vm.canNavigate(Routes.PUMPING))
-        assertTrue(vm.buttonAllowed("الضخ"))
-        assertTrue(vm.buttonAllowed("اختيار للضخ"))
+        assertFalse(vm.canNavigate(Routes.PUMPING))
+        assertFalse(vm.buttonAllowed("الضخ"))
+        assertTrue(vm.pumpableVouchers().isEmpty())
+        assertNotNull(vm.startPumping("V-W1-1", "100", "ديزل"))
 
-        val pumpable = vm.pumpableVouchers()
-        assertEquals(1, pumpable.size)
-        assertEquals("V-W1-1", pumpable.first().id)
-
-        vm.selectPumpingVoucher("V-W1-1")
-        assertEquals("V-W1-1", vm.selectedPumpingVoucherId.value)
-
-        assertNull(vm.startPumping("V-W1-1", "100", "ديزل"))
-        val runningId = vm.runningSessionId.value!!
-        assertNull(vm.completePumping(runningId, "10", "110", "25", "12", "0", "", "1", "", "تم الضخ عبر الموزع"))
-
-        val sessions = repo.state.value.pumpingSessions
-        assertEquals(1, sessions.size)
-        val s = sessions.first()
-        assertEquals("V-W1-1", s.voucherId)
-        assertEquals(WELL_ID, s.wellId)
-        assertEquals("OP-V-W1-1", s.operationId)
-        assertEquals(Role.DISTRIBUTOR, s.operatorRole)
-        assertEquals("مكتمل", s.statusLabelAr())
-
-        // التأكد أن دور موظف التشغيل (Role.OPERATOR) بقي سليماً ويعمل بنفس الكفاءة
+        // موظف التشغيل وحده ينفّذ الضخ.
         vm.logout()
         assertNull(vm.login("0500000004", "123456"))
         assertEquals(Role.OPERATOR, vm.role)
         assertTrue(vm.canNavigate(Routes.PUMPING))
-        val secondVoucher = seedWithExtraWell().vouchers.first().copy(id = "V-W1-OP", number = "W-001-WATER-000099", operationId = "OP-V-W1-OP")
-        repo.mutate { it.copy(vouchers = it.vouchers + secondVoucher) }
-        assertNull(vm.startPumping("V-W1-OP", "200", "طاقة شمسية"))
-        val opSession = repo.state.value.pumpingSessions.last()
-        assertEquals(Role.OPERATOR, opSession.operatorRole)
-        assertEquals("V-W1-OP", opSession.voucherId)
+        assertNull(vm.startPumping("V-W1-1", "100", "ديزل"))
+        val runningId = vm.runningSessionId.value!!
+        assertNull(vm.completePumping(runningId, "10", "110", "25", "12", "0", "", "1", "", "تم الضخ بواسطة موظف التشغيل"))
+
+        val session = repo.state.value.pumpingSessions.single()
+        assertEquals("V-W1-1", session.voucherId)
+        assertEquals(WELL_ID, session.wellId)
+        assertEquals("OP-V-W1-1", session.operationId)
+        assertEquals(Role.OPERATOR, session.operatorRole)
+        assertEquals("مكتمل", session.statusLabelAr())
     }
 
     @Test
@@ -229,7 +215,7 @@ class DistributorPumpingAndSessionTest {
     @Test
     fun scenario3_partialPumpingPauseResumeTimestampsAndQtyValidation() {
         val (_, repo, vm) = newViewModelWith(seedWithExtraWell(well1VoucherQty = 10))
-        assertNull(vm.login("0500000007", "123456"))
+        assertNull(vm.login("0500000004", "123456"))
 
         // بدء الضخ -> قيد التنفيذ
         assertNull(vm.startPumping("V-W1-1", "100", "ديزل"))
@@ -286,7 +272,7 @@ class DistributorPumpingAndSessionTest {
     fun scenario4_pumpingCreatesNoDuplicateVoucherNoCashImpactAndLinksDelivery() {
         val initial = seedWithExtraWell(well1VoucherQty = 8)
         val (_, repo, vm) = newViewModelWith(initial)
-        assertNull(vm.login("0500000007", "123456"))
+        assertNull(vm.login("0500000004", "123456"))
 
         val beforeVoucherCount = repo.state.value.vouchers.size
         val beforeBox = boxBalanceOf(repo.state.value, WELL_ID)
@@ -306,6 +292,8 @@ class DistributorPumpingAndSessionTest {
         assertTrue(repo.state.value.payments.isEmpty())
 
         // التسليم يرتبط بالكمية المضخوخة والسند دون تكرار في طبقة الربط المركزي
+        vm.logout()
+        assertNull(vm.login("0500000007", "123456"))
         assertNull(vm.addDelivery("V-W1-1", "5", "الموزع", "تسليم كامل الدفعة الأولى"))
         val vAfter = repo.state.value.vouchers.first { it.id == "V-W1-1" }
         assertEquals(5, vAfter.deliveredQty)
@@ -455,12 +443,14 @@ class DistributorPumpingAndSessionTest {
         repo1.mutate { seedWithExtraWell(well1VoucherQty = 6, withTrustedDistributorDevice = true) }
         val vm1 = AppViewModel(app, repo1)
 
-        assertNull(vm1.login("0500000007", "123456"))
+        assertNull(vm1.login("0500000004", "123456"))
         assertNull(vm1.startPumping("V-W1-1", "10", "ديزل"))
         val sid = vm1.runningSessionId.value!!
         assertNull(vm1.pausePumping(sid, "توقف مؤقت"))
         assertNull(vm1.resumePumping(sid))
         assertNull(vm1.completePumping(sid, "6", "16", "12", "4", "", "", "", "", "مكتمل"))
+        vm1.logout()
+        assertNull(vm1.login("0500000007", "123456"))
         assertNull(vm1.addDelivery("V-W1-1", "6", "الموزع", "تسليم"))
         assertNull(vm1.recoverPasswordOnTrustedDevice("0500000007", "W-001", "SyncPass99"))
 
@@ -482,7 +472,7 @@ class DistributorPumpingAndSessionTest {
         val reopenedSession = repo2.state.value.pumpingSessions.first { it.id == sid }
         assertTrue(reopenedSession.pausedAt > 0L)
         assertTrue(reopenedSession.resumedAt > 0L)
-        assertEquals(Role.DISTRIBUTOR, reopenedSession.operatorRole)
+        assertEquals(Role.OPERATOR, reopenedSession.operatorRole)
         assertEquals("OP-V-W1-1", reopenedSession.operationId)
         assertEquals(syncActions.size, repo2.state.value.syncQueue.size)
     }
