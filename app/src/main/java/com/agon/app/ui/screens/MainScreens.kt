@@ -1788,7 +1788,7 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }
                 Role.BENEFICIARY -> {
                     InfoRow("البئر المرتبط", well?.name ?: "-")
-                    InfoRow("الحساب", vm.currentUser?.phone?.ifBlank { vm.currentUser?.email.orEmpty() } ?: "-")
+                    InfoRow("الحساب", vm.currentUser?.phone?.ifBlank { vm.currentUser?.loginId.orEmpty() } ?: "-")
                     InfoRow("سنداتي", s.vouchers.count { it.beneficiaryId == vm.currentUser?.id }.toString())
                     InfoRow("نطاق البيانات", "طلباتك وسنداتك ومدفوعاتك وكشف حسابك فقط")
                 }
