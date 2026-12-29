@@ -237,76 +237,92 @@ service cloud.firestore {
 
     function canReadCollectionData(wsId, collection, resData) {
       let r = appRoleOf(wsId);
-      let w = resData.wellId;
       let ownUid = resData.get('ownerUid', '');
-      return isOwner(wsId)
-        || (
-          r == 'BENEFICIARY'
-          && (
-            collection == 'organizations'
-            || (collection == 'wells' && hasExplicitWellAccess(wsId, w))
-            || (
-              collection in [
-                'users', 'memberships', 'beneficiaries', 'waterRequests',
-                'deviceChangeRequests', 'vouchers', 'payments', 'deliveries', 'notifications'
-              ]
-              && ownUid == request.auth.uid
-              && (collection == 'users' || hasExplicitWellAccess(wsId, w))
-            )
-          )
+
+      // Beneficiary: own records only; never another beneficiary's records.
+      let beneficiaryOwnRecord = r == 'BENEFICIARY'
+        && ownUid == request.auth.uid
+        && (
+          collection == 'users'
+          || hasExplicitWellAccess(wsId, resData.wellId)
         )
-        || (
-          r in ['MANAGER', 'ACCOUNTANT', 'TREASURER', 'AUDITOR']
-          && (
-            collection == 'organizations'
-            || (collection == 'users' && r in ['MANAGER', 'TREASURER', 'AUDITOR'])
-            || (collection == 'trustedDevices' && r in ['MANAGER', 'TREASURER'] && (w == '*' || hasExplicitWellAccess(wsId, w)))
-            || hasExplicitWellAccess(wsId, w)
-          )
-        )
-        || (
-          r == 'OPERATOR'
-          && (
-            collection == 'organizations'
-            || (
-              collection in [
-                'wells', 'vouchers', 'pumpingSessions', 'meterReadings',
-                'maintenanceRecords', 'equipmentStatuses', 'operationReports',
-                'pettyCashRequests', 'pettyCashMovements', 'notifications',
-                'audit', 'executedTransactions', 'counters', 'deviceChangeRequests'
-              ]
-              && hasExplicitWellAccess(wsId, w)
-            )
-          )
-        )
-        || (
-          r == 'DISTRIBUTOR'
-          && (
-            collection == 'organizations'
-            || (
-              collection in [
-                'wells', 'vouchers', 'deliveries', 'beneficiaries',
-                'notifications', 'audit', 'executedTransactions',
-                'counters', 'deviceChangeRequests'
-              ]
-              && hasExplicitWellAccess(wsId, w)
-            )
-          )
-        )
-        || (
-          r == 'STOREKEEPER'
-          && (
-            collection == 'organizations'
-            || (
-              collection in [
-                'wells', 'suppliers', 'inventoryItems', 'purchases',
-                'stockMovements', 'vouchers', 'notifications', 'audit',
-                'executedTransactions', 'counters', 'deviceChangeRequests'
-              ]
-              && hasExplicitWellAccess(wsId, w)
-            )
-          )
+        && collection in [
+          'users', 'memberships', 'beneficiaries', 'waterRequests',
+          'deviceChangeRequests', 'vouchers', 'payments', 'deliveries', 'notifications'
+        ];
+
+      // Manager: all operational and financial records, but only in explicitly assigned wells.
+      let managerRead = r == 'MANAGER'
+        && (
+          collection == 'organizations'
+          || hasExplicitWellAccess(wsId, resData.wellId)
         );
+
+      // Accountant: financial records and the beneficiary/well references needed to reconcile them.
+      let accountantRead = r == 'ACCOUNTANT'
+        && collection in [
+          'wells', 'beneficiaries', 'vouchers', 'payments', 'expenses',
+          'purchases', 'suppliers', 'inventoryItems', 'stockMovements',
+          'accountingEntries', 'invoices', 'statements', 'deposits', 'shifts',
+          'pettyCashFunds', 'pettyCashRequests', 'pettyCashMovements',
+          'supplyOrders', 'notifications'
+        ]
+        && hasExplicitWellAccess(wsId, resData.wellId);
+
+      // Treasurer: cash desk, water requests/vouchers, collection and approved payment execution.
+      let treasurerRead = r == 'TREASURER'
+        && collection in [
+          'wells', 'beneficiaries', 'beneficiaryRegistrations', 'waterRequests',
+          'deviceChangeRequests', 'vouchers', 'payments', 'deliveries',
+          'expenses', 'purchases', 'notifications', 'shifts', 'deposits',
+          'pettyCashFunds', 'pettyCashRequests', 'pettyCashMovements'
+        ]
+        && hasExplicitWellAccess(wsId, resData.wellId);
+
+      // Auditor: read-only inspection of well-scoped business records, excluding account/device secrets.
+      let auditorRead = r == 'AUDITOR'
+        && collection in [
+          'wells', 'beneficiaries', 'beneficiaryRegistrations', 'waterRequests',
+          'deviceChangeRequests', 'vouchers', 'payments', 'expenses', 'purchases',
+          'pumpingSessions', 'deliveries', 'meterReadings', 'suppliers',
+          'inventoryItems', 'stockMovements', 'maintenanceRecords',
+          'equipmentStatuses', 'operationReports', 'accountingEntries',
+          'invoices', 'statements', 'pettyCashFunds', 'pettyCashRequests',
+          'pettyCashMovements', 'supplyOrders', 'deposits', 'shifts',
+          'audit', 'auditNotes', 'auditReports', 'executedTransactions', 'notifications'
+        ]
+        && hasExplicitWellAccess(wsId, resData.wellId);
+
+      let operatorRead = r == 'OPERATOR'
+        && collection in [
+          'wells', 'vouchers', 'pumpingSessions', 'meterReadings',
+          'maintenanceRecords', 'equipmentStatuses', 'operationReports', 'notifications'
+        ]
+        && hasExplicitWellAccess(wsId, resData.wellId);
+
+      let distributorRead = r == 'DISTRIBUTOR'
+        && collection in [
+          'wells', 'vouchers', 'deliveries', 'beneficiaries', 'notifications'
+        ]
+        && hasExplicitWellAccess(wsId, resData.wellId);
+
+      let storekeeperRead = r == 'STOREKEEPER'
+        && collection in [
+          'wells', 'suppliers', 'inventoryItems', 'purchases',
+          'stockMovements', 'notifications'
+        ]
+        && hasExplicitWellAccess(wsId, resData.wellId);
+
+      return isOwner(wsId)
+        || collection == 'organizations'
+        || beneficiaryOwnRecord
+        || managerRead
+        || accountantRead
+        || treasurerRead
+        || auditorRead
+        || operatorRead
+        || distributorRead
+        || storekeeperRead;
     }
 
     function validEnvelopeFields(reqData, requireMeta) {
@@ -770,7 +786,7 @@ service cloud.firestore {
         && (
           (collection == 'organizations' && r == 'OWNER')
           || (collection == 'wells' && r in ['OWNER', 'MANAGER'])
-          || (collection == 'deviceChangeRequests' && r in ['OWNER', 'MANAGER', 'TREASURER'])
+          || (collection == 'deviceChangeRequests' && r in ['OWNER', 'TREASURER'])
           || (collection == 'counters' && (op || (r == 'BENEFICIARY' && newData.key.matches('^waterReq:.*'))) && newM.get('value', 0) >= oldM.get('value', 0))
           || (collection == 'notifications' && staff)
           || (collection == 'users' && newM.get('isDeveloper', false) == false && r in ['OWNER', 'MANAGER', 'TREASURER'])
