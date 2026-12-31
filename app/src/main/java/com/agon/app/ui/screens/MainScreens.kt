@@ -879,6 +879,7 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
             if (s.backups.isEmpty()) Text("لا توجد نسخ رجوع بعد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+}
 
 /* =============================== الدعوات ================================== */
 @Composable
