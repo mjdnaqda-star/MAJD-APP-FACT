@@ -89,6 +89,11 @@ class AppViewModel @JvmOverloads constructor(
 
     fun cloudEnsureDeveloperHosting(orgId: String? = null, onDone: (String?) -> Unit) {
         viewModelScope.launch {
+            // حارس صلاحيات على مستوى منطق الأعمال، وليس إخفاء زر الواجهة فقط.
+            if (state.value.session?.role != Role.DEVELOPER) {
+                onDone("غير مصرح: ربط مساحة العمل السحابية متاح لحساب المطوّر فقط")
+                return@launch
+            }
             val st = state.value
             val org = if (!orgId.isNullOrBlank()) {
                 st.organizations.firstOrNull { it.id == orgId }
