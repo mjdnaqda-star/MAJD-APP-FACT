@@ -824,6 +824,7 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 )
             }
         }
+        if (selectedSection == "المزامنة") {
         CloudSyncCard(vm)
         AppCard {
             SectionTitle("إدارة المنصة", Icons.Default.AdminPanelSettings)
@@ -1541,6 +1542,18 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
     var btError by remember { mutableStateOf<String?>(null) }
     var roleForPages by remember { mutableStateOf(Role.TREASURER) }
     val diag by vm.diagnostics.collectAsState()
+    var selectedSection by remember { mutableStateOf("عام") }
+    val sectionOptions = buildList {
+        add("عام")
+        add("الطباعة")
+        if (vm.allowed(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)) add("البئر")
+        if (vm.role == Role.DEVELOPER || vm.allowed(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)) add("القوائم")
+        if (vm.role == Role.DEVELOPER) add("الصلاحيات")
+        add("المزامنة")
+        if (vm.role == Role.DEVELOPER || vm.allowed(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)) add("النظام")
+        if (vm.role == Role.DEVELOPER) add("النسخ الاحتياطي")
+    }
+    if (selectedSection !in sectionOptions) selectedSection = sectionOptions.first()
 
     val btPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -1554,6 +1567,12 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
 
     FormScreen("الإعدادات العامة", "المظهر، الأمان، الحساب، الطباعة، إعدادات البئر، والنسخ الاحتياطي") {
         AppCard {
+            SectionTitle("أقسام الإعدادات", Icons.Default.Tune)
+            ChipSelector(sectionOptions, selectedSection, { selectedSection = it })
+            Text("تظهر لك الإعدادات المسموح بها لدورك فقط.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (selectedSection == "عام") {
+        AppCard {
             SectionTitle("المظهر", Icons.Default.Palette)
             ChipSelector(ThemeMode.entries.map { it.label() }, s.settings.themeMode.label(), { label ->
                 val mode = ThemeMode.entries.first { it.label() == label }
@@ -1561,6 +1580,9 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
             })
         }
 
+        }
+
+        if (selectedSection == "عام") {
         AppCard {
             SectionTitle("الأمان والجلسة", Icons.Default.Security)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1595,6 +1617,9 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
             }
         }
 
+        }
+
+        if (selectedSection == "الطباعة") {
         AppCard {
             SectionTitle("إعدادات الطباعة والطابعة", Icons.Default.Print)
             DropdownPicker(
@@ -1624,6 +1649,9 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
             }, icon = Icons.Default.Bluetooth)
         }
 
+        }
+
+        if (selectedSection == "البئر") {
         if (well != null && vm.allowed(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)) {
             AppCard {
                 SectionTitle("البيانات الثابتة للبئر والمدير", Icons.Default.WaterDrop)
@@ -1645,6 +1673,9 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }, icon = Icons.Default.Check)
             }
         }
+        }
+
+        if (selectedSection == "القوائم") {
         AppCard {
             SectionTitle("القوائم الديناميكية", Icons.Default.ListAlt)
             DropdownPicker("نوع القائمة", listOf("quantity" to "وحدات الكمية", "expense" to "أنواع المصروفات", "maintenance" to "تصنيفات الصيانة", "time" to "وحدات الوقت"), listKind, { listKind = it })
@@ -1665,6 +1696,9 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }
             }
         }
+        }
+
+        if (selectedSection == "الصلاحيات") {
         if (vm.role == Role.DEVELOPER) {
             AppCard {
                 SectionTitle("تفعيل وتعطيل صفحات كل دور", Icons.Default.AdminPanelSettings)
@@ -1681,7 +1715,10 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }
             }
         }
-        CloudSyncCard(vm)
+        }
+
+        if (selectedSection == "المزامنة") {
+            if (vm.role == Role.DEVELOPER) CloudSyncCard(vm)
         AppCard {
             val queue = vm.syncQueueItems()
             val cloud by vm.cloudStatus.collectAsState()
@@ -1714,6 +1751,11 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 InfoRow("${q.entityType} · ${q.action}", "${q.status.label()} · ${formatTime(q.createdAt)}")
             }
         }
+        }
+
+        }
+
+        if (selectedSection == "النظام") {
         AppCard {
             SectionTitle("فحص النظام وإصلاح التعارضات", Icons.Default.FactCheck)
             Text("الفحص مقصور على البئر الحالي، والإصلاح محكوم بصلاحية إدارة الإعدادات ولا يمس السجلات المنفّذة.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1723,6 +1765,9 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
             }
             diag.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+        }
+
+        if (selectedSection == "النسخ الاحتياطي") {
         if (vm.role == Role.DEVELOPER) {
             AppCard {
                 SectionTitle("النسخ الاحتياطي وإدارة البيانات", Icons.Default.Backup)
@@ -1743,12 +1788,17 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 SecondaryButton("إعادة ضبط كاملة للمنصة", { resetText = ""; showReset = true }, icon = Icons.Default.Delete)
             }
         }
+        }
+
+        if (selectedSection == "عام") {
         AppCard {
             SectionTitle("الجلسة", Icons.Default.Logout)
             InfoRow("المستخدم", vm.actorName)
             InfoRow("الدور", vm.role?.label() ?: "-")
             SecondaryButton("تسجيل الخروج", { vm.logout(); onLoggedOut() }, icon = Icons.Default.Logout)
         }
+        }
+
     }
 
     if (showDeviceReqDialog) AlertDialog(
