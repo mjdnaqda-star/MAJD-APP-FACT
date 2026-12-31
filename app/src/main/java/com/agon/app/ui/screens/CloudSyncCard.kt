@@ -23,6 +23,8 @@ import com.agon.app.viewmodel.AppViewModel
 /** بطاقة ربط الجهاز بـ Firebase: الحساب السحابي، مساحة العمل المشتركة، وحالة المزامنة. */
 @Composable
 fun CloudSyncCard(vm: AppViewModel) {
+    // Defense in depth: cloud account and device-link controls belong to Developer only.
+    if (vm.role != com.agon.app.data.Role.DEVELOPER) return
     val status by vm.cloudStatus.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
