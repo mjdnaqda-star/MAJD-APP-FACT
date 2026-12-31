@@ -1187,7 +1187,7 @@ fun BeneficiariesScreen(vm: AppViewModel) {
     var notes by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
-    val list = vm.beneficiaries().filter { query.isBlank() || it.name.contains(query) || it.phone.contains(query) }
+    val list = s.beneficiaries.filter { it.wellId == vm.wellId && !it.archived && (query.isBlank() || it.name.contains(query, ignoreCase = true) || it.phone.contains(query)) }
     FormScreen("المستفيدون", "بيانات مرتبطة بالبئر الحالي فقط") {
         if (vm.allowed(Res.BENEFICIARY, Cap.CREATE)) AppCard {
             SectionTitle("إضافة مستفيد", Icons.Default.Person)
