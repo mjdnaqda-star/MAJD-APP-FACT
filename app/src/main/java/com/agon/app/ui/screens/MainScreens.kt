@@ -1752,7 +1752,6 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
         }
         }
 
-        }
 
         if (selectedSection == "النظام") {
         AppCard {
