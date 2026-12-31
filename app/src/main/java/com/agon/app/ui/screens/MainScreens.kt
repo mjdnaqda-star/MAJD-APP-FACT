@@ -52,11 +52,30 @@ private fun QuickGrid(vm: AppViewModel, onNavigate: (String) -> Unit, items: Lis
     }
 }
 
+private fun dashboardRouteForStat(title: String): String = when (title) {
+    "المؤسسات", "الآبار" -> Routes.WELLS
+    "الحسابات" -> Routes.EMPLOYEES
+    "الدعوات" -> Routes.INVITES
+    "السندات", "بانتظار الاعتماد", "السندات المعتمدة", "السندات الجاهزة", "السندات المائية" -> Routes.VOUCHERS
+    "التحصيل", "الديون", "الإيرادات", "المصروفات", "مستحقات الموردين", "المقبوضات", "عدد الدفعات", "المتبقي غير المحصّل" -> Routes.FINANCE
+    "عمليات التسليم", "دفعات التوزيع", "الكمية المسلّمة", "السندات المتاحة" -> Routes.DELIVERY
+    "جلسات الضخ", "الكمية المضخوخة", "الكمية الجاهزة للضخ" -> Routes.PUMPING
+    "أصناف المخزون" -> Routes.FINANCE
+    else -> Routes.OPERATIONS_HUB
+}
+
 @Composable
-private fun StatRow(a: Triple<String, String, ImageVector>, b: Triple<String, String, ImageVector>) {
+private fun StatRow(
+    vm: AppViewModel,
+    onNavigate: (String) -> Unit,
+    a: Triple<String, String, ImageVector>,
+    b: Triple<String, String, ImageVector>
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        StatCard(a.first, a.second, a.third, Modifier.weight(1f))
-        StatCard(b.first, b.second, b.third, Modifier.weight(1f))
+        val routeA = dashboardRouteForStat(a.first)
+        val routeB = dashboardRouteForStat(b.first)
+        StatCard(a.first, a.second, a.third, Modifier.weight(1f), onClick = { if (vm.canNavigate(routeA)) onNavigate(routeA) })
+        StatCard(b.first, b.second, b.third, Modifier.weight(1f), onClick = { if (vm.canNavigate(routeB)) onNavigate(routeB) })
     }
 }
 
@@ -78,7 +97,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     InfoRow("طريقة البيع", well?.saleMethod?.label() ?: "-")
                     InfoRow("العملة", currency.code())
                 }
-                StatRow(Triple("السندات", sum.vouchers.toString(), Icons.Default.Receipt),
+                StatRow(vm, onNavigate, Triple("السندات", sum.vouchers.toString(), Icons.Default.Receipt),
                     Triple("بانتظار الاعتماد", sum.pending.toString(), Icons.Default.FactCheck))
                 StatRow(Triple("التحصيل", formatMoney(sum.income), Icons.Default.Paid),
                     Triple("الديون", formatMoney(sum.dues), Icons.Default.TrendingUp))
@@ -737,12 +756,12 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var msg by remember { mutableStateOf<String?>(null) }
     FormScreen("لوحة المطوّر وإدارة المنصة", "إدارة النظام العام دون صلاحيات مالية تشغيلية تلقائية على الآبار") {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard("المؤسسات", s.organizations.size.toString(), Icons.Default.Business, Modifier.weight(1f))
-            StatCard("الآبار", s.wells.size.toString(), Icons.Default.WaterDrop, Modifier.weight(1f))
+            StatCard("المؤسسات", s.organizations.size.toString(), Icons.Default.Business, Modifier.weight(1f), onClick = { if (vm.canNavigate(Routes.WELLS)) onNavigate(Routes.WELLS) })
+            StatCard("الآبار", s.wells.size.toString(), Icons.Default.WaterDrop, Modifier.weight(1f), onClick = { if (vm.canNavigate(Routes.WELLS)) onNavigate(Routes.WELLS) })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard("الحسابات", s.users.size.toString(), Icons.Default.People, Modifier.weight(1f))
-            StatCard("الدعوات", s.invitations.size.toString(), Icons.Default.QrCode, Modifier.weight(1f))
+            StatCard("الحسابات", s.users.size.toString(), Icons.Default.People, Modifier.weight(1f), onClick = { if (vm.canNavigate(Routes.EMPLOYEES)) onNavigate(Routes.EMPLOYEES) })
+            StatCard("الدعوات", s.invitations.size.toString(), Icons.Default.QrCode, Modifier.weight(1f), onClick = { if (vm.canNavigate(Routes.INVITES)) onNavigate(Routes.INVITES) })
         }
         val focusManager = LocalFocusManager.current
         AppCard {
