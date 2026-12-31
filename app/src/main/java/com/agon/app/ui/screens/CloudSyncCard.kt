@@ -23,6 +23,8 @@ import com.agon.app.viewmodel.AppViewModel
 /** بطاقة ربط الجهاز بـ Firebase: الحساب السحابي، مساحة العمل المشتركة، وحالة المزامنة. */
 @Composable
 fun CloudSyncCard(vm: AppViewModel) {
+    // حماية واجهة المزامنة: لا تعرض ربط الحساب/الجهاز إلا للمطوّر.
+    if (vm.role != com.agon.app.data.Role.DEVELOPER) return
     val status by vm.cloudStatus.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
