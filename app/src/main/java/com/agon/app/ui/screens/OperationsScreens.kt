@@ -666,6 +666,7 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var faultText by remember { mutableStateOf("") }
     var showFault by remember { mutableStateOf(false) }
     var showMaintenance by remember { mutableStateOf(false) }
+    var showPumpingDialog by remember { mutableStateOf(false) }
     var eqName by remember { mutableStateOf("") }
     var eqStatus by remember { mutableStateOf("تعمل") }
     var eqNote by remember { mutableStateOf("") }
@@ -685,7 +686,16 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
         }
     }
 
-    FormScreen("الضخ والتشغيل", "نوع تشغيل البئر: ${energy.label()} — السندات المعتمدة تظهر مباشرة للتنفيذ على دفعات حتى الصفر") {
+    FormScreen(
+        "الضخ والتشغيل",
+        "نوع تشغيل البئر: ${energy.label()} — السندات المعتمدة تظهر مباشرة للتنفيذ على دفعات حتى الصفر",
+        fab = {
+            if (running.isEmpty() && pumpable.isNotEmpty() && (vm.buttonAllowed("بدء عملية الضخ") || vm.buttonAllowed("تسجيل الكمية المضخوخة"))) FloatingActionButton(
+                onClick = { msg = null; showPumpingDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary
+            ) { Icon(Icons.Default.Add, contentDescription = "إضافة جلسة ضخ") }
+        }
+    ) {
         if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 
         AppCard {
@@ -728,29 +738,6 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                         SecondaryButton("تسجيل الكمية المتبقية", { remainingFor = v.id; remainingNote = "" }, icon = Icons.Default.Inventory)
                 }
             }
-        }
-
-        if (vm.buttonAllowed("بدء عملية الضخ") && running.isEmpty()) AppCard {
-            SectionTitle("بدء عملية الضخ", Icons.Default.PlayArrow)
-            DropdownPicker("السند المعتمد الجاهز للضخ", pumpable.map { it.id to "${it.number} · ${it.beneficiaryName} · متبقي ${it.pumpRemaining} ${it.unit}" }, voucherId, {
-                voucherId = it
-                vm.selectPumpingVoucher(it)
-            })
-            val selected = voucherId?.let { vm.voucher(it) }
-            if (selected != null) {
-                InfoRow("حالة الضخ الحالية", selected.pumpingWorkStatus(false, false))
-                InfoRow("المطلوب / المنفذ / المتبقي", "${selected.requestedQty} / ${selected.pumpedQty} / ${selected.pumpRemaining} ${selected.unit}")
-                LaunchedEffect(selected.id) { if (qty.isBlank()) qty = selected.pumpRemaining.toString() }
-            }
-            if (vm.buttonAllowed("تسجيل قراءة عداد التشغيل")) AppTextField(meterBefore, { meterBefore = it }, "تسجيل قراءة العداد قبل", icon = Icons.Default.ListAlt)
-            if (energy == EnergyType.HYBRID) DropdownPicker("مصدر الطاقة المستخدم",
-                listOf("شمسي", "ديزل / مولد", "كهرباء عمومية").map { it to it }, energySource, { energySource = it })
-            PrimaryButton("بدء عملية الضخ", {
-                val e = vm.startPumping(voucherId ?: "", meterBefore, energySource)
-                if (e != null) msg = e else { msg = null; vm.showToast("بدأت عملية الضخ — سجّل الكمية عند الإيقاف") }
-            }, modifier = Modifier.testTag("btn_start_pumping"), icon = Icons.Default.PlayArrow, enabled = voucherId != null)
-            Text("لا يبدأ الضخ قبل اعتماد السند، ويمكن إيقاف الجلسة واستئناف دفعات إضافية حتى نفاذ الكمية.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         if (running.isNotEmpty() && vm.buttonAllowed("إيقاف العملية")) AppCard {
@@ -823,33 +810,6 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     vm.showToast("سُجّلت الكمية المنفذة والمتبقية والقراءات")
                 }
             }, modifier = Modifier.testTag("btn_complete_pumping"), icon = Icons.Default.Check)
-        }
-
-        // مسار الجلسة الواحدة (بدء + إنهاء في خطوة واحدة) للتوافق مع التشغيل السريع
-        if (running.isEmpty() && vm.buttonAllowed("تسجيل الكمية المضخوخة") && pumpable.isNotEmpty()) AppCard {
-            SectionTitle("تسجيل جلسة ضخ كاملة", Icons.Default.WaterDrop)
-            DropdownPicker("السند", pumpable.map { it.id to "${it.number} · متبقي ${it.pumpRemaining}" }, voucherId, { voucherId = it })
-            AppTextField(qty, { qty = it }, "الكمية المنفذة", keyboardType = KeyboardType.Number)
-            AppTextField(meterBefore, { meterBefore = it }, "قراءة العداد قبل")
-            AppTextField(meterAfter, { meterAfter = it }, "قراءة العداد بعد")
-            when (energy) {
-                EnergyType.SOLAR -> AppTextField(solar, { solar = it }, "قراءة الألواح / الإشعاع")
-                EnergyType.DIESEL -> AppTextField(fuel, { fuel = it }, "استهلاك الوقود (لتر)", keyboardType = KeyboardType.Decimal)
-                EnergyType.GRID -> AppTextField(kwh, { kwh = it }, "استهلاك الكهرباء (kWh)", keyboardType = KeyboardType.Decimal)
-                EnergyType.HYBRID -> DropdownPicker("مصدر الطاقة", listOf("شمسي", "ديزل / مولد", "كهرباء عمومية").map { it to it }, energySource, { energySource = it })
-            }
-            AppTextField(duration, { duration = it }, "ساعات التشغيل (بالدقائق)", keyboardType = KeyboardType.Number)
-            AppTextField(stopReason, { stopReason = it }, "سبب التوقف / ملاحظات")
-            PrimaryButton("تسجيل الكمية المضخوخة", {
-                val e = vm.addPumpingSession(voucherId ?: "", qty, meterBefore, meterAfter, note,
-                    duration, fuel, kwh, solar, generatorHours, energySource, stopReason)
-                if (e != null) msg = e else {
-                    msg = null; qty = ""; meterBefore = ""; meterAfter = ""; note = ""; stopReason = ""
-                    vm.showToast("سُجّلت الجلسة وارتبطت بالسند")
-                }
-            }, icon = Icons.Default.Check, enabled = voucherId != null)
-            Text("الكمية المتبقية لا تُعتبر منفذة، ولا يُغلق السند عند الضخ الجزئي، ولا يمكن تجاوز المتبقي دون تصحيح موثق.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         AppCard {
@@ -933,6 +893,61 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
         Button(onClick = { val e = vm.recordRemaining(remainingFor!!, remainingNote)
             if (e != null) msg = e else { remainingFor = null; vm.showToast("سُجّل المتبقي") } }) { Text("حفظ") }
     }, dismissButton = { TextButton(onClick = { remainingFor = null }) { Text("إلغاء") } })
+    if (showPumpingDialog) AlertDialog(
+        onDismissRequest = { showPumpingDialog = false },
+        title = { Text("تسجيل عملية ضخ") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DropdownPicker(
+                    "السند المعتمد الجاهز للضخ",
+                    pumpable.map { it.id to "${it.number} · ${it.beneficiaryName} · متبقي ${it.pumpRemaining} ${it.unit}" },
+                    voucherId,
+                    { id -> voucherId = id; vm.selectPumpingVoucher(id); qty = pumpable.firstOrNull { it.id == id }?.pumpRemaining?.toString() ?: "" }
+                )
+                val selected = voucherId?.let { vm.voucher(it) }
+                if (selected != null) InfoRow("المطلوب / المنفذ / المتبقي", "${selected.requestedQty} / ${selected.pumpedQty} / ${selected.pumpRemaining} ${selected.unit}")
+                AppTextField(meterBefore, { meterBefore = it }, "قراءة العداد قبل")
+                AppTextField(qty, { qty = it }, "الكمية المضخوخة فعلياً", keyboardType = KeyboardType.Number)
+                AppTextField(meterAfter, { meterAfter = it }, "قراءة العداد بعد")
+                AppTextField(duration, { duration = it }, "مدة التشغيل بالدقائق", keyboardType = KeyboardType.Number)
+                when (energy) {
+                    EnergyType.SOLAR -> AppTextField(solar, { solar = it }, "قراءة الألواح / الإشعاع")
+                    EnergyType.DIESEL -> AppTextField(fuel, { fuel = it }, "استهلاك الوقود (لتر)", keyboardType = KeyboardType.Decimal)
+                    EnergyType.GRID -> AppTextField(kwh, { kwh = it }, "استهلاك الكهرباء (kWh)", keyboardType = KeyboardType.Decimal)
+                    EnergyType.HYBRID -> {
+                        DropdownPicker("مصدر الطاقة", listOf("شمسي", "ديزل / مولد", "كهرباء عمومية").map { it to it }, energySource, { energySource = it })
+                        AppTextField(fuel, { fuel = it }, "استهلاك الوقود (لتر)", keyboardType = KeyboardType.Decimal)
+                        AppTextField(kwh, { kwh = it }, "استهلاك الكهرباء (kWh)", keyboardType = KeyboardType.Decimal)
+                    }
+                }
+                AppTextField(generatorHours, { generatorHours = it }, "ساعات عمل المولد (اختياري)", keyboardType = KeyboardType.Number)
+                AppTextField(stopReason, { stopReason = it }, "سبب التوقف / ملاحظات")
+                AppTextField(note, { note = it }, "ملاحظات التشغيل", maxLines = 2, singleLine = false)
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Text("تُحفظ الكمية الفعلية فقط، ويُحدّث المتبقي في السند فور نجاح الحفظ.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (vm.buttonAllowed("بدء عملية الضخ")) TextButton(onClick = {
+                    val e = vm.startPumping(voucherId ?: "", meterBefore, energySource)
+                    if (e != null) msg = e else { showPumpingDialog = false; vm.showToast("بدأت عملية الضخ") }
+                }, enabled = voucherId != null) { Text("بدء جلسة ومتابعة التشغيل") }
+                if (vm.buttonAllowed("تسجيل الكمية المضخوخة")) Button(onClick = {
+                    val e = vm.addPumpingSession(voucherId ?: "", qty, meterBefore, meterAfter, note,
+                        duration, fuel, kwh, solar, generatorHours, energySource, stopReason)
+                    if (e != null) msg = e else {
+                        qty = ""; meterBefore = ""; meterAfter = ""; note = ""; stopReason = ""
+                        duration = ""; fuel = ""; kwh = ""; solar = ""; generatorHours = ""
+                        showPumpingDialog = false
+                        vm.showToast("سُجّلت الجلسة وظهر الضخ مباشرة في السجل")
+                    }
+                }, enabled = voucherId != null) { Text("حفظ جلسة الضخ كاملة") }
+            }
+        },
+        dismissButton = { TextButton(onClick = { showPumpingDialog = false }) { Text("إغلاق") } }
+    )
+
 }
 
 /* ========================== التسليم والتحصيل ============================== */
