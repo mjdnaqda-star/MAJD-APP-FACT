@@ -45,6 +45,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var notes by remember { mutableStateOf("") }
     var classification by remember { mutableStateOf(VoucherClassification.ALL) }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showCreateDialog by remember { mutableStateOf(false) }
     var assignFor by remember { mutableStateOf<String?>(null) }
     var operatorId by remember { mutableStateOf<String?>(null) }
     var modifyFor by remember { mutableStateOf<String?>(null) }
@@ -66,76 +67,19 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
         it.type == VoucherType.WATER &&
             it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED)
     }
-    FormScreen("سندات المياه والسندات", "إنشاء سند المياه واعتماده من أمين الصندوق مباشرة — والتحصيل مستقل عن الاعتماد") {
-        if (vm.canCreateWaterVoucher()) AppCard {
-            SectionTitle("إنشاء سند مياه واعتماده", Icons.Default.Add)
-            Text("نوع السند", style = MaterialTheme.typography.labelLarge)
-            ChipSelector(waterVoucherTypes.map { it.label() }, type.label(), { label ->
-                type = waterVoucherTypes.first { it.label() == label }
-                if (type != VoucherType.INCREASE) linkedBaseId = null
-            })
-            if (type == VoucherType.INCREASE && approvedWaterVouchers.isNotEmpty()) {
-                val baseOptions: List<Pair<String?, String>> = listOf(null to "سند زيادة مستقل") +
-                    approvedWaterVouchers.map { it.id to "${it.number} · ${it.beneficiaryName}" }
-                DropdownPicker("ربط بسند مياه معتمد (اختياري)", baseOptions, linkedBaseId, { bid ->
-                    linkedBaseId = bid
-                    val base = approvedWaterVouchers.firstOrNull { it.id == bid }
-                    if (base != null) {
-                        beneficiaryId = base.beneficiaryId
-                        beneficiaryName = base.beneficiaryName
-                    }
-                })
-            }
-            val benOptions: List<Pair<String?, String>> = listOf(null to "إدخال اسم يدوي") + bens.map { it.id to it.name }
-            DropdownPicker("اختيار مستفيد مسجل (اختياري)", benOptions, beneficiaryId, { id ->
-                beneficiaryId = id
-                if (id != null) beneficiaryName = bens.firstOrNull { it.id == id }?.name ?: ""
-            })
-            AppTextField(beneficiaryName, { beneficiaryName = it; beneficiaryId = null }, "اسم المستفيد", icon = Icons.Default.Person)
-            InfoRow("طريقة البيع المعتمدة", well?.saleMethod?.label() ?: "-")
-            InfoRow("وحدة الكمية / السعر", "${well?.unitName ?: "-"} · ${formatMoney(well?.pricePerUnit ?: 0L)} ${well?.currency?.code() ?: ""}")
-            InfoRow("نوع التشغيل", well?.energy?.label() ?: "-")
-            AppTextField(qty, { qty = it }, "الكمية المطلوبة", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
-            if (well?.saleMethod != SaleMethod.QUANTITY) {
-                AppTextField(duration, { duration = it }, "المدة / الوحدات الزمنية", icon = Icons.Default.Timer, keyboardType = KeyboardType.Number)
-            }
-            AppTextField(discount, { discount = it }, "الخصم (اختياري)", icon = Icons.Default.MoneyOff, keyboardType = KeyboardType.Decimal)
-            val qtyInt = qty.toIntOrNull() ?: 0
-            val durInt = duration.toIntOrNull() ?: 1
-            val autoTotal = vm.calculateWaterVoucherTotal(well, qtyInt, durInt)
-            val discVal = parseMoney(discount)
-            val netTotal = (autoTotal - discVal).coerceAtLeast(0L)
-            Text("شرط الدفع (لا يُسجّل قبض عند الاعتماد)", style = MaterialTheme.typography.labelLarge)
-            ChipSelector(PaymentMethod.entries.map { it.label() }, method.label(), { label -> method = PaymentMethod.entries.first { it.label() == label } })
-            AppTextField(notes, { notes = it }, "ملاحظات", maxLines = 3, singleLine = false)
-            AppCard {
-                SectionTitle("ملخص الحساب والاعتماد التلقائي", Icons.Default.Lock)
-                InfoRow("البئر", "${well?.name ?: "-"} (${well?.code ?: "-"})")
-                InfoRow("الحساب التلقائي", "${qtyInt.coerceAtLeast(0)} × ${formatMoney(well?.pricePerUnit ?: 0L)} = ${moneyWithCurrency(autoTotal, well?.currency ?: Currency.YER)}")
-                InfoRow("الصافي المستحق", moneyWithCurrency(netTotal, well?.currency ?: Currency.YER))
-                InfoRow("الاعتماد", "فوري من أمين الصندوق عند الحفظ (بلا تحصيل نقدي تلقائي)")
-            }
-            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            PrimaryButton("حفظ واعتماد السند", {
-                val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes, linkedBaseId)
-                res.onSuccess { v ->
-                    msg = null; beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""
-                    vm.showToast("تم حفظ واعتماد السند ${v.number} وإطلاقه تلقائياً للتشغيل والتوزيع والحسابات")
-                }.onFailure { err ->
-                    msg = err.message ?: "تعذّر حفظ واعتماد السند"
-                }
-            }, icon = Icons.Default.Check)
-        } else if (vm.role == Role.MANAGER) {
-            AppCard {
-                SectionTitle("متابعة سندات المياه", Icons.Default.FactCheck)
-                Text("إنشاء سندات المياه واعتمادها من اختصاص أمين الصندوق من هذه الصفحة دون اشتراط اعتماد المدير. يمكنك الاطلاع على السندات ومتابعة الضخ والتنفيذ وإسناد المشغّلين.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            AppCard {
-                SectionTitle("نطاق عرضك", Icons.Default.Lock)
-                Text("تُعرض لك السندات المسموح بها لدورك فقط.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    FormScreen(
+        "سندات المياه والسندات",
+        "إنشاء سند المياه واعتماده من أمين الصندوق مباشرة — والتحصيل مستقل عن الاعتماد",
+        fab = {
+            if (vm.canCreateWaterVoucher()) FloatingActionButton(
+                onClick = { msg = null; showCreateDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary
+            ) { Icon(Icons.Default.Add, contentDescription = "إنشاء سند") }
+        }
+    ) {
+        if (!vm.canCreateWaterVoucher() && vm.role == Role.MANAGER) AppCard {
+            SectionTitle("متابعة سندات المياه", Icons.Default.FactCheck)
+            Text("إنشاء سندات المياه واعتمادها من اختصاص أمين الصندوق. يمكنك الاطلاع على السندات ومتابعة التنفيذ.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         AppCard {
             SectionTitle("تصنيف وجرد السندات", Icons.Default.FilterList)
@@ -251,6 +195,61 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     }, dismissButton = {
         TextButton(onClick = { vm.showToast(vm.cancelVoucher(modifyFor!!, "إلغاء السند المعلق") ?: "تم الإلغاء"); modifyFor = null }) { Text("إلغاء السند") }
     })
+    if (showCreateDialog) AlertDialog(
+        onDismissRequest = { showCreateDialog = false },
+        title = { Text("إنشاء سند مياه واعتماده") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("نوع السند", style = MaterialTheme.typography.labelLarge)
+                ChipSelector(waterVoucherTypes.map { it.label() }, type.label(), { label ->
+                    type = waterVoucherTypes.first { it.label() == label }
+                    if (type != VoucherType.INCREASE) linkedBaseId = null
+                })
+                if (type == VoucherType.INCREASE && approvedWaterVouchers.isNotEmpty()) {
+                    val baseOptions: List<Pair<String?, String>> = listOf(null to "سند زيادة مستقل") +
+                        approvedWaterVouchers.map { it.id to "${it.number} · ${it.beneficiaryName}" }
+                    DropdownPicker("ربط بسند مياه معتمد (اختياري)", baseOptions, linkedBaseId, { bid ->
+                        linkedBaseId = bid
+                        val base = approvedWaterVouchers.firstOrNull { it.id == bid }
+                        if (base != null) { beneficiaryId = base.beneficiaryId; beneficiaryName = base.beneficiaryName }
+                    })
+                }
+                val benOptions: List<Pair<String?, String>> = listOf(null to "إدخال اسم يدوي") + bens.map { it.id to it.name }
+                DropdownPicker("اختيار مستفيد مسجل (اختياري)", benOptions, beneficiaryId, { id ->
+                    beneficiaryId = id
+                    if (id != null) beneficiaryName = bens.firstOrNull { it.id == id }?.name ?: ""
+                })
+                AppTextField(beneficiaryName, { beneficiaryName = it; beneficiaryId = null }, "اسم المستفيد", icon = Icons.Default.Person)
+                InfoRow("طريقة البيع المعتمدة", well?.saleMethod?.label() ?: "-")
+                InfoRow("وحدة الكمية / السعر", "${well?.unitName ?: "-"} · ${formatMoney(well?.pricePerUnit ?: 0L)} ${well?.currency?.code() ?: ""}")
+                InfoRow("نوع التشغيل", well?.energy?.label() ?: "-")
+                AppTextField(qty, { qty = it }, "الكمية المطلوبة", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
+                if (well?.saleMethod != SaleMethod.QUANTITY) AppTextField(duration, { duration = it }, "المدة / الوحدات الزمنية", icon = Icons.Default.Timer, keyboardType = KeyboardType.Number)
+                AppTextField(discount, { discount = it }, "الخصم (اختياري)", icon = Icons.Default.MoneyOff, keyboardType = KeyboardType.Decimal)
+                val qtyInt = qty.toIntOrNull() ?: 0
+                val durInt = duration.toIntOrNull() ?: 1
+                val autoTotal = vm.calculateWaterVoucherTotal(well, qtyInt, durInt)
+                val netTotal = (autoTotal - parseMoney(discount)).coerceAtLeast(0L)
+                InfoRow("الصافي المستحق", moneyWithCurrency(netTotal, well?.currency ?: Currency.YER))
+                Text("لا يُسجّل قبض نقدي عند الاعتماد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ChipSelector(PaymentMethod.entries.map { it.label() }, method.label(), { label -> method = PaymentMethod.entries.first { it.label() == label } })
+                AppTextField(notes, { notes = it }, "ملاحظات", maxLines = 3, singleLine = false)
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes, linkedBaseId)
+                res.onSuccess { v ->
+                    beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""
+                    msg = null; showCreateDialog = false
+                    vm.showToast("تم حفظ واعتماد السند ${v.number} وظهر مباشرة في القائمة")
+                }.onFailure { err -> msg = err.message ?: "تعذّر حفظ واعتماد السند" }
+            }) { Text("حفظ واعتماد السند") }
+        },
+        dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("إلغاء") } }
+    )
+
 }
 
 /* ============================ تفاصيل السند ================================ */
