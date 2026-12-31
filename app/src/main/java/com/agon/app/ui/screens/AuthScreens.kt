@@ -415,15 +415,9 @@ private fun InviteDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    } else if (!hasLocalInvite && cloudSignedInAndVerified) {
-                        SecondaryButton(
-                            text = "التحقق من الدعوة عبر الخادم",
-                            onClick = { triggerVerifyServer() },
-                            modifier = Modifier.testTag("btn_verify_cloud_invite"),
-                            enabled = !busy && codeOrLink.isNotBlank(),
-                            icon = Icons.Default.VerifiedUser
-                        )
                     }
+                    // لا نعرض أي زر أو إجراء ربط سحابي في شاشة الدخول/قبول الدعوة.
+                    // قبول الدعوة السحابية يتم عبر زر القبول الموجود أدناه بعد تحقق الجلسة الموثقة.
                     serverPreview?.let { p ->
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
