@@ -2,10 +2,10 @@ name: Android CI - Build APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ "**" ]
     tags: [ "v*" ]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: [ "**" ]
   workflow_dispatch:
 
 permissions:
@@ -141,18 +141,11 @@ jobs:
               created_from_secret = True
               print(f"Prepared {target_path} from GOOGLE_SERVICES_JSON secret (content suppressed; project_id='{expected_project_id}', package_name='{expected_pkg}').")
 
-          # الأولوية 3: فشل صريح وواضح عند غياب المصدرين مع وجود إعدادات Firebase
+          # الأولوية 3: لا يوجد إعداد Firebase؛ Gradle يفعّل Google Services
+          # فقط عند وجود app/google-services.json، لذلك نسمح بالبناء المحلي دون سر Firebase.
           else:
               write_output("created_from_secret", "false")
-              if has_firebase_plugin():
-                  print(
-                      "::error::Firebase/Google Services is configured in Gradle, but neither app/google-services.json "
-                      "nor the GOOGLE_SERVICES_JSON GitHub Actions secret is present. "
-                      "Action required: add GOOGLE_SERVICES_JSON in GitHub Repository -> Settings -> Secrets and variables -> Actions, "
-                      "or commit a valid app/google-services.json (project_id='water-management-mizan-2026', package='com.aistudio.watersystem.mjdwtr') to main."
-                  )
-                  sys.exit(1)
-              print("::notice::No Firebase plugin or app/google-services.json is configured in this repository; running local Room/SQLite build.")
+              print("::notice::app/google-services.json and GOOGLE_SERVICES_JSON are absent. Google Services plugin remains disabled by app/build.gradle.kts; continuing with the supported local Room/SQLite build.")
               sys.exit(0)
 
           write_output("created_from_secret", "true" if created_from_secret else "false")
