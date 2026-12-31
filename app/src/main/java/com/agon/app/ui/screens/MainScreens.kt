@@ -1582,6 +1582,7 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
 
         }
 
+        if (selectedSection == "عام") {
         AppCard {
             SectionTitle("الأمان والجلسة", Icons.Default.Security)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1614,6 +1615,8 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                     SecondaryButton("تقديم طلب تغيير الجهاز الموثوق", { deviceReqReason = ""; showDeviceReqDialog = true }, icon = Icons.Default.PhoneAndroid)
                 }
             }
+        }
+
         }
 
         if (selectedSection == "الطباعة") {
@@ -1714,7 +1717,8 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
         }
         }
 
-        CloudSyncCard(vm)
+        if (selectedSection == "المزامنة") {
+            if (vm.role == Role.DEVELOPER) CloudSyncCard(vm)
         AppCard {
             val queue = vm.syncQueueItems()
             val cloud by vm.cloudStatus.collectAsState()
@@ -1747,6 +1751,8 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 InfoRow("${q.entityType} · ${q.action}", "${q.status.label()} · ${formatTime(q.createdAt)}")
             }
         }
+        }
+
         }
 
         if (selectedSection == "النظام") {
