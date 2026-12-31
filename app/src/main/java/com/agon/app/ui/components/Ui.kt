@@ -59,7 +59,7 @@ fun FormScreen(
 ) {
     Box(Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = if (fab != null) 92.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) { ScreenHeader(title, subtitle); content() }
         if (fab != null) {
