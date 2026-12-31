@@ -99,7 +99,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 }
                 StatRow(vm, onNavigate, Triple("السندات", sum.vouchers.toString(), Icons.Default.Receipt),
                     Triple("بانتظار الاعتماد", sum.pending.toString(), Icons.Default.FactCheck))
-                StatRow(Triple("التحصيل", formatMoney(sum.income), Icons.Default.Paid),
+                StatRow(vm, onNavigate, Triple("التحصيل", formatMoney(sum.income), Icons.Default.Paid),
                     Triple("الديون", formatMoney(sum.dues), Icons.Default.TrendingUp))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
@@ -158,9 +158,9 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     InfoRow("مستحقات مياه غير محصّلة", moneyWithCurrency(waterReceivables, currency))
                     InfoRow("العملة المعتمدة", currency.code())
                 }
-                StatRow(Triple("الإيرادات", formatMoney(sum.income), Icons.Default.Paid),
+                StatRow(vm, onNavigate, Triple("الإيرادات", formatMoney(sum.income), Icons.Default.Paid),
                     Triple("الديون", formatMoney(sum.dues), Icons.Default.TrendingUp))
-                StatRow(Triple("المصروفات", formatMoney(sum.expenses), Icons.Default.Receipt),
+                StatRow(vm, onNavigate, Triple("المصروفات", formatMoney(sum.expenses), Icons.Default.Receipt),
                     Triple("مستحقات الموردين", formatMoney(sum.purchaseDue), Icons.Default.Factory))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
@@ -192,9 +192,9 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     InfoRow("سندات مياه معتمدة", s.vouchers.count { it.wellId == vm.wellId && it.type.category() == VoucherCategory.WATER_SALE && it.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) }.toString())
                     InfoRow("سندات صرف معتمدة", s.vouchers.count { it.wellId == vm.wellId && it.type == VoucherType.DISBURSEMENT && it.status == VoucherStatus.EXECUTED }.toString())
                 }
-                StatRow(Triple("المقبوضات", formatMoney(sum.income), Icons.Default.Paid),
+                StatRow(vm, onNavigate, Triple("المقبوضات", formatMoney(sum.income), Icons.Default.Paid),
                     Triple("عدد الدفعات", sum.payments.toString(), Icons.Default.Receipt))
-                StatRow(Triple("المتبقي غير المحصّل", formatMoney(sum.dues), Icons.Default.TrendingUp),
+                StatRow(vm, onNavigate, Triple("المتبقي غير المحصّل", formatMoney(sum.dues), Icons.Default.TrendingUp),
                     Triple("عمليات التسليم", sum.delivered.toString(), Icons.Default.LocalShipping))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
@@ -226,7 +226,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     InfoRow("الكمية المتبقية للضخ", remaining.toString())
                     InfoRow("ساعات التشغيل المسجلة", String.format(java.util.Locale.US, "%.2f", hours))
                 }
-                StatRow(Triple("جلسات الضخ", sessions.size.toString(), Icons.Default.WaterDrop),
+                StatRow(vm, onNavigate, Triple("جلسات الضخ", sessions.size.toString(), Icons.Default.WaterDrop),
                     Triple("الكمية المضخوخة", sum.pumped.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
@@ -274,7 +274,7 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     InfoRow("جاهز للتسليم الفعلي / بانتظار الضخ", "$readyNowCount / $waitingPumpCount")
                     InfoRow("المضخوخ المتاح للتسليم", readyDelivery.sumOf { (it.pumpedQty - it.deliveredQty).coerceAtLeast(0) }.toString())
                 }
-                StatRow(Triple("دفعات التوزيع", wellDeliveries.size.toString(), Icons.Default.LocalShipping),
+                StatRow(vm, onNavigate, Triple("دفعات التوزيع", wellDeliveries.size.toString(), Icons.Default.LocalShipping),
                     Triple("المسلّم", sum.delivered.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
@@ -319,9 +319,9 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                     InfoRow("رصيد الصندوق", moneyWithCurrency(vm.boxBalance(), currency))
                     InfoRow("أحداث سجل التدقيق", vm.auditEntries().size.toString())
                 }
-                StatRow(Triple("السندات", sum.vouchers.toString(), Icons.Default.Receipt),
+                StatRow(vm, onNavigate, Triple("السندات", sum.vouchers.toString(), Icons.Default.Receipt),
                     Triple("الإيرادات", formatMoney(sum.income), Icons.Default.Paid))
-                StatRow(Triple("المصروفات", formatMoney(sum.expenses), Icons.Default.ShoppingCart),
+                StatRow(vm, onNavigate, Triple("المصروفات", formatMoney(sum.expenses), Icons.Default.ShoppingCart),
                     Triple("أصناف المخزون", vm.inventoryItems().size.toString(), Icons.Default.Inventory))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("متابعة العمليات", Routes.OPERATIONS_HUB, Icons.Default.Timeline),
@@ -366,9 +366,9 @@ fun DashboardScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 BeneficiaryPortalContent(vm, onNavigate)
             }
             Role.DEVELOPER -> {
-                StatRow(Triple("المؤسسات", s.organizations.size.toString(), Icons.Default.Business),
+                StatRow(vm, onNavigate, Triple("المؤسسات", s.organizations.size.toString(), Icons.Default.Business),
                     Triple("الآبار", s.wells.size.toString(), Icons.Default.WaterDrop))
-                StatRow(Triple("الحسابات", s.users.size.toString(), Icons.Default.People),
+                StatRow(vm, onNavigate, Triple("الحسابات", s.users.size.toString(), Icons.Default.People),
                     Triple("الدعوات", s.invitations.size.toString(), Icons.Default.QrCode))
                 QuickGrid(vm, onNavigate, listOf(
                     Triple("لوحة المطوّر", Routes.DEVELOPER, Icons.Default.AdminPanelSettings),
