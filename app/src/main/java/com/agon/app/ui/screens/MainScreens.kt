@@ -1206,20 +1206,18 @@ fun BeneficiariesScreen(vm: AppViewModel) {
     var notes by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
     val list = vm.beneficiaries().filter { query.isBlank() || it.name.contains(query) || it.phone.contains(query) }
-    FormScreen("المستفيدون", "بيانات مرتبطة بالبئر الحالي فقط") {
-        if (vm.allowed(Res.BENEFICIARY, Cap.CREATE)) AppCard {
-            SectionTitle("إضافة مستفيد", Icons.Default.Person)
-            AppTextField(name, { name = it }, "الاسم", icon = Icons.Default.Person)
-            AppTextField(phone, { phone = it }, "الهاتف", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
-            AppTextField(address, { address = it }, "العنوان", icon = Icons.Default.Place)
-            AppTextField(notes, { notes = it }, "ملاحظات")
-            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            PrimaryButton("حفظ المستفيد", {
-                val e = vm.addBeneficiary(name, phone, address, notes)
-                if (e != null) msg = e else { msg = null; name = ""; phone = ""; address = ""; notes = ""; vm.showToast("تم الحفظ") }
-            }, icon = Icons.Default.Add)
+    FormScreen(
+        "المستفيدون",
+        "بيانات مرتبطة بالبئر الحالي فقط",
+        fab = {
+            if (vm.allowed(Res.BENEFICIARY, Cap.CREATE)) FloatingActionButton(
+                onClick = { msg = null; showAddDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary
+            ) { Icon(Icons.Default.Add, contentDescription = "إضافة مستفيد") }
         }
+    ) {
         AppTextField(query, { query = it }, "بحث بالاسم أو الهاتف", icon = Icons.Default.Search)
         if (list.isEmpty()) EmptyState("لا يوجد مستفيدون مطابقون.", Icons.Default.People)
         list.forEach { b ->
@@ -1234,8 +1232,31 @@ fun BeneficiariesScreen(vm: AppViewModel) {
             }
         }
     }
+    if (showAddDialog) AlertDialog(
+        onDismissRequest = { showAddDialog = false },
+        title = { Text("إضافة مستفيد") },
+        text = {
+            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppTextField(name, { name = it }, "الاسم", icon = Icons.Default.Person)
+                AppTextField(phone, { phone = it }, "الهاتف", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
+                AppTextField(address, { address = it }, "العنوان", icon = Icons.Default.Place)
+                AppTextField(notes, { notes = it }, "ملاحظات")
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val e = vm.addBeneficiary(name, phone, address, notes)
+                if (e != null) msg = e else {
+                    name = ""; phone = ""; address = ""; notes = ""; msg = null
+                    showAddDialog = false
+                    vm.showToast("تم الحفظ وظهور المستفيد في القائمة")
+                }
+            }) { Text("حفظ") }
+        },
+        dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("إلغاء") } }
+    )
 }
-
 /* ========================= الموظفون والصلاحيات ============================ */
 @Composable
 fun EmployeesScreen(vm: AppViewModel) {
