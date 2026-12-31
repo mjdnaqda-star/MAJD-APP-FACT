@@ -944,9 +944,19 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
     var responsible by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
     val candidates = vm.readyForDeliveryVouchers()
     val deliverable = candidates.filter { it.pumpedQty > it.deliveredQty }
-    FormScreen("التوزيع والتسليم", "تظهر السندات المعتمدة فور اعتماد أمين الصندوق، والتسليم الفعلي يتم بعد الضخ فقط") {
+    FormScreen(
+        "التوزيع والتسليم",
+        "تظهر السندات المعتمدة فور اعتماد أمين الصندوق، والتسليم الفعلي يتم بعد الضخ فقط",
+        fab = {
+            if (vm.allowed(Res.DELIVERY, Cap.CREATE) && deliverable.isNotEmpty()) FloatingActionButton(
+                onClick = { msg = null; showAddDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary
+            ) { Icon(Icons.Default.Add, contentDescription = "تسجيل دفعة تسليم") }
+        }
+    ) {
         AppCard {
             SectionTitle("السندات والعمليات الجاهزة للتوزيع (${candidates.size})", Icons.Default.Assignment)
             if (candidates.isEmpty()) {
@@ -983,28 +993,6 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
                 }
             }
         }
-        if (vm.allowed(Res.DELIVERY, Cap.CREATE)) AppCard {
-            SectionTitle("تسجيل دفعة تسليم", Icons.Default.LocalShipping)
-            if (deliverable.isEmpty()) {
-                Text("التسليم الفعلي يتطلب كمية مضخوخة متاحة أكبر من صفر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                DropdownPicker("السند المضخوخ الجاهز للتسليم الفعلي", deliverable.map { it.id to "${it.number} · ${it.beneficiaryName} (متاح ${it.pumpedQty - it.deliveredQty})" }, voucherId, { voucherId = it })
-            }
-            val v = voucherId?.let { vm.voucher(it) }
-            if (v != null) {
-                InfoRow("المطلوب / المضخوخ", "${v.requestedQty} / ${v.pumpedQty} ${v.unit}")
-                InfoRow("المسلّم سابقًا", "${v.deliveredQty} ${v.unit}")
-                InfoRow("المتبقي للتسليم الفعلي", "${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}")
-            }
-            AppTextField(qty, { qty = it }, "الكمية المسلمة في هذه الدفعة", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
-            AppTextField(responsible, { responsible = it }, "اسم الموزّع / المسؤول عن التسليم", icon = Icons.Default.Person)
-            AppTextField(note, { note = it }, "ملاحظات التسليم", maxLines = 2, singleLine = false)
-            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            PrimaryButton("تسجيل دفعة التسليم", {
-                val e = vm.addDelivery(voucherId ?: "", qty, responsible, note)
-                if (e != null) msg = e else { msg = null; qty = ""; responsible = ""; note = ""; vm.showToast("تم تسجيل دفعة التسليم وتحديث المتبقي") }
-            }, icon = Icons.Default.Check, enabled = voucherId != null)
-        }
         SectionTitle("سجلات التسليم", Icons.Default.History)
         val ds = s.deliveries.filter { it.wellId == vm.wellId }.sortedByDescending { it.deliveredAt }
         if (ds.isEmpty()) EmptyState("لا توجد سندات تسليم.", Icons.Default.LocalShipping)
@@ -1024,4 +1012,38 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
             Text("الفاتورة الآجلة تثبت مديونية ولا تُعد قبضًا نقديًا. الدفعات مرتبطة بالسند والمستفيد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+    if (showAddDialog) AlertDialog(
+        onDismissRequest = { showAddDialog = false },
+        title = { Text("تسجيل دفعة تسليم") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (deliverable.isNotEmpty()) DropdownPicker(
+                    "السند المضخوخ الجاهز للتسليم الفعلي",
+                    deliverable.map { it.id to "${it.number} · ${it.beneficiaryName} (متاح ${it.pumpedQty - it.deliveredQty})" },
+                    voucherId, { voucherId = it }
+                )
+                val v = voucherId?.let { vm.voucher(it) }
+                if (v != null) {
+                    InfoRow("المطلوب / المضخوخ", "${v.requestedQty} / ${v.pumpedQty} ${v.unit}")
+                    InfoRow("المسلّم سابقًا", "${v.deliveredQty} ${v.unit}")
+                    InfoRow("المتبقي للتسليم الفعلي", "${(v.pumpedQty - v.deliveredQty).coerceAtLeast(0)} ${v.unit}")
+                }
+                AppTextField(qty, { qty = it }, "الكمية المسلمة في هذه الدفعة", icon = Icons.Default.Inventory, keyboardType = KeyboardType.Number)
+                AppTextField(responsible, { responsible = it }, "اسم الموزّع / المسؤول عن التسليم", icon = Icons.Default.Person)
+                AppTextField(note, { note = it }, "ملاحظات التسليم", maxLines = 2, singleLine = false)
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val e = vm.addDelivery(voucherId ?: "", qty, responsible, note)
+                if (e != null) msg = e else {
+                    msg = null; qty = ""; responsible = ""; note = ""; showAddDialog = false
+                    vm.showToast("تم تسجيل دفعة التسليم وظهرت مباشرة في السجلات")
+                }
+            }, enabled = voucherId != null) { Text("حفظ دفعة التسليم") }
+        },
+        dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("إلغاء") } }
+    )
+
 }
