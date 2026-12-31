@@ -1114,32 +1114,19 @@ fun WellsScreen(vm: AppViewModel) {
     var timePrice by remember { mutableStateOf("0") }
     var unit by remember { mutableStateOf("خزان") }
     var msg by remember { mutableStateOf<String?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
     var editWell by remember { mutableStateOf<Well?>(null) }
     val wells = if (vm.role == Role.DEVELOPER) s.wells else s.wells.filter { w -> s.memberships.any { it.userId == vm.session?.userId && it.wellId == w.id } }
-    FormScreen("الآبار وإعداد المنظومة", "كل بئر وحدة تشغيلية ومالية مستقلة — عزل تام للبيانات") {
-        AppCard {
-            SectionTitle("إنشاء بئر / اعتماد إنشائه", Icons.Default.Add)
-            AppTextField(name, { name = it }, "اسم البئر", icon = Icons.Default.WaterDrop)
-            AppTextField(code, { code = it }, "رمز البئر", icon = Icons.Default.Key)
-            DropdownPicker("المؤسسة", s.organizations.map { it.id to it.name }, orgId, { orgId = it })
-            AppTextField(location, { location = it }, "الموقع", icon = Icons.Default.Place)
-            AppTextField(managerName, { managerName = it }, "اسم المدير الثابت", icon = Icons.Default.Person)
-            AppTextField(managerPhone, { managerPhone = it }, "هاتف المدير", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
-            DropdownPicker("نوع الطاقة", EnergyType.entries.map { it to it.label() }, energy, { energy = it })
-            DropdownPicker("طريقة البيع", SaleMethod.entries.map { it to it.label() }, sale, { sale = it })
-            DropdownPicker("العملة", Currency.entries.map { it to it.code() }, currency, { currency = it })
-            AppTextField(price, { price = it }, "سعر الوحدة (بالكمية)", icon = Icons.Default.Paid, keyboardType = KeyboardType.Decimal)
-            AppTextField(timePrice, { timePrice = it }, "سعر الساعة (للبيع بالوقت أو المختلط)", icon = Icons.Default.Timer, keyboardType = KeyboardType.Decimal)
-            AppTextField(unit, { unit = it }, "وحدة الكمية", icon = Icons.Default.Inventory)
-            Text("القاعدة المعتمدة: 60 دقيقة = 1 ساعة، و1 وحدة = 1000 لتر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            if (!vm.buttonAllowed("حفظ البئر واعتماده")) {
-                Text("لا تملك صلاحية إنشاء بئر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            } else PrimaryButton("حفظ البئر واعتماده", {
-                val e = vm.createWell(name, code, orgId, location, managerName, managerPhone, energy, sale, currency, price, unit, timePrice)
-                if (e != null) msg = e else { msg = null; name = ""; code = ""; timePrice = "0"; vm.showToast("تم اعتماد البئر") }
-            }, icon = Icons.Default.Check)
+    FormScreen(
+        "الآبار وإعداد المنظومة",
+        "كل بئر وحدة تشغيلية ومالية مستقلة — عزل تام للبيانات",
+        fab = {
+            if (vm.buttonAllowed("حفظ البئر واعتماده")) FloatingActionButton(
+                onClick = { msg = null; showAddDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary
+            ) { Icon(Icons.Default.Add, contentDescription = "إضافة بئر") }
         }
+    ) {
         SectionTitle("الآبار (${wells.size})", Icons.Default.WaterDrop)
         wells.forEach { w ->
             AppCard {
@@ -1155,9 +1142,41 @@ fun WellsScreen(vm: AppViewModel) {
             }
         }
     }
+    if (showAddDialog) AlertDialog(
+        onDismissRequest = { showAddDialog = false },
+        title = { Text("إنشاء بئر / اعتماد إنشائه") },
+        text = {
+            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppTextField(name, { name = it }, "اسم البئر", icon = Icons.Default.WaterDrop)
+                AppTextField(code, { code = it }, "رمز البئر", icon = Icons.Default.Key)
+                DropdownPicker("المؤسسة", s.organizations.map { it.id to it.name }, orgId, { orgId = it })
+                AppTextField(location, { location = it }, "الموقع", icon = Icons.Default.Place)
+                AppTextField(managerName, { managerName = it }, "اسم المدير الثابت", icon = Icons.Default.Person)
+                AppTextField(managerPhone, { managerPhone = it }, "هاتف المدير", icon = Icons.Default.Phone, keyboardType = KeyboardType.Phone)
+                DropdownPicker("نوع الطاقة", EnergyType.entries.map { it to it.label() }, energy, { energy = it })
+                DropdownPicker("طريقة البيع", SaleMethod.entries.map { it to it.label() }, sale, { sale = it })
+                DropdownPicker("العملة", Currency.entries.map { it to it.code() }, currency, { currency = it })
+                AppTextField(price, { price = it }, "سعر الوحدة (بالكمية)", icon = Icons.Default.Paid, keyboardType = KeyboardType.Decimal)
+                AppTextField(timePrice, { timePrice = it }, "سعر الساعة (للبيع بالوقت أو المختلط)", icon = Icons.Default.Timer, keyboardType = KeyboardType.Decimal)
+                AppTextField(unit, { unit = it }, "وحدة الكمية", icon = Icons.Default.Inventory)
+                Text("القاعدة المعتمدة: 60 دقيقة = 1 ساعة، و1 وحدة = 1000 لتر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val e = vm.createWell(name, code, orgId, location, managerName, managerPhone, energy, sale, currency, price, unit, timePrice)
+                if (e != null) msg = e else {
+                    msg = null; name = ""; code = ""; timePrice = "0"
+                    showAddDialog = false
+                    vm.showToast("تم اعتماد البئر وظهر مباشرة في القائمة")
+                }
+            }, enabled = s.organizations.isNotEmpty()) { Text("حفظ البئر واعتماده") }
+        },
+        dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("إلغاء") } }
+    )
     if (editWell != null) WellEditDialog(vm, editWell!!) { editWell = null }
 }
-
 @Composable
 private fun WellEditDialog(vm: AppViewModel, well: Well, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(well.name) }
