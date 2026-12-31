@@ -1550,7 +1550,7 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
         if (vm.role == Role.DEVELOPER || vm.allowed(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)) add("القوائم")
         if (vm.role == Role.DEVELOPER) add("الصلاحيات")
         add("المزامنة")
-        add("النظام")
+        if (vm.role == Role.DEVELOPER || vm.allowed(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)) add("النظام")
         if (vm.role == Role.DEVELOPER) add("النسخ الاحتياطي")
     }
     if (selectedSection !in sectionOptions) selectedSection = sectionOptions.first()
