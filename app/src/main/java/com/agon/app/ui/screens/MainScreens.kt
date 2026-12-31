@@ -1681,7 +1681,7 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                 }
             }
         }
-        CloudSyncCard(vm)
+        if (vm.role == Role.DEVELOPER) CloudSyncCard(vm)
         AppCard {
             val queue = vm.syncQueueItems()
             val cloud by vm.cloudStatus.collectAsState()
