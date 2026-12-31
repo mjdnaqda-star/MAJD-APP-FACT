@@ -824,7 +824,7 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 )
             }
         }
-        CloudSyncCard(vm)
+        if (vm.role == Role.DEVELOPER) CloudSyncCard(vm)
         AppCard {
             SectionTitle("إدارة المنصة", Icons.Default.AdminPanelSettings)
             PrimaryButton("الآبار وإعداداتها", { onNavigate(Routes.WELLS) }, icon = Icons.Default.WaterDrop)
