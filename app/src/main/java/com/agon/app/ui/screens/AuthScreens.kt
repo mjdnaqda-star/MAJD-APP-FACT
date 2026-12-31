@@ -46,7 +46,6 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
     var showRecover by remember { mutableStateOf(false) }
     var showBenRegister by remember { mutableStateOf(false) }
     var showDeviceChange by remember { mutableStateOf(false) }
-    var showCloud by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingInviteToken) {
         if (!pendingInviteToken.isNullOrBlank()) {
@@ -177,13 +176,6 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
                 modifier = Modifier.testTag("btn_open_recover"),
                 icon = Icons.Default.Refresh
             )
-            SecondaryButton(
-                if (showCloud) "إخفاء إعدادات المزامنة السحابية" else "ربط هذا الجهاز بالسحابة (Firebase)",
-                { showCloud = !showCloud },
-                modifier = Modifier.testTag("btn_toggle_cloud"),
-                icon = Icons.Default.Cloud
-            )
-            if (showCloud) CloudSyncCard(vm)
             Text(
                 "تسجيل المستفيدين الجدد يمر باعتماد أمين الصندوق، ودعوات الموظفين والمديرين تُدار من المطوّر والمدير فقط.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant

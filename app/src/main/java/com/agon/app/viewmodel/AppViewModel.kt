@@ -876,7 +876,12 @@ class AppViewModel @JvmOverloads constructor(
         if (name.isBlank()) return "أدخل اسم المستفيد"
         val wid = wellId ?: return "اختر البئر"
         val b = Beneficiary(uid("B"), wid, name.trim(), phone, address, notes, createdAt = nowMillis())
-        repo.mutate { s -> s.copy(beneficiaries = s.beneficiaries + b, audit = s.audit + audit("إضافة مستفيد", "مستفيد", b.id, b.name, wid)) }
+        val committed = repo.mutate { s ->
+            s.copy(beneficiaries = s.beneficiaries + b, audit = s.audit + audit("إضافة مستفيد", "مستفيد", b.id, b.name, wid))
+        }
+        if (committed.beneficiaries.none { it.id == b.id }) {
+            return repo.lastStorageError.value ?: "تعذر حفظ المستفيد في قاعدة البيانات"
+        }
         return null
     }
     fun archiveBeneficiary(id: String): String? {
