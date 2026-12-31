@@ -46,7 +46,6 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
     var showRecover by remember { mutableStateOf(false) }
     var showBenRegister by remember { mutableStateOf(false) }
     var showDeviceChange by remember { mutableStateOf(false) }
-    var showCloud by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingInviteToken) {
         if (!pendingInviteToken.isNullOrBlank()) {
@@ -177,13 +176,6 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
                 modifier = Modifier.testTag("btn_open_recover"),
                 icon = Icons.Default.Refresh
             )
-            SecondaryButton(
-                if (showCloud) "إخفاء إعدادات المزامنة السحابية" else "ربط هذا الجهاز بالسحابة (Firebase)",
-                { showCloud = !showCloud },
-                modifier = Modifier.testTag("btn_toggle_cloud"),
-                icon = Icons.Default.Cloud
-            )
-            if (showCloud) CloudSyncCard(vm)
             Text(
                 "تسجيل المستفيدين الجدد يمر باعتماد أمين الصندوق، ودعوات الموظفين والمديرين تُدار من المطوّر والمدير فقط.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -331,9 +323,6 @@ private fun InviteDialog(
     var busy by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf(false) }
     var serverPreview by remember { mutableStateOf<ServerInvitePreview?>(null) }
-    var cloudEmail by remember { mutableStateOf("") }
-    var cloudPassword by remember { mutableStateOf("") }
-    var cloudAuthMsg by remember { mutableStateOf<String?>(null) }
 
     val parsed = remember(codeOrLink) { InviteLinks.parseInviteTokenFromInput(codeOrLink) }
     val hasLocalInvite = remember(parsed, localInvites) {
@@ -380,7 +369,7 @@ private fun InviteDialog(
                 return
             }
             if (!cloudSignedInAndVerified) {
-                error = "سجّل الدخول بالبريد السحابي وأكّده أعلاه للتحقق من الدعوة عبر الخادم"
+                error = "تعذر التحقق من الدعوة السحابية. يجب على المطوّر إعداد الربط من صفحة المطوّر أولاً."
                 return
             }
             busy = true
@@ -420,66 +409,20 @@ private fun InviteDialog(
                         onImeAction = { focusManager.moveFocus(FocusDirection.Down) },
                         autoCorrect = false
                     )
-                    if (!hasLocalInvite && cloudStatus.phase != CloudPhase.NOT_CONFIGURED) {
-                        if (!cloudSignedInAndVerified) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        "للتحقق من الدعوة عبر خادم Firebase، سجّل الدخول ببريدك الإلكتروني:",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    if (cloudStatus.phase == CloudPhase.NEEDS_VERIFICATION) {
-                                        Text(
-                                            "أرسلنا رابط تفعيل إلى ${cloudStatus.email.orEmpty()}. افتحه ثم اضغط تحققت.",
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                        PrimaryButton("تحققت من بريدي", {
-                                            busy = true; cloudAuthMsg = null
-                                            vm.cloudCheckVerification { err -> busy = false; cloudAuthMsg = err }
-                                        }, enabled = !busy, icon = Icons.Default.MarkEmailRead)
-                                        SecondaryButton("إعادة إرسال التفعيل", {
-                                            busy = true; cloudAuthMsg = null
-                                            vm.cloudResendVerification { err -> busy = false; cloudAuthMsg = err ?: "تم إرسال رابط التفعيل" }
-                                        }, enabled = !busy, icon = Icons.Default.Email)
-                                    } else {
-                                        AppTextField(
-                                            cloudEmail, { cloudEmail = it; cloudAuthMsg = null },
-                                            "البريد الإلكتروني السحابي", icon = Icons.Default.Email,
-                                            keyboardType = KeyboardType.Email, enabled = !busy, autoCorrect = false
-                                        )
-                                        AppTextField(
-                                            cloudPassword, { cloudPassword = it; cloudAuthMsg = null },
-                                            "كلمة مرور الحساب السحابي", icon = Icons.Default.Lock,
-                                            password = true, enabled = !busy, autoCorrect = false
-                                        )
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            PrimaryButton("دخول سحابي", {
-                                                busy = true; cloudAuthMsg = null
-                                                vm.cloudSignIn(cloudEmail, cloudPassword) { err -> busy = false; cloudAuthMsg = err }
-                                            }, modifier = Modifier.weight(1f), enabled = !busy)
-                                            SecondaryButton("تسجيل جديد", {
-                                                busy = true; cloudAuthMsg = null
-                                                vm.cloudRegister(cloudEmail, cloudPassword) { err -> busy = false; cloudAuthMsg = err }
-                                            }, modifier = Modifier.weight(1f), enabled = !busy)
-                                        }
-                                    }
-                                    cloudAuthMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                                }
-                            }
-                        } else {
-                            SecondaryButton(
-                                text = "التحقق من الدعوة عبر الخادم",
-                                onClick = { triggerVerifyServer() },
-                                modifier = Modifier.testTag("btn_verify_cloud_invite"),
-                                enabled = !busy && codeOrLink.isNotBlank(),
-                                icon = Icons.Default.VerifiedUser
-                            )
-                        }
+                    if (!hasLocalInvite && cloudStatus.phase != CloudPhase.NOT_CONFIGURED && !cloudSignedInAndVerified) {
+                        Text(
+                            "هذه دعوة سحابية. لا يتم ربط الجهاز أو تسجيل الدخول السحابي من شاشة قبول الدعوة؛ يتولى المطوّر إعداد الربط من صفحة المطوّر، ثم يمكنك قبول الدعوة هنا.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (!hasLocalInvite && cloudSignedInAndVerified) {
+                        SecondaryButton(
+                            text = "التحقق من الدعوة عبر الخادم",
+                            onClick = { triggerVerifyServer() },
+                            modifier = Modifier.testTag("btn_verify_cloud_invite"),
+                            enabled = !busy && codeOrLink.isNotBlank(),
+                            icon = Icons.Default.VerifiedUser
+                        )
                     }
                     serverPreview?.let { p ->
                         Surface(
