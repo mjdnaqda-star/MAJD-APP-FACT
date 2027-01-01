@@ -937,7 +937,7 @@ class CloudSyncEngine(
                 val transactionWell = runCatching {
                     json.decodeFromString(Well.serializer(), transactionWellJson)
                 }.getOrNull()
-                if (transactionWell?.id != wellId || transactionWell.orgId != preview.orgId) {
+                if (transactionWell == null || transactionWell.id != wellId || transactionWell.orgId != preview.orgId) {
                     throw IllegalStateException("بيانات البئر تغيرت أو لم تعد تطابق المؤسسة المرتبطة بالدعوة")
                 }
                 val status = snap.getString("status").orEmpty()
