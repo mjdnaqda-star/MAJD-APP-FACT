@@ -1,5 +1,24 @@
 package com.agon.app.ui.screens
 
+@Composable
+fun DataSearchField(value: String, onValueChange: (String) -> Unit, placeholder: String = "ابحث في السجلات") {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth().testTag("field_global_data_search"),
+        singleLine = true,
+        placeholder = { Text(placeholder) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "بحث") },
+        trailingIcon = {
+            if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) {
+                Icon(Icons.Default.Close, contentDescription = "مسح البحث")
+            }
+        },
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search)
+    )
+}
+
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -1116,7 +1135,9 @@ fun WellsScreen(vm: AppViewModel) {
     var msg by remember { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var editWell by remember { mutableStateOf<Well?>(null) }
-    val wells = if (vm.role == Role.DEVELOPER) s.wells else s.wells.filter { w -> s.memberships.any { it.userId == vm.session?.userId && it.wellId == w.id } }
+    var searchQuery by remember { mutableStateOf("") }
+    val wells = (if (vm.role == Role.DEVELOPER) s.wells else s.wells.filter { w -> s.memberships.any { it.userId == vm.session?.userId && it.wellId == w.id } })
+        .filter { w -> searchQuery.isBlank() || listOf(w.name, w.code, w.location, w.managerName, w.managerPhone).any { it.contains(searchQuery.trim(), true) } }
     FormScreen(
         "الآبار وإعداد المنظومة",
         "كل بئر وحدة تشغيلية ومالية مستقلة — عزل تام للبيانات",
@@ -1127,6 +1148,7 @@ fun WellsScreen(vm: AppViewModel) {
             ) { Icon(Icons.Default.Add, contentDescription = "إضافة بئر") }
         }
     ) {
+        DataSearchField(searchQuery, { searchQuery = it }, "ابحث باسم البئر أو الرمز أو الموقع أو المدير")
         SectionTitle("الآبار (${wells.size})", Icons.Default.WaterDrop)
         wells.forEach { w ->
             AppCard {
@@ -1226,7 +1248,7 @@ fun BeneficiariesScreen(vm: AppViewModel) {
     var query by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
-    val list = vm.beneficiaries().filter { query.isBlank() || it.name.contains(query) || it.phone.contains(query) }
+    val list = vm.beneficiaries().filter { b -> query.isBlank() || listOf(b.name, b.phone, b.address, b.notes).any { it.contains(query.trim(), true) } }
     FormScreen(
         "المستفيدون",
         "بيانات مرتبطة بالبئر الحالي فقط",
@@ -1237,7 +1259,7 @@ fun BeneficiariesScreen(vm: AppViewModel) {
             ) { Icon(Icons.Default.Add, contentDescription = "إضافة مستفيد") }
         }
     ) {
-        AppTextField(query, { query = it }, "بحث بالاسم أو الهاتف", icon = Icons.Default.Search)
+        DataSearchField(query, { query = it }, "ابحث بالاسم أو الهاتف أو العنوان")
         if (list.isEmpty()) EmptyState("لا يوجد مستفيدون مطابقون.", Icons.Default.People)
         list.forEach { b ->
             val bs = s.vouchers.filter { it.beneficiaryId == b.id && it.wellId == vm.wellId }
@@ -1280,12 +1302,18 @@ fun BeneficiariesScreen(vm: AppViewModel) {
 @Composable
 fun EmployeesScreen(vm: AppViewModel) {
     val s by vm.state.collectAsState()
+    var searchQuery by remember { mutableStateOf("") }
+    val members = vm.members().filter { m ->
+        val u = s.users.firstOrNull { it.id == m.userId }
+        searchQuery.isBlank() || listOf(u?.name.orEmpty(), u?.phone.orEmpty(), m.role.label(), m.status.name, m.userId).any { it.contains(searchQuery.trim(), true) }
+    }
     FormScreen("الموظفون والصلاحيات", "فصل الدور عن العضوية وعن صالحية العرض والتنفيذ والاعتماد") {
+        DataSearchField(searchQuery, { searchQuery = it }, "ابحث باسم الموظف أو الهاتف أو الدور")
         AppCard {
             SectionTitle("ضابط الفصل", Icons.Default.Security)
             Text("لا يُدمج المحاسب مع أمين الصندوق، ولجنة الرقابة جهة رقابية فقط، ولا يمكن ترقية أي حساب إلى مطوّر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        vm.members().forEach { m ->
+        members.forEach { m ->
             val u = s.users.firstOrNull { it.id == m.userId }
             AppCard {
                 SectionTitle(u?.name ?: m.userId, Icons.Default.Person)
@@ -1308,8 +1336,10 @@ fun EmployeesScreen(vm: AppViewModel) {
 /* =============================== الإشعارات ================================ */
 @Composable
 fun NotificationsScreen(vm: AppViewModel) {
-    val list = vm.notifications()
+    var searchQuery by remember { mutableStateOf("") }
+    val list = vm.notifications().filter { n -> searchQuery.isBlank() || listOf(n.title, n.body).any { it.contains(searchQuery.trim(), true) } }
     FormScreen("مركز الإشعارات", "إشعارات مصفّاة حسب الدور والبئر — لا تُعرض البيانات المالية لغير المخول") {
+        DataSearchField(searchQuery, { searchQuery = it }, "ابحث في عنوان الإشعار أو محتواه")
         if (list.isEmpty()) EmptyState("لا توجد إشعارات.", Icons.Default.Notifications)
         list.forEach { n ->
             val read = vm.session?.userId in n.readBy
