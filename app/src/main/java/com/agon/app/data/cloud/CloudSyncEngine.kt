@@ -422,10 +422,10 @@ class CloudSyncEngine(
                 attachWorkspace(targetWs, workspaceName = org.name, notice = "تم ربط المؤسسة تلقائياً بمساحة العمل: $targetWs")
             }
             if (roleCanWriteCollection(currentAppRole, "organizations")) {
-                pushCollectionSubset(targetWs, "organizations", listOf(org.id))
+                pushCollectionSubset(targetWs, "organizations", listOf(org.id))?.let { return null to it }
             }
             if (wellsForOrg.isNotEmpty() && roleCanWriteCollection(currentAppRole, "wells")) {
-                pushCollectionSubset(targetWs, "wells", wellsForOrg.map { it.id })
+                pushCollectionSubset(targetWs, "wells", wellsForOrg.map { it.id })?.let { return null to it }
             }
             return targetWs to null
         }
@@ -485,9 +485,9 @@ class CloudSyncEngine(
             notice = "تم تأسيس الاستضافة السحابية للمؤسسة تلقائياً: $ws",
             ownerUid = user.uid
         )
-        pushCollectionSubset(ws, "organizations", listOf(org.id))
+        pushCollectionSubset(ws, "organizations", listOf(org.id))?.let { return null to it }
         if (wellsForOrg.isNotEmpty()) {
-            pushCollectionSubset(ws, "wells", wellsForOrg.map { it.id })
+            pushCollectionSubset(ws, "wells", wellsForOrg.map { it.id })?.let { return null to it }
         }
         return ws to null
     }
@@ -531,6 +531,55 @@ class CloudSyncEngine(
         null
     }
 
+    /**
+     * تحديث يدوي مساعد: يجلب نسخة خادمية حديثة للأقسام التي تسمح بها عضوية المستخدم.
+     * المزامنة الأساسية تبقى تلقائية عبر مراقبي Firestore وصندوق الصادر.
+     */
+    suspend fun refreshCloudData(): String? = guardAvailable {
+        val (user, authErr) = refreshVerifiedUser()
+        if (user == null) return@guardAvailable authErr
+        val ws = workspaceId ?: return@guardAvailable "لا توجد مساحة عمل مرتبطة بهذا الحساب"
+        if (!running) {
+            runOnWorker { refreshAuthPhase() }
+            return@guardAvailable "تم طلب الاتصال؛ أعد التحديث بعد اكتمال ربط مساحة العمل"
+        }
+        val wells = currentAllowedWells.filter { it != "*" }.distinct()
+        if (!fullWellAccess && wells.isEmpty()) return@guardAvailable "لا توجد آبار مصرح بها لجلب بياناتها"
+        return@guardAvailable try {
+            cloudCollections.forEach { col ->
+                if (!roleCanReadCollection(currentAppRole, col.name)) return@forEach
+                val query: Query = when {
+                    fullWellAccess -> itemsRef(ws, col.name)
+                    col.name == "organizations" -> itemsRef(ws, col.name)
+                    currentAppRole == "BENEFICIARY" && col.name == "wells" ->
+                        itemsRef(ws, col.name).whereIn("wellId", wells.take(10))
+                    currentAppRole == "BENEFICIARY" ->
+                        itemsRef(ws, col.name).whereEqualTo("ownerUid", user.uid)
+                    col.name == "users" && currentAppRole in setOf("MANAGER", "TREASURER", "AUDITOR") ->
+                        itemsRef(ws, col.name)
+                    else -> itemsRef(ws, col.name).whereIn("wellId", wells.take(10))
+                }
+                val snapshot = query.get(Source.SERVER).awaitTask()
+                val upserts = LinkedHashMap<String, String>()
+                snapshot.documents.forEach { doc ->
+                    val key = doc.getString("key") ?: return@forEach
+                    val raw = doc.getString("json") ?: return@forEach
+                    upserts[key] = raw
+                }
+                if (upserts.isNotEmpty()) {
+                    val applied = repo.applyRemote { state -> col.applyRemote(state, upserts, emptySet(), json) }
+                    check(applied) { "تعذر تطبيق بيانات القسم ${col.name} محلياً" }
+                }
+            }
+            _status.update { it.copy(lastSyncAt = nowMillis(), error = null, lastErrorDetail = null, notice = "تم جلب أحدث البيانات المصرح بها من السحابة") }
+            null
+        } catch (err: Throwable) {
+            val message = firestoreError(err)
+            _status.update { it.copy(error = message, lastErrorDetail = message) }
+            message
+        }
+    }
+
     /** إعادة محاولة دفع جميع التعديلات المعلقة أو الفاشلة من صندوق الصادر يدوياً. */
     suspend fun retryPendingSync(): String? = guardAvailable {
         val (user, authErr) = refreshVerifiedUser()
@@ -570,6 +619,30 @@ class CloudSyncEngine(
         }
         if (!fullWellAccess && currentAllowedWells.isNotEmpty() && targetWell !in currentAllowedWells) {
             return@guardAvailable "لا يمكنك إصدار دعوة لبئر خارج نطاق آبارك المصرّح بها"
+        }
+
+        val orgDoc = runCatching {
+            itemsRef(ws, "organizations").document(cloudDocId(inv.orgId)).get(Source.SERVER).awaitTask()
+        }.getOrElse { return@guardAvailable "تعذر التحقق من المؤسسة في السحابة: ${firestoreError(it)}" }
+        if (!orgDoc.exists()) return@guardAvailable "لا يمكن نشر الدعوة: المؤسسة غير موجودة في السحابة بعد"
+        val orgRaw = orgDoc.getString("json")
+            ?: return@guardAvailable "لا يمكن نشر الدعوة: بيانات المؤسسة السحابية غير مكتملة"
+        val cloudOrg = runCatching { json.decodeFromString(Organization.serializer(), orgRaw) }.getOrElse {
+            return@guardAvailable "تعذر قراءة بيانات المؤسسة المحفوظة في السحابة"
+        }
+        if (cloudOrg.id != inv.orgId) return@guardAvailable "المؤسسة السحابية لا تطابق المؤسسة المرتبطة بالدعوة"
+
+        val wellDoc = runCatching {
+            itemsRef(ws, "wells").document(cloudDocId(targetWell)).get(Source.SERVER).awaitTask()
+        }.getOrElse { return@guardAvailable "تعذر التحقق من البئر في السحابة: ${firestoreError(it)}" }
+        if (!wellDoc.exists()) return@guardAvailable "لا يمكن نشر الدعوة: البئر غير موجود في السحابة بعد؛ أعد مزامنة بيانات البئر"
+        val wellRaw = wellDoc.getString("json")
+            ?: return@guardAvailable "لا يمكن نشر الدعوة: بيانات البئر السحابية غير مكتملة"
+        val cloudWell = runCatching { json.decodeFromString(Well.serializer(), wellRaw) }.getOrElse {
+            return@guardAvailable "تعذر قراءة بيانات البئر المحفوظة في السحابة"
+        }
+        if (cloudWell.id != targetWell || cloudWell.orgId != inv.orgId) {
+            return@guardAvailable "البئر الموجود في السحابة لا يطابق المؤسسة والبئر المحددين في الدعوة"
         }
 
         val codeHash = inv.codeHash.ifBlank { InviteLinks.codeHash(inv.code) }
@@ -823,6 +896,33 @@ class CloudSyncEngine(
         val atomicOwnerUid = preview.workspaceOwnerUid.trim()
         val initialWsName = preview.workspaceName.ifBlank { "منظومة المياه" }
 
+        // لا نقبل الدعوة ولا ننشئ العضوية قبل التأكد من وجود بذور المؤسسة والبئر على الخادم.
+        val orgDoc = runCatching {
+            itemsRef(ws, "organizations").document(cloudDocId(preview.orgId)).get(Source.SERVER).awaitTask()
+        }.getOrElse { return null to "تعذر تحميل المؤسسة من السحابة: ${firestoreError(it)}" }
+        if (!orgDoc.exists()) return null to "لا يمكن قبول الدعوة: المؤسسة المرتبطة بها غير موجودة في السحابة"
+        val orgRaw = orgDoc.getString("json")
+            ?: return null to "بيانات المؤسسة غير مكتملة في السحابة؛ اطلب من المطوّر مزامنة المؤسسة"
+        val orgSeed = runCatching { json.decodeFromString(Organization.serializer(), orgRaw) }.getOrElse {
+            return null to "تعذر قراءة بيانات المؤسسة من السحابة"
+        }
+        if (orgSeed.id != preview.orgId) return null to "معرّف المؤسسة في السحابة لا يطابق الدعوة"
+
+        val wellId = preview.wellId?.trim().orEmpty()
+        if (wellId.isBlank() || wellId == "*") return null to "الدعوة لا تشير إلى بئر صالح"
+        val wellDoc = runCatching {
+            itemsRef(ws, "wells").document(cloudDocId(wellId)).get(Source.SERVER).awaitTask()
+        }.getOrElse { return null to "تعذر تحميل البئر من السحابة: ${firestoreError(it)}" }
+        if (!wellDoc.exists()) return null to "لا يمكن قبول الدعوة: البئر غير موجود في السحابة؛ اطلب إعادة مزامنة البئر"
+        val wellRaw = wellDoc.getString("json")
+            ?: return null to "بيانات البئر غير مكتملة في السحابة؛ اطلب من المطوّر مزامنة البئر"
+        val wellSeed = runCatching { json.decodeFromString(Well.serializer(), wellRaw) }.getOrElse {
+            return null to "تعذر قراءة بيانات البئر من السحابة"
+        }
+        if (wellSeed.id != wellId || wellSeed.orgId != preview.orgId) {
+            return null to "البئر المحفوظ في السحابة لا يطابق المؤسسة المرتبطة بالدعوة"
+        }
+
         val txErr = runCatching {
             db().runTransaction { tx ->
                 val snap = tx.get(lookupRef)
@@ -910,18 +1010,7 @@ class CloudSyncEngine(
             }
         }
 
-        val orgSeed = runCatching {
-            val doc = itemsRef(ws, "organizations").document(cloudDocId(preview.orgId)).get(Source.SERVER).awaitTask()
-            doc.getString("json")?.let { raw -> json.decodeFromString(Organization.serializer(), raw) }
-        }.getOrNull()
-        val wellSeed = preview.wellId?.let { wid ->
-            runCatching {
-                val doc = itemsRef(ws, "wells").document(cloudDocId(wid)).get(Source.SERVER).awaitTask()
-                doc.getString("json")?.let { raw -> json.decodeFromString(Well.serializer(), raw) }
-            }.getOrNull()
-        }
-
-        val parsedInput = InviteLinks.parseInviteTokenFromInput(tokenOrCodeRaw)
+remove nullable seed        val parsedInput = InviteLinks.parseInviteTokenFromInput(tokenOrCodeRaw)
         val now = nowMillis()
         val inv = Invitation(
             id = preview.inviteId,
@@ -951,21 +1040,56 @@ class CloudSyncEngine(
         return RemoteAcceptedInviteResult(inv, orgSeed, wellSeed, user.uid, normalizedPhone) to null
     }
 
-    private fun pushCollectionSubset(ws: String, collectionName: String, keys: List<String>) {
-        val col = byName[collectionName] ?: return
+    /**
+     * رفع مجموعة محددة بشكل متزامن مع المستدعي. لا ترجع الدالة نجاحاً قبل تأكيد
+     * commit ثم قراءة المستندات من الخادم نفسه؛ وهذا يمنع نشر دعوة لبئر لم يصل بعد.
+     */
+    private suspend fun pushCollectionSubset(
+        ws: String,
+        collectionName: String,
+        keys: List<String>
+    ): String? {
+        val col = byName[collectionName] ?: return "قسم البيانات غير معروف: $collectionName"
+        val uid = auth().currentUser?.uid ?: return "انتهت جلسة Firebase؛ سجّل الدخول ثم أعد المحاولة"
         val state = repo.state.value
         val upserts = LinkedHashMap<String, CloudRecord>()
-        keys.forEach { k ->
-            col.encodeRecord(state, k, json)?.let { rec -> upserts[k] = rec }
+        keys.distinct().forEach { key ->
+            val record = col.encodeRecord(state, key, json)
+                ?: return "تعذر تجهيز سجل $key للرفع إلى السحابة"
+            if (containsCredentialLeak(record.json)) return "تم إيقاف رفع سجل يحتوي على بيانات اعتماد غير مسموح بها"
+            upserts[key] = record
         }
-        if (upserts.isEmpty()) return
-        worker.execute {
-            upserts.keys.forEach { k -> dirty += tag(collectionName, k) }
-            persistDirty()
-            if (auth().currentUser != null) {
-                push(ws, listOf(CollectionDelta(collectionName, upserts, emptyList())))
+        if (upserts.isEmpty()) return "لا توجد بيانات محلية لرفعها في قسم $collectionName"
+
+        return runCatching {
+            val batch = db().batch()
+            upserts.forEach { (key, record) ->
+                val ref = itemsRef(ws, collectionName).document(cloudDocId(key))
+                batch.set(
+                    ref,
+                    mapOf(
+                        "key" to key,
+                        "wellId" to record.wellId,
+                        "ownerUid" to record.ownerUid,
+                        "meta" to record.meta,
+                        "json" to record.json,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedBy" to uid,
+                        "deviceId" to runCatching { deviceId() }.getOrDefault("")
+                    )
+                )
             }
-        }
+            batch.commit().awaitTask()
+            upserts.forEach { (key, expected) ->
+                val serverDoc = itemsRef(ws, collectionName)
+                    .document(cloudDocId(key)).get(Source.SERVER).awaitTask()
+                check(serverDoc.exists()) { "لم يؤكد الخادم حفظ السجل $key" }
+                check(serverDoc.getString("key") == key && serverDoc.getString("json") == expected.json) {
+                    "بيانات السجل $key لم تتطابق مع البيانات المرفوعة"
+                }
+            }
+            null
+        }.getOrElse { firestoreError(it) }
     }
 
     suspend fun joinWorkspace(idRaw: String): String? = guardAvailable {
