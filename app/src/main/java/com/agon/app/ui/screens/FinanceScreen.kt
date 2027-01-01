@@ -272,14 +272,14 @@ private fun BeneficiaryDebtCollectionTab(vm: AppViewModel) {
         receiptNo.isNotBlank() && preview.sumOf { it.second } == amount && !saving
 
     AppCard {
-        SectionTitle("تحصيل مديونية المستفيد", Icons.Default.ReceiptLong)
+        SectionTitle("تحصيل مديونية المستفيد", Icons.Default.Receipt)
         Text("ابحث عن المستفيد لعرض جميع سنداته غير المسددة في البئر الحالي. يوزّع النظام الدفعة على أقدم سند أولاً، ثم يعرض التوزيع قبل الاعتماد.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         DataSearchField(query, { query = it; selectedBeneficiaryId = null; amountText = ""; message = null },
             "ابحث باسم المستفيد أو رقم الهاتف")
         if (selected == null) {
             if (beneficiaries.isEmpty()) {
-                EmptyState("لا يوجد مستفيد مطابق في البئر الحالي.", Icons.Default.PersonSearch)
+                EmptyState("لا يوجد مستفيد مطابق في البئر الحالي.", Icons.Default.Person)
             } else {
                 beneficiaries.take(30).forEach { beneficiary ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
