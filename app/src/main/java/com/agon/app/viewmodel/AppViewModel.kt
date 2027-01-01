@@ -1002,8 +1002,11 @@ class AppViewModel @JvmOverloads constructor(
             return Result.failure(IllegalStateException("الخصم يجب أن يكون أقل من إجمالي السند"))
         }
         val netAmount = (rawTotal - discount).coerceAtLeast(0L)
+        // النقدي والجزئي يسجلان المبلغ الذي أدخله أمين الصندوق قبل الاعتماد.
+        // ترك الحقل فارغاً في استدعاءات API القديمة يحافظ على توافق الاختبارات والعملاء السابقين؛
+        // واجهة إنشاء السند تتحقق من إدخال المبلغ صراحةً قبل استدعاء هذه الدالة.
         val initialPaid = when (method) {
-            PaymentMethod.CASH -> netAmount
+            PaymentMethod.CASH -> if (partialPaidText.isBlank()) netAmount else parseMoney(partialPaidText)
             PaymentMethod.DEFERRED -> 0L
             PaymentMethod.PARTIAL -> parseMoney(partialPaidText)
         }
