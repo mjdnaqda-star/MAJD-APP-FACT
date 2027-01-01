@@ -452,7 +452,7 @@ class CloudSyncAndAuthTest {
             type = VoucherType.WATER,
             beneficiaryId = "B-BEN",
             beneficiaryName = "مستفيد الاختبار",
-            method = PaymentMethod.CASH,
+            method = PaymentMethod.DEFERRED,
             qtyText = "2"
         )
         assertTrue(voucherRes.isSuccess)
@@ -632,7 +632,7 @@ class CloudSyncAndAuthTest {
         repoA.mutate { seededTestState() }
         val vmA = AppViewModel(app, repoA)
         assertNull(vmA.login("0500000003", "123456"))
-        val resA = vmA.createAndApproveWaterVoucher(VoucherType.WATER, "B-BEN", "مستفيد الاختبار", PaymentMethod.CASH, "1")
+        val resA = vmA.createAndApproveWaterVoucher(VoucherType.WATER, "B-BEN", "مستفيد الاختبار", PaymentMethod.DEFERRED, "1")
         assertTrue(resA.isSuccess)
         val vA = resA.getOrThrow()
         assertNull(vmA.recordPayment(vA.id, "B-BEN", null, null, null, "250", "دفعة جهاز A"))
@@ -1049,7 +1049,7 @@ class CloudSyncAndAuthTest {
         assertEquals(Role.TREASURER, vmStf.role)
         val ben = vmStf.beneficiaries().single()
         val voucherRes = vmStf.createAndApproveWaterVoucher(
-            VoucherType.WATER, ben.id, ben.name, PaymentMethod.CASH, "3"
+            VoucherType.WATER, ben.id, ben.name, PaymentMethod.DEFERRED, "3"
         )
         assertTrue(voucherRes.isSuccess)
         val voucher = voucherRes.getOrThrow()
