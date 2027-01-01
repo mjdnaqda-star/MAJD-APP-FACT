@@ -44,6 +44,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var qty by remember { mutableStateOf("1") }
     var notes by remember { mutableStateOf("") }
     var classification by remember { mutableStateOf(VoucherClassification.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var assignFor by remember { mutableStateOf<String?>(null) }
@@ -60,7 +61,10 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var collectorId by remember { mutableStateOf<String?>(null) }
     val well = vm.currentWell
     val bens = vm.beneficiaries()
-    val list = vm.classifyVisibleVouchers(classification).sortedByDescending { it.createdAt }
+    val list = vm.classifyVisibleVouchers(classification).filter { v ->
+        searchQuery.isBlank() || listOf(v.number, v.beneficiaryName, v.supplierName, v.createdByName, v.notes, v.type.label(), v.status.label())
+            .any { it.contains(searchQuery.trim(), ignoreCase = true) }
+    }.sortedByDescending { it.createdAt }
     val invSummary = remember(s, classification) { vm.voucherInventorySummary() }
     var linkedBaseId by remember { mutableStateOf<String?>(null) }
     val approvedWaterVouchers = vm.waterVouchers().filter {
@@ -99,6 +103,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 InfoRow("إجمالي الصرف / المشتريات", "${moneyWithCurrency(invSummary.disbursementTotal, c)} / ${moneyWithCurrency(invSummary.purchaseTotal, c)}")
             }
         }
+        DataSearchField(searchQuery, { searchQuery = it }, "ابحث برقم السند أو اسم المستفيد أو الطرف أو الحالة")
         SectionTitle("السندات (${list.size})", Icons.Default.Receipt)
         if (list.isEmpty()) EmptyState("لا توجد سندات في نطاق صلاحيتك.", Icons.Default.Receipt)
         list.forEach { v ->
@@ -672,7 +677,8 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var eqNote by remember { mutableStateOf("") }
     var remainingFor by remember { mutableStateOf<String?>(null) }
     var remainingNote by remember { mutableStateOf("") }
-    val pumpable = vm.pumpableVouchers()
+    var searchQuery by remember { mutableStateOf("") }
+    val pumpable = vm.pumpableVouchers().filter { v -> searchQuery.isBlank() || listOf(v.number, v.beneficiaryName, v.createdByName).any { it.contains(searchQuery.trim(), true) } }
     val running = vm.runningSessions()
     val locked = vm.visibleVouchers().filter { it.pumpingLocked }
     val preselectedVoucherId by vm.selectedPumpingVoucherId.collectAsState()
@@ -698,6 +704,7 @@ fun PumpingScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     ) {
         if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 
+        DataSearchField(searchQuery, { searchQuery = it }, "ابحث برقم السند أو اسم المستفيد")
         AppCard {
             SectionTitle("السندات الجاهزة للضخ (${pumpable.size})", Icons.Default.Assignment)
             if (pumpable.isEmpty()) EmptyState("لا توجد سندات معتمدة جاهزة للضخ حالياً.", Icons.Default.Assignment)
@@ -960,7 +967,8 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
     var note by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
-    val candidates = vm.readyForDeliveryVouchers()
+    var searchQuery by remember { mutableStateOf("") }
+    val candidates = vm.readyForDeliveryVouchers().filter { v -> searchQuery.isBlank() || listOf(v.number, v.beneficiaryName, v.createdByName).any { it.contains(searchQuery.trim(), true) } }
     val deliverable = candidates.filter { it.pumpedQty > it.deliveredQty }
     FormScreen(
         "التوزيع والتسليم",
@@ -972,6 +980,7 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
             ) { Icon(Icons.Default.Add, contentDescription = "تسجيل دفعة تسليم") }
         }
     ) {
+        DataSearchField(searchQuery, { searchQuery = it }, "ابحث برقم السند أو اسم المستفيد")
         AppCard {
             SectionTitle("السندات والعمليات الجاهزة للتوزيع (${candidates.size})", Icons.Default.Assignment)
             if (candidates.isEmpty()) {
@@ -1009,7 +1018,9 @@ fun DeliveryScreen(vm: AppViewModel, onNavigate: (String) -> Unit = {}) {
             }
         }
         SectionTitle("سجلات التسليم", Icons.Default.History)
-        val ds = s.deliveries.filter { it.wellId == vm.wellId }.sortedByDescending { it.deliveredAt }
+        val ds = s.deliveries.filter { d ->
+            d.wellId == vm.wellId && (searchQuery.isBlank() || listOf(d.number, d.responsible, d.note, s.vouchers.firstOrNull { it.id == d.voucherId }?.number.orEmpty()).any { it.contains(searchQuery.trim(), true) })
+        }.sortedByDescending { it.deliveredAt }
         if (ds.isEmpty()) EmptyState("لا توجد سندات تسليم.", Icons.Default.LocalShipping)
         ds.forEach { d ->
             val v = s.vouchers.firstOrNull { it.id == d.voucherId }
