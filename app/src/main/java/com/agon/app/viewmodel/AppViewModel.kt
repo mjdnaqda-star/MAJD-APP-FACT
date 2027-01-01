@@ -2132,6 +2132,12 @@ class AppViewModel @JvmOverloads constructor(
         if (parsed.organizations.any { it.id.isBlank() } || parsed.wells.any { it.id.isBlank() }) {
             return "الملف يحتوي على مؤسسة أو بئر بمعرّف غير صالح"
         }
+        if (role == Role.MANAGER) {
+            val activeWell = wellId ?: return "لا يوجد بئر نشط للاستيراد"
+            if (parsed.wells.map { it.id }.distinct() != listOf(activeWell) || state.value.wells.any { it.id != activeWell }) {
+                return "استيراد المدير مسموح فقط لنسخة تخص بئره وحده؛ لحماية بيانات الآبار الأخرى استخدم المطوّر للاستيراد المركزي"
+            }
+        }
         val safeImported = parsed.copy(session = null)
         val normalizedImport = kotlinx.serialization.json.Json { encodeDefaults = true }
             .encodeToString(AppState.serializer(), safeImported)
