@@ -1,24 +1,5 @@
 package com.agon.app.ui.screens
 
-@Composable
-fun DataSearchField(value: String, onValueChange: (String) -> Unit, placeholder: String = "ابحث في السجلات") {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth().testTag("field_global_data_search"),
-        singleLine = true,
-        placeholder = { Text(placeholder) },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "بحث") },
-        trailingIcon = {
-            if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) {
-                Icon(Icons.Default.Close, contentDescription = "مسح البحث")
-            }
-        },
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search)
-    )
-}
-
-
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -47,6 +28,24 @@ import com.agon.app.ui.components.*
 import com.agon.app.ui.theme.Success
 import com.agon.app.ui.theme.Warning
 import com.agon.app.viewmodel.AppViewModel
+
+@Composable
+fun DataSearchField(value: String, onValueChange: (String) -> Unit, placeholder: String = "ابحث في السجلات") {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth().testTag("field_global_data_search"),
+        singleLine = true,
+        placeholder = { Text(placeholder) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = "بحث") },
+        trailingIcon = {
+            if (value.isNotEmpty()) IconButton(onClick = { onValueChange("") }) {
+                Icon(Icons.Default.Close, contentDescription = "مسح البحث")
+            }
+        },
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search)
+    )
+}
 
 /* =============================== الرئيسية ================================== */
 @Composable
