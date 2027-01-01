@@ -926,7 +926,20 @@ class CloudSyncEngine(
 
         val txErr = runCatching {
             db().runTransaction { tx ->
+                // أعد فحص المؤسسة والبئر داخل المعاملة نفسها لمنع حذفهما بين التحقق والقبول.
+                val orgInTransaction = tx.get(itemsRef(ws, "organizations").document(cloudDocId(preview.orgId)))
+                val wellInTransaction = tx.get(itemsRef(ws, "wells").document(cloudDocId(wellId)))
                 val snap = tx.get(lookupRef)
+                if (!orgInTransaction.exists() || !wellInTransaction.exists()) {
+                    throw IllegalStateException("تعذر قبول الدعوة لأن المؤسسة أو البئر لم يعد موجوداً في السحابة")
+                }
+                val transactionWellJson = wellInTransaction.getString("json").orEmpty()
+                val transactionWell = runCatching {
+                    json.decodeFromString(Well.serializer(), transactionWellJson)
+                }.getOrNull()
+                if (transactionWell?.id != wellId || transactionWell.orgId != preview.orgId) {
+                    throw IllegalStateException("بيانات البئر تغيرت أو لم تعد تطابق المؤسسة المرتبطة بالدعوة")
+                }
                 val status = snap.getString("status").orEmpty()
                 val expiresAt = snap.getLong("expiresAtMs") ?: 0L
                 val attempts = (snap.getLong("failedAttempts") ?: 0L).toInt()
