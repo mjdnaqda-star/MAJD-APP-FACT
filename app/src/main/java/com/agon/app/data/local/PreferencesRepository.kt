@@ -54,6 +54,7 @@ class PreferencesRepository(private val context: Context) {
         val REMOTE_SYNC_CONFIGURED = booleanPreferencesKey("pref_remote_sync_configured")
         val MIGRATED_TO_ROOM_V1 = booleanPreferencesKey("pref_migrated_to_room_v1")
         val MIGRATION_VERIFIED_AT = longPreferencesKey("pref_migration_verified_at")
+        val LAST_LOGIN_ID = stringPreferencesKey("pref_last_login_id")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.waterPreferencesDataStore.data.map { prefs ->
@@ -61,6 +62,16 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun getPreferences(): AppPreferences = decodePreferences(context.waterPreferencesDataStore.data.first())
+
+    /** Store only the last successfully used login identifier; never store a password. */
+    suspend fun saveLastLoginId(loginId: String) {
+        val value = loginId.trim().take(80)
+        if (value.isBlank()) return
+        context.waterPreferencesDataStore.edit { prefs -> prefs[Keys.LAST_LOGIN_ID] = value }
+    }
+
+    suspend fun getLastLoginId(): String =
+        context.waterPreferencesDataStore.data.first()[Keys.LAST_LOGIN_ID].orEmpty()
 
     suspend fun isMigratedToRoom(): Boolean =
         context.waterPreferencesDataStore.data.first()[Keys.MIGRATED_TO_ROOM_V1] == true
