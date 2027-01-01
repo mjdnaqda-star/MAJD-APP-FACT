@@ -50,6 +50,18 @@ class AppViewModel @JvmOverloads constructor(
     val currentDeviceId: String by lazy { SecurityManager.getOrCreateDeviceToken(app.applicationContext) }
     val currentDeviceLabel: String by lazy { SecurityManager.deviceLabel() }
 
+    fun loadRememberedLoginId(onLoaded: (String) -> Unit) {
+        viewModelScope.launch {
+            onLoaded(runCatching { repo.preferencesRepository.getLastLoginId() }.getOrDefault(""))
+        }
+    }
+
+    fun rememberSuccessfulLoginId(loginId: String) {
+        viewModelScope.launch {
+            runCatching { repo.preferencesRepository.saveLastLoginId(loginId) }
+        }
+    }
+
     private val cloud = CloudSyncEngine(app.applicationContext, repo) { currentDeviceId }
     val cloudStatus: StateFlow<CloudSyncStatus> = cloud.status
 
