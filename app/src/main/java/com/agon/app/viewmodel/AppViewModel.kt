@@ -2072,15 +2072,58 @@ class AppViewModel @JvmOverloads constructor(
 
     /** تصدير كامل لحالة قاعدة بيانات التطبيق بصيغة JSON — للمطوّر فقط. */
     fun exportDatabaseSnapshot(): String? {
-        if (role != Role.DEVELOPER) return null
-        val safeSnapshot = state.value.copy(session = null, backups = emptyList())
+        val current = state.value
+        val activeRole = role ?: return null
+        val wid = wellId
+        val snapshot = if (activeRole == Role.DEVELOPER) current else {
+            if (wid.isNullOrBlank()) return null
+            val memberships = current.memberships.filter { it.wellId == wid }
+            val userIds = memberships.map { it.userId }.toSet() + (session?.userId ?: "")
+            current.copy(
+                session = null, backups = emptyList(),
+                organizations = current.organizations.filter { org -> current.wells.any { it.id == wid && it.organizationId == org.id } },
+                wells = current.wells.filter { it.id == wid },
+                users = current.users.filter { it.id in userIds }, memberships = memberships,
+                invitations = current.invitations.filter { it.wellId == wid },
+                beneficiaries = current.beneficiaries.filter { it.wellId == wid },
+                vouchers = current.vouchers.filter { it.wellId == wid },
+                payments = current.payments.filter { it.wellId == wid },
+                pumpingSessions = current.pumpingSessions.filter { it.wellId == wid },
+                deliveries = current.deliveries.filter { it.wellId == wid },
+                expenses = current.expenses.filter { it.wellId == wid },
+                purchases = current.purchases.filter { it.wellId == wid },
+                stockMovements = current.stockMovements.filter { it.wellId == wid },
+                shifts = current.shifts.filter { it.wellId == wid },
+                notifications = current.notifications.filter { it.wellId == wid },
+                audit = current.audit.filter { it.wellId == wid },
+                auditNotes = current.auditNotes.filter { it.wellId == wid },
+                maintenanceRecords = current.maintenanceRecords.filter { it.wellId == wid },
+                deposits = current.deposits.filter { it.wellId == wid },
+                accountingEntries = current.accountingEntries.filter { it.wellId == wid },
+                invoices = current.invoices.filter { it.wellId == wid },
+                statements = current.statements.filter { it.wellId == wid },
+                supplyOrders = current.supplyOrders.filter { it.wellId == wid },
+                pettyCashFunds = current.pettyCashFunds.filter { it.wellId == wid },
+                pettyCashMovements = current.pettyCashMovements.filter { it.wellId == wid },
+                meterReadings = current.meterReadings.filter { it.wellId == wid },
+                equipmentStatuses = current.equipmentStatuses.filter { it.wellId == wid },
+                operationReports = current.operationReports.filter { it.wellId == wid },
+                auditReports = current.auditReports.filter { it.wellId == wid },
+                pettyCashRequests = current.pettyCashRequests.filter { it.wellId == wid },
+                beneficiaryRegistrations = current.beneficiaryRegistrations.filter { it.wellId == wid },
+                deviceChangeRequests = current.deviceChangeRequests.filter { it.wellId == wid },
+                waterRequests = current.waterRequests.filter { it.wellId == wid },
+                syncQueue = emptyList(), trustedDevices = current.trustedDevices.filter { it.userId in userIds }
+            )
+        }
+        val safeSnapshot = snapshot.copy(session = null, backups = emptyList())
         return kotlinx.serialization.json.Json { encodeDefaults = true; prettyPrint = true }
             .encodeToString(AppState.serializer(), safeSnapshot)
     }
 
     /** استيراد نسخة JSON بعد التحقق منها، مع أخذ نسخة رجوع قبل الاستبدال. */
     fun importDatabaseSnapshot(raw: String): String? {
-        if (role != Role.DEVELOPER) return "استيراد قاعدة البيانات للمطوّر فقط"
+        if (role != Role.DEVELOPER && role != Role.MANAGER) return "استيراد قاعدة البيانات متاح للمطوّر والمدير فقط"
         if (raw.isBlank() || raw.length > 50_000_000) return "الملف فارغ أو حجمه أكبر من الحد المسموح"
         val parsed = runCatching {
             kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
