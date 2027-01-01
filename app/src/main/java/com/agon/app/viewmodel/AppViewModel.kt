@@ -1279,23 +1279,38 @@ class AppViewModel @JvmOverloads constructor(
 
     /** تسوية المتبقي أو الدين عبر سند قبض مستقل — لا يتجاوز المتبقي ولا يسجّل تحصيلاً وهمياً. */
     fun payRemainingVoucher(id: String, amountText: String): String? {
-        val v = voucher(id) ?: return "السند غير موجود"
-        guard(Res.FUND, Cap.COLLECT, v.wellId)?.let { return it }
+        val wid = wellId ?: return "اختر البئر"
+        guard(Res.FUND, Cap.COLLECT, wid)?.let { return it }
         if (!(can(Perm.PAY_REMAINING) || can(Perm.COLLECT))) return "تسوية المتبقي لأمين الصندوق المخول فقط"
-        if (v.status != VoucherStatus.APPROVED && v.status != VoucherStatus.EXECUTED) return "التحصيل اللاحق متاح للسند المعتمد فقط"
-        if (v.remaining <= 0) return "لا يوجد متبقي على هذا السند"
-        val receiptNo = "${v.number}-R${state.value.payments.count { it.voucherId == id } + 1}"
-        val outcome = ReceiptExecution.apply(
-            state.value, v.wellId, state.value.actor(), id, v.beneficiaryId,
-            parseMoney(amountText), receiptNo, nowMillis()
-        )
-        if (outcome is ReceiptOutcome.Denied) return outcome.reason
-        val next = (outcome as ReceiptOutcome.Success).state
-        val ok = repo.transactGuarded(ReceiptExecution.receiptKey(receiptNo), state.value.actor(),
-            Res.FUND, Cap.COLLECT, v.wellId) { next }
-        return if (ok) null else "تم تسجيل هذا الإيصال مسبقاً"
+        val amount = parseMoney(amountText)
+        if (amount <= 0L) return "أدخل مبلغاً صحيحاً"
+        val actor = state.value.actor()
+        var failure: String? = null
+        repo.mutate { current ->
+            val v = current.vouchers.firstOrNull { it.id == id && it.wellId == wid }
+            if (v == null) {
+                failure = "السند غير موجود"
+                current
+            } else if (v.status !in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED)) {
+                failure = "التحصيل اللاحق متاح للسند المعتمد فقط"
+                current
+            } else if (v.remaining <= 0L) {
+                failure = "لا يوجد متبقي على هذا السند"
+                current
+            } else {
+                val receiptNo = v.number + "-R" + (current.payments.count { it.voucherId == id } + 1)
+                val outcome = ReceiptExecution.apply(
+                    current, wid, actor, id, v.beneficiaryId, amount, receiptNo, nowMillis()
+                )
+                if (outcome is ReceiptOutcome.Success) outcome.state
+                else {
+                    failure = (outcome as ReceiptOutcome.Denied).reason
+                    current
+                }
+            }
+        }
+        return failure ?: repo.lastStorageError.value
     }
-
 
     /** تحصيل مديونية مستفيد واحدة وتوزيعها على أقدم سنداته أولاً. */
     fun collectBeneficiaryDebt(beneficiaryId: String, amountText: String, receiptNo: String): String? {
@@ -1307,20 +1322,20 @@ class AppViewModel @JvmOverloads constructor(
         val normalizedReceipt = receiptNo.trim()
         if (normalizedReceipt.isBlank()) return "أدخل رقم إيصال التحصيل"
         val actor = state.value.actor()
-        val key = ReceiptExecution.receiptKey(normalizedReceipt)
-        val ok = repo.transactGuarded(key, actor, Res.FUND, Cap.COLLECT, wid) { current ->
+        var failure: String? = null
+        repo.mutate { current ->
             val outcome = ReceiptExecution.applyAcrossBeneficiary(
-                current, wid, current.actor(), beneficiaryId, amount, normalizedReceipt, nowMillis()
+                current, wid, actor, beneficiaryId, amount, normalizedReceipt, nowMillis()
             )
-            if (outcome is ReceiptOutcome.Success) outcome.state else current
+            if (outcome is ReceiptOutcome.Success) outcome.state
+            else {
+                failure = (outcome as ReceiptOutcome.Denied).reason
+                current
+            }
         }
-        if (!ok) return "تعذر اعتماد التحصيل: قد تكون الأرصدة تغيرت أو استُخدم رقم الإيصال مسبقاً"
-        val committed = repo.state.value
-        val found = committed.payments.any {
-            it.wellId == wid && it.receiptNo == normalizedReceipt && it.beneficiaryId == beneficiaryId
-        }
-        return if (found) null else "رُفض التحصيل بسبب تغير الأرصدة أو عدم صلاحية العملية"
+        return failure ?: repo.lastStorageError.value
     }
+
 
     /** تسجيل دفعة عامة: تحديد المستفيد أو السند أو المورد أو عملية الشراء. */
     fun recordPayment(voucherId: String?, beneficiaryId: String?, supplierId: String?, purchaseId: String?, expenseId: String?, amountText: String, note: String): String? {
@@ -2541,13 +2556,18 @@ class AppViewModel @JvmOverloads constructor(
         guard(Res.FUND, Cap.COLLECT)?.let { return it }
         val wid = wellId ?: return "اختر البئر"
         val actor = state.value.actor()
-        val outcome = ReceiptExecution.apply(state.value, wid, actor, voucherId, beneficiaryId,
-            parseMoney(amountText), receiptNo, nowMillis())
-        if (outcome is ReceiptOutcome.Denied) return outcome.reason
-        val next = (outcome as ReceiptOutcome.Success).state
-        val ok = repo.transactGuarded(ReceiptExecution.receiptKey(receiptNo), actor,
-            Res.FUND, Cap.COLLECT, wid) { next }
-        return if (ok) null else "رُفض تسجيل القبض أو سُجّل مسبقاً"
+        var failure: String? = null
+        repo.mutate { current ->
+            val outcome = ReceiptExecution.apply(
+                current, wid, actor, voucherId, beneficiaryId, parseMoney(amountText), receiptNo, nowMillis()
+            )
+            if (outcome is ReceiptOutcome.Success) outcome.state
+            else {
+                failure = (outcome as ReceiptOutcome.Denied).reason
+                current
+            }
+        }
+        return failure ?: repo.lastStorageError.value
     }
 
     /** المحاسب يُعد أمر التوريد؛ المحصّل فقط ينفّذ الإيداع الفعلي. */
