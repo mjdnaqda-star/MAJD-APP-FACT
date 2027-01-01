@@ -240,12 +240,18 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 Text("طريقة الدفع قبل الاعتماد", style = MaterialTheme.typography.labelLarge)
                 ChipSelector(PaymentMethod.entries.map { it.label() }, method.label(), { label -> method = PaymentMethod.entries.first { it.label() == label } })
                 val initialPaidPreview = when (method) {
-                    PaymentMethod.CASH -> netTotal
+                    PaymentMethod.CASH, PaymentMethod.PARTIAL -> parseMoney(partialPaidText)
                     PaymentMethod.DEFERRED -> 0L
-                    PaymentMethod.PARTIAL -> parseMoney(partialPaidText)
                 }
-                if (method == PaymentMethod.PARTIAL) {
-                    AppTextField(partialPaidText, { partialPaidText = it }, "المبلغ المدفوع الآن", keyboardType = KeyboardType.Decimal)
+                if (method != PaymentMethod.DEFERRED) {
+                    AppTextField(
+                        partialPaidText,
+                        { partialPaidText = it },
+                        if (method == PaymentMethod.CASH) "المبلغ المدفوع نقداً (كامل قيمة السند)" else "المبلغ المدفوع الآن (جزئي)",
+                        keyboardType = KeyboardType.Decimal
+                    )
+                } else {
+                    Text("سيُسجل السند ديناً بالكامل دون قبض عند الاعتماد.", style = MaterialTheme.typography.bodySmall)
                 }
                 InfoRow("المدفوع عند الاعتماد", moneyWithCurrency(initialPaidPreview.coerceIn(0L, netTotal), well?.currency ?: Currency.YER))
                 InfoRow("المتبقي بعد الاعتماد", moneyWithCurrency((netTotal - initialPaidPreview).coerceAtLeast(0L), well?.currency ?: Currency.YER))
@@ -255,6 +261,15 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
         },
         confirmButton = {
             Button(onClick = {
+                val calculatedNet = (vm.calculateWaterVoucherTotal(vm.currentWell, qty.toIntOrNull() ?: 0, duration.toIntOrNull() ?: 1) - parseMoney(discount)).coerceAtLeast(0L)
+                if (method == PaymentMethod.CASH && parseMoney(partialPaidText) != calculatedNet) {
+                    msg = "في الدفع النقدي أدخل كامل صافي السند في حقل المبلغ المدفوع."
+                    return@Button
+                }
+                if (method == PaymentMethod.PARTIAL && (parseMoney(partialPaidText) <= 0L || parseMoney(partialPaidText) >= calculatedNet)) {
+                    msg = "في الدفع الجزئي أدخل مبلغاً أكبر من صفر وأقل من صافي السند."
+                    return@Button
+                }
                 val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes, linkedBaseId, partialPaidText)
                 res.onSuccess { v ->
                     beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; partialPaidText = ""; method = PaymentMethod.CASH; notes = ""
