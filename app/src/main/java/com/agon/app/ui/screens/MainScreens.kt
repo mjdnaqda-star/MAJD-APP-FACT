@@ -34,7 +34,6 @@ private fun DatabaseTransferActions(vm: AppViewModel) {
     if (vm.role != Role.DEVELOPER) return
     val context = LocalContext.current
     var pendingImport by remember { mutableStateOf<String?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -59,7 +58,6 @@ private fun DatabaseTransferActions(vm: AppViewModel) {
             }
             if (result.isSuccess) {
                 pendingImport = result.getOrNull()
-                message = null
             } else {
                 vm.showToast("تعذرت قراءة الملف: ${result.exceptionOrNull()?.message ?: "خطأ غير معروف"}")
             }
