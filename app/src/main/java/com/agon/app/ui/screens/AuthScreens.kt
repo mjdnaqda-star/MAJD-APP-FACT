@@ -38,6 +38,9 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
     val blockedUserId by vm.blockedDeviceUserId.collectAsState()
     val blockedReason by vm.blockedDeviceReason.collectAsState()
     val pendingInviteToken by vm.pendingInviteToken.collectAsState()
+    val cloudStatus by vm.cloudStatus.collectAsState()
+    var refreshingCloud by remember { mutableStateOf(false) }
+    var cloudRefreshMessage by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
     var loginId by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -147,6 +150,41 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
                 modifier = Modifier.testTag("btn_login_submit"),
                 enabled = !isLoggingIn,
                 icon = Icons.Default.ArrowForward
+            )
+            SecondaryButton(
+                text = if (refreshingCloud) "جارٍ جلب بيانات السحابة..." else "تحديث بيانات النظام من السحابة",
+                onClick = {
+                    if (!refreshingCloud) {
+                        refreshingCloud = true
+                        cloudRefreshMessage = null
+                        vm.cloudRefreshData { err ->
+                            refreshingCloud = false
+                            cloudRefreshMessage = err ?: "تم جلب أحدث البيانات المصرح بها بنجاح"
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("btn_refresh_cloud_data"),
+                icon = Icons.Default.CloudSync
+            )
+            if (refreshingCloud) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            cloudRefreshMessage?.let { message ->
+                Text(
+                    message,
+                    color = if (message.startsWith("تم جلب")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Text(
+                when (cloudStatus.phase) {
+                    CloudPhase.ONLINE -> "السحابة متصلة — تتم المزامنة تلقائيًا مع العمليات."
+                    CloudPhase.CONNECTING -> "جارٍ الاتصال بالسحابة ومزامنة البيانات."
+                    CloudPhase.SIGNED_OUT -> "يلزم وجود جلسة سحابية موثقة لجلب بيانات مساحة العمل."
+                    else -> "المزامنة التلقائية تعمل بعد ربط الحساب بمساحة العمل."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
             )
         }
         if (blockedUserId != null) {
