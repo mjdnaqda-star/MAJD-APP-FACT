@@ -175,7 +175,7 @@ class AppRepository(
                 }
             }
             _state.value = next
-            if (notify && !resetMode) runCatching { commitObserver?.invoke(previous, next) }
+            if (notify) runCatching { commitObserver?.invoke(previous, next) }
             true
         }.getOrElse { err ->
             _lastStorageError.value = err.message ?: "خطأ في قاعدة البيانات"
