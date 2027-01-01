@@ -960,7 +960,8 @@ class AppViewModel @JvmOverloads constructor(
         durationText: String = "1",
         discountText: String = "0",
         notes: String = "",
-        linkedVoucherId: String? = null
+        linkedVoucherId: String? = null,
+        partialPaidText: String = ""
     ): Result<Voucher> {
         val wid = wellId ?: return Result.failure(IllegalStateException("اختر البئر"))
         val check = checkCreateVoucher(state.value, session?.userId ?: "", role, wid, type)
@@ -1000,6 +1001,18 @@ class AppViewModel @JvmOverloads constructor(
         if (discount < 0L || discount >= rawTotal) {
             return Result.failure(IllegalStateException("الخصم يجب أن يكون أقل من إجمالي السند"))
         }
+        val netAmount = (rawTotal - discount).coerceAtLeast(0L)
+        val initialPaid = when (method) {
+            PaymentMethod.CASH -> netAmount
+            PaymentMethod.DEFERRED -> 0L
+            PaymentMethod.PARTIAL -> parseMoney(partialPaidText)
+        }
+        if (initialPaid < 0L || initialPaid > netAmount) {
+            return Result.failure(IllegalStateException("المبلغ المدفوع يجب أن يكون بين صفر وصافي السند"))
+        }
+        if (method == PaymentMethod.PARTIAL && (initialPaid <= 0L || initialPaid >= netAmount)) {
+            return Result.failure(IllegalStateException("في الدفع الجزئي أدخل مبلغاً أكبر من صفر وأقل من صافي السند"))
+        }
 
         val id = uid("V")
         val now = nowMillis()
@@ -1015,7 +1028,7 @@ class AppViewModel @JvmOverloads constructor(
                 if (well.saleMethod != SaleMethod.QUANTITY) append(" · المدة: $duration")
                 if (notes.isNotBlank()) append(" · ${notes.trim()}")
             }
-            val approvalNote = "اعتماد أمين الصندوق: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)}$baseRef · بلا قبض تلقائي"
+            val approvalNote = "اعتماد أمين الصندوق: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)}$baseRef · المدفوع عند الاعتماد: ${formatMoney(initialPaid)} · المتبقي: ${formatMoney(netAmount - initialPaid)}"
             val execNote = if (linkedBase != null) {
                 "ربط وتحديث السند الأصلي ${linkedBase.number} وإتاحة الزيادة للتشغيل والتوزيع والحسابات"
             } else {
@@ -1024,7 +1037,7 @@ class AppViewModel @JvmOverloads constructor(
             val v = Voucher(
                 id = id, number = no, wellId = wid, orgId = well.orgId, type = type,
                 beneficiaryId = beneficiaryId, beneficiaryName = beneficiaryName.trim(),
-                amount = rawTotal, paidAmount = 0L, discount = discount,
+                amount = rawTotal, paidAmount = initialPaid, discount = discount,
                 currency = well.currency, paymentMethod = method,
                 requestedQty = qty, unit = well.unitName, priceSnapshot = well.pricePerUnit,
                 energy = well.energy, saleMethod = well.saleMethod,
@@ -1047,7 +1060,13 @@ class AppViewModel @JvmOverloads constructor(
                 )
             )
             createdVoucher = v
-            val initialPayment = paymentsOnVoucherCreation(v) // فارغة دائماً: فصل تام عن القبض
+            val initialPayment = if (initialPaid > 0L) listOf(Payment(
+                id = uid("PAY"), number = uid("RC"), wellId = wid, voucherId = id,
+                beneficiaryId = beneficiaryId, amount = initialPaid, currency = well.currency,
+                method = method, kind = PaymentKind.INITIAL, beforeApproval = true,
+                createdBy = actorId, createdByName = actorName, createdAt = now,
+                note = "دفعة عند إنشاء واعتماد سند المياه $no", operationId = "OP-$id"
+            )) else emptyList()
             val rawNext = s.copy(
                 vouchers = (s.vouchers + v).distinctBy { it.id },
                 payments = s.payments + initialPayment,
@@ -1070,7 +1089,7 @@ class AppViewModel @JvmOverloads constructor(
                     entityId = id,
                     wellId = wid,
                     at = now,
-                    details = "$no · المعتمد: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)}$baseRef · ${moneyWithCurrency(rawTotal, well.currency)} · معتمد بلا تحصيل نقدي",
+                    details = "$no · المعتمد: $actorName ($actorId) · تاريخ الاعتماد: ${formatTime(now)}$baseRef · ${moneyWithCurrency(rawTotal, well.currency)} · معتمد · المدفوع ${formatMoney(initialPaid)} · المتبقي ${formatMoney(netAmount - initialPaid)}",
                     actorRole = role?.name,
                     result = "نجاح"
                 )
