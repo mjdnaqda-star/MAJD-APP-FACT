@@ -30,6 +30,84 @@ import com.agon.app.ui.theme.Warning
 import com.agon.app.viewmodel.AppViewModel
 
 @Composable
+private fun DatabaseTransferActions(vm: AppViewModel) {
+    if (vm.role != Role.DEVELOPER) return
+    val context = LocalContext.current
+    var pendingImport by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                val snapshot = vm.exportDatabaseSnapshot()
+                    ?: error("التصدير متاح للمطوّر فقط")
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(snapshot.toByteArray(Charsets.UTF_8))
+                } ?: error("تعذر فتح الملف للكتابة")
+            }
+            vm.showToast(if (result.isSuccess) "تم تصدير قاعدة البيانات بنجاح" else "فشل التصدير: ${result.exceptionOrNull()?.message ?: "خطأ غير معروف"}")
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: error("تعذر قراءة الملف")
+            }
+            if (result.isSuccess) {
+                pendingImport = result.getOrNull()
+                message = null
+            } else {
+                vm.showToast("تعذرت قراءة الملف: ${result.exceptionOrNull()?.message ?: "خطأ غير معروف"}")
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = { exportLauncher.launch("water_database_backup_${System.currentTimeMillis()}.json") },
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(Icons.Default.FileDownload, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("تصدير قاعدة البيانات")
+        }
+        OutlinedButton(
+            onClick = { importLauncher.launch(arrayOf("application/json", "text/json", "application/octet-stream")) },
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(Icons.Default.FileUpload, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("استيراد قاعدة البيانات")
+        }
+    }
+    Text(
+        "الاستيراد يستبدل بيانات التطبيق بالنسخة المختارة بعد التحقق، وينشئ نسخة رجوع تلقائية قبل الاستبدال.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (pendingImport != null) {
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("تأكيد استيراد قاعدة البيانات") },
+            text = { Text("سيتم استبدال البيانات الحالية بمحتوى الملف. أُخذت نسخة رجوع تلقائية قبل الاستبدال. هل تريد المتابعة؟") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val raw = pendingImport
+                    pendingImport = null
+                    vm.showToast(vm.importDatabaseSnapshot(raw ?: "") ?: "تم استيراد قاعدة البيانات بنجاح")
+                }) { Text("تأكيد الاستيراد") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) { Text("إلغاء") }
+            }
+        )
+    }
+}
+
+@Composable
 fun DataSearchField(value: String, onValueChange: (String) -> Unit, placeholder: String = "ابحث في السجلات") {
     OutlinedTextField(
         value = value,
@@ -914,6 +992,7 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 }
             }
             if (s.backups.isEmpty()) Text("لا توجد نسخ رجوع بعد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DatabaseTransferActions(vm)
         }
     }
 }
@@ -1827,6 +1906,7 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                         TextButton(onClick = { vm.showToast(vm.restoreBackup(b.id) ?: "تمت الاستعادة") }) { Text("استعادة") }
                     }
                 }
+                DatabaseTransferActions(vm)
                 SecondaryButton("حذف بيانات الأعمال فقط", { purgeText = ""; showPurgeData = true }, icon = Icons.Default.DeleteSweep)
                 SecondaryButton("إعادة ضبط كاملة للمنصة", { resetText = ""; showReset = true }, icon = Icons.Default.Delete)
             }
