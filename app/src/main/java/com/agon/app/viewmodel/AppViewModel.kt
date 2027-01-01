@@ -1236,30 +1236,47 @@ class AppViewModel @JvmOverloads constructor(
     }
 
     fun modifyVoucher(id: String, newAmountText: String, newNotes: String): String? {
-        val v = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId } ?: return "السند غير موجود"
-        val check = checkModifyVoucher(state.value, v, state.value.actor())
-        if (check is PolicyResult.Denied) {
-            if (v.status != VoucherStatus.PENDING) {
-                repo.mutate { s ->
-                    s.copy(audit = s.audit + audit("محاولة تعديل مباشر على سند معتمد", v.type.label(), id,
-                        "${v.number} · ${check.reason}", v.wellId).copy(result = "مرفوض"))
+        val initial = state.value.vouchers.firstOrNull { it.id == id && it.wellId == wellId }
+            ?: return "السند غير موجود"
+        val initialCheck = checkModifyVoucher(state.value, initial, state.value.actor())
+        if (initialCheck is PolicyResult.Denied) return initialCheck.reason
+        guard(
+            if (initial.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER,
+            Cap.EDIT, initial.wellId
+        )?.let { return it }
+        val amount = parseMoney(newAmountText)
+        if (amount <= 0L) return "أدخل مبلغًا صحيحًا"
+        val now = nowMillis()
+        var failure: String? = null
+        repo.mutate { current ->
+            val latest = current.vouchers.firstOrNull { it.id == id && it.wellId == initial.wellId }
+            if (latest == null) {
+                failure = "السند غير موجود"
+                current
+            } else {
+                // Re-check against the latest state inside the serialized mutation.
+                val check = checkModifyVoucher(current, latest, current.actor())
+                if (check is PolicyResult.Denied) {
+                    failure = check.reason
+                    current.copy(audit = current.audit + audit(
+                        "محاولة تعديل سند بعد الاعتماد", latest.type.label(), id,
+                        "${latest.number} · ${check.reason}", latest.wellId
+                    ).copy(result = "مرفوض"))
+                } else {
+                    current.copy(
+                        vouchers = current.vouchers.map {
+                            if (it.id == id) recordVoucherChange(
+                                it, VoucherAction.MODIFIED, session?.userId ?: "-",
+                                actorName, role, now, it.status,
+                                "من ${formatMoney(it.amount)} إلى ${formatMoney(amount)}"
+                            ).copy(amount = amount, notes = newNotes) else it
+                        },
+                        audit = current.audit + audit("تعديل سند معلق", "سند", id, latest.number, latest.wellId)
+                    )
                 }
             }
-            return check.reason
         }
-        guard(if (v.type.category() == VoucherCategory.WATER_SALE) Res.WATER_VOUCHER else Res.FINANCIAL_VOUCHER, Cap.EDIT, v.wellId)?.let { return it }
-        val amount = parseMoney(newAmountText)
-        if (amount <= 0) return "أدخل مبلغًا صحيحًا"
-        val now = nowMillis()
-        repo.mutate { s ->
-            s.copy(vouchers = s.vouchers.map {
-                if (it.id == id) recordVoucherChange(it, VoucherAction.MODIFIED,
-                    session?.userId ?: "-", actorName, role, now, it.status,
-                    "من ${formatMoney(v.amount)} إلى ${formatMoney(amount)}")
-                    .copy(amount = amount, notes = newNotes) else it
-            }, audit = s.audit + audit("تعديل سند", "سند", id, v.number, v.wellId))
-        }
-        return null
+        return failure ?: repo.lastStorageError.value
     }
 
     fun assignOperator(id: String, operatorId: String): String? {
