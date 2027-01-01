@@ -112,6 +112,7 @@ class DeveloperLoginUiNavigationTest {
             composeRule.onAllNodesWithText("لوحة المطوّر وإدارة المنصة").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("لوحة المطوّر وإدارة المنصة").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn_refresh_cloud_data_role").assertIsDisplayed()
     }
 
     @Test(timeout = 30_000)
