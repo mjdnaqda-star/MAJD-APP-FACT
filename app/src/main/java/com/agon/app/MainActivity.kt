@@ -93,6 +93,7 @@ fun RootApp(vm: AppViewModel) {
     val navBackStack by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStack?.destination?.route ?: Routes.LOGIN
     val session = state.session
+    var refreshingCloud by remember { mutableStateOf(false) }
 
     var unlockedSessionLoginAt by remember { mutableStateOf<Long?>(null) }
     val needsBiometricGate = session != null && state.settings.biometricEnabled && unlockedSessionLoginAt != session.loginAt
@@ -239,6 +240,37 @@ fun RootApp(vm: AppViewModel) {
                         if (session != null) IconButton(onClick = { vm.touchSession(); scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, "القائمة", tint = MaterialTheme.colorScheme.primary) }
                         else Spacer(Modifier.width(8.dp))
                         Text(if (currentRoute == Routes.DASHBOARD && vm.role != Role.DEVELOPER) vm.boardTitle() else (screenDef(currentRoute)?.title ?: "إدارة منظومة المياه"), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                        if (session != null) {
+                            IconButton(
+                                onClick = {
+                                    if (!refreshingCloud) {
+                                        refreshingCloud = true
+                                        vm.cloudRefreshData { err ->
+                                            refreshingCloud = false
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    err ?: "تم تحديث بيانات النظام من السحابة"
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !refreshingCloud
+                            ) {
+                                if (refreshingCloud) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = "تحديث بيانات النظام من السحابة",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
                         if (session != null && vm.canNavigate(Routes.MY_PROFILE)) IconButton(onClick = { go(Routes.MY_PROFILE) }) { Icon(Icons.Default.AccountCircle, "ملفي وحساباتي", tint = MaterialTheme.colorScheme.primary) }
                         if (session != null && vm.canNavigate(Routes.NOTIFICATIONS)) IconButton(onClick = { go(Routes.NOTIFICATIONS) }) { Icon(Icons.Default.Notifications, "الإشعارات", tint = MaterialTheme.colorScheme.primary) }
                     }
