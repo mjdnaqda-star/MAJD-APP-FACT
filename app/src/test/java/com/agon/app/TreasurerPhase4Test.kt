@@ -103,6 +103,50 @@ class TreasurerPhase4Test {
         assertEquals(1, first.state.payments.size)
     }
 
+
+    @Test fun oneBeneficiaryReceiptAllocatesAcrossOldestOutstandingVouchersAtomically() {
+        val first = doc("DEBT-1", VoucherType.WATER, TRS, Role.TREASURER,
+            VoucherStatus.APPROVED, amount = 100000L).copy(createdAt = 100L)
+        val second = doc("DEBT-2", VoucherType.WATER, TRS, Role.TREASURER,
+            VoucherStatus.APPROVED, amount = 80000L).copy(createdAt = 200L)
+        val s = base().copy(vouchers = listOf(first, second))
+        val result = ReceiptExecution.applyAcrossBeneficiary(
+            s, WID, actor(TRS, Role.TREASURER), "B1", 150000L, "COL-150", 300L
+        )
+        assertTrue(result is ReceiptOutcome.Success)
+        val next = (result as ReceiptOutcome.Success).state
+        assertEquals(100000L, next.vouchers.first { it.id == first.id }.paidAmount)
+        assertEquals(50000L, next.vouchers.first { it.id == second.id }.paidAmount)
+        assertEquals(30000L, next.vouchers.first { it.id == second.id }.remaining)
+        assertEquals(1, next.payments.size)
+        assertEquals(150000L, next.payments.single().amount)
+        assertEquals("B1", next.payments.single().beneficiaryId)
+        assertTrue(next.payments.single().note.contains(first.number))
+        assertTrue(next.payments.single().note.contains(second.number))
+        assertEquals(150000L, boxBalanceOf(next, WID))
+        assertTrue(next.executedTransactionIds.contains(ReceiptExecution.receiptKey("COL-150")))
+    }
+
+    @Test fun beneficiaryCollectionRejectsOverpaymentAndDuplicateReceipt() {
+        val first = doc("DEBT-3", VoucherType.WATER, TRS, Role.TREASURER,
+            VoucherStatus.APPROVED, amount = 40000L)
+        val s = base().copy(vouchers = listOf(first))
+        val a = actor(TRS, Role.TREASURER)
+        assertTrue(ReceiptExecution.applyAcrossBeneficiary(
+            s, WID, a, "B1", 50000L, "COL-OVER", 1L
+        ) is ReceiptOutcome.Denied)
+        val accepted = ReceiptExecution.applyAcrossBeneficiary(
+            s, WID, a, "B1", 20000L, "COL-ONCE", 2L
+        )
+        assertTrue(accepted is ReceiptOutcome.Success)
+        val duplicate = ReceiptExecution.applyAcrossBeneficiary(
+            (accepted as ReceiptOutcome.Success).state, WID, a, "B1", 10000L, "COL-ONCE", 3L
+        )
+        assertTrue(duplicate is ReceiptOutcome.Denied)
+        assertEquals(1, accepted.state.payments.size)
+        assertEquals(20000L, accepted.state.vouchers.single().paidAmount)
+    }
+
     // ---------- 3) سند الصرف: بعد الموافقات ومرة واحدة ----------
 
     @Test fun disbursementOnlyAfterBothSignaturesAndOnce() {
