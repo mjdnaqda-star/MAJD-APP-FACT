@@ -1063,7 +1063,13 @@ class CloudSyncEngine(
         }
         if (upserts.isEmpty()) return "لا توجد بيانات محلية لرفعها في قسم $collectionName"
 
-        return runCatching {
+        val delta = CollectionDelta(collectionName, upserts, emptyList())
+        runOnWorker {
+            upserts.keys.forEach { key -> dirty += tag(collectionName, key) }
+            persistDirty()
+            syncRoomOutboxForDeltas(listOf(delta))
+        }
+        val uploadError = runCatching {
             val batch = db().batch()
             upserts.forEach { (key, record) ->
                 val ref = itemsRef(ws, collectionName).document(cloudDocId(key))
@@ -1092,6 +1098,21 @@ class CloudSyncEngine(
             }
             null
         }.getOrElse { firestoreError(it) }
+
+        runOnWorker {
+            val keys = upserts.keys.toSet()
+            if (uploadError == null) {
+                keys.forEach { key -> dirty -= tag(collectionName, key) }
+                persistDirty()
+                markOutboxKeysSynced(keys)
+                updateOutboxCounters()
+            } else {
+                markOutboxKeysFailed(keys, uploadError)
+                updateOutboxCounters()
+                scheduleOutboxRetry(ws)
+            }
+        }
+        return uploadError
     }
 
     suspend fun joinWorkspace(idRaw: String): String? = guardAvailable {
