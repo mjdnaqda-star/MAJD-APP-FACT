@@ -164,7 +164,8 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
                     }
                 },
                 modifier = Modifier.testTag("btn_refresh_cloud_data"),
-                icon = Icons.Default.CloudSync
+                enabled = !refreshingCloud,
+                icon = Icons.Default.Refresh
             )
             if (refreshingCloud) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
