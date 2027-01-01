@@ -153,7 +153,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 if (vm.allowed(Res.TASK, Cap.ASSIGN) && v.type.category() == VoucherCategory.WATER_SALE && v.status == VoucherStatus.APPROVED)
                     SecondaryButton("إسناد مشغّل للتنفيذ", { assignFor = v.id; operatorId = null }, icon = Icons.Default.Engineering)
                 if (vm.allowed(Res.WATER_VOUCHER, Cap.EDIT) && v.type.category() == VoucherCategory.WATER_SALE && v.status == VoucherStatus.PENDING) {
-                    SecondaryButton("تعديل / إلغاء السند", { modifyFor = v.id; modAmount = formatMoney(v.amount); modNotes = v.notes }, icon = Icons.Default.Edit)
+                    SecondaryButton("تعديل السند المعلّق", { modifyFor = v.id; modAmount = formatMoney(v.amount); modNotes = v.notes }, icon = Icons.Default.Edit)
                 }
             }
         }
@@ -190,7 +190,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     }, confirmButton = {
         Button(onClick = { vm.showToast(vm.assignOperator(assignFor!!, operatorId ?: "") ?: "تم الإسناد"); assignFor = null }) { Text("إسناد") }
     }, dismissButton = { TextButton(onClick = { assignFor = null }) { Text("إلغاء") } })
-    if (modifyFor != null) AlertDialog(onDismissRequest = { modifyFor = null }, title = { Text("تعديل أو إلغاء السند") }, text = {
+    if (modifyFor != null) AlertDialog(onDismissRequest = { modifyFor = null }, title = { Text("تعديل السند المعلّق فقط") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppTextField(modAmount, { modAmount = it }, "المبلغ الجديد", keyboardType = KeyboardType.Decimal)
             AppTextField(modNotes, { modNotes = it }, "ملاحظات")
@@ -198,7 +198,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     }, confirmButton = {
         Button(onClick = { vm.showToast(vm.modifyVoucher(modifyFor!!, modAmount, modNotes) ?: "تم التعديل"); modifyFor = null }) { Text("حفظ التعديل") }
     }, dismissButton = {
-        TextButton(onClick = { vm.showToast(vm.cancelVoucher(modifyFor!!, "إلغاء السند المعلق") ?: "تم الإلغاء"); modifyFor = null }) { Text("إلغاء السند") }
+        TextButton(onClick = { vm.showToast(vm.cancelVoucher(modifyFor!!, "إلغاء السند المعلق") ?: "تم الإلغاء"); modifyFor = null }) { Text("إلغاء السند المعلّق") }
     })
     if (showCreateDialog) AlertDialog(
         onDismissRequest = { showCreateDialog = false },
