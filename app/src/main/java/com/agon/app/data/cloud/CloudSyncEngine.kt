@@ -1010,7 +1010,7 @@ class CloudSyncEngine(
             }
         }
 
-remove nullable seed        val parsedInput = InviteLinks.parseInviteTokenFromInput(tokenOrCodeRaw)
+        val parsedInput = InviteLinks.parseInviteTokenFromInput(tokenOrCodeRaw)
         val now = nowMillis()
         val inv = Invitation(
             id = preview.inviteId,
