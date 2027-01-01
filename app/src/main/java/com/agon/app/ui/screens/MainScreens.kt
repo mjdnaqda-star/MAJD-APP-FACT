@@ -90,7 +90,7 @@ private fun DatabaseTransferActions(vm: AppViewModel) {
         AlertDialog(
             onDismissRequest = { pendingImport = null },
             title = { Text("تأكيد استيراد قاعدة البيانات") },
-            text = { Text("سيتم استبدال البيانات الحالية بمحتوى الملف. أُخذت نسخة رجوع تلقائية قبل الاستبدال. هل تريد المتابعة؟") },
+            text = { Text("سيتم استبدال البيانات الحالية بمحتوى الملف، وسيُنشئ النظام نسخة رجوع تلقائية قبل الاستبدال. هل تريد المتابعة؟") },
             confirmButton = {
                 TextButton(onClick = {
                     val raw = pendingImport
