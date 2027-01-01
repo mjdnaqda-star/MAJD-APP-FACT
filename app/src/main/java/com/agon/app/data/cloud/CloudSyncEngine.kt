@@ -897,49 +897,9 @@ class CloudSyncEngine(
         val atomicOwnerUid = preview.workspaceOwnerUid.trim()
         val initialWsName = preview.workspaceName.ifBlank { "منظومة المياه" }
 
-        // لا نقبل الدعوة ولا ننشئ العضوية قبل التأكد من وجود بذور المؤسسة والبئر على الخادم.
-        val orgDoc = runCatching {
-            itemsRef(ws, "organizations").document(cloudDocId(preview.orgId)).get(Source.SERVER).awaitTask()
-        }.getOrElse { return null to "تعذر تحميل المؤسسة من السحابة: ${firestoreError(it)}" }
-        if (!orgDoc.exists()) return null to "لا يمكن قبول الدعوة: المؤسسة المرتبطة بها غير موجودة في السحابة"
-        val orgRaw = orgDoc.getString("json")
-            ?: return null to "بيانات المؤسسة غير مكتملة في السحابة؛ اطلب من المطوّر مزامنة المؤسسة"
-        val orgSeed = runCatching { json.decodeFromString(Organization.serializer(), orgRaw) }.getOrElse {
-            return null to "تعذر قراءة بيانات المؤسسة من السحابة"
-        }
-        if (orgSeed.id != preview.orgId) return null to "معرّف المؤسسة في السحابة لا يطابق الدعوة"
-
-        val wellId = preview.wellId?.trim().orEmpty()
-        if (wellId.isBlank() || wellId == "*") return null to "الدعوة لا تشير إلى بئر صالح"
-        val wellDoc = runCatching {
-            itemsRef(ws, "wells").document(cloudDocId(wellId)).get(Source.SERVER).awaitTask()
-        }.getOrElse { return null to "تعذر تحميل البئر من السحابة: ${firestoreError(it)}" }
-        if (!wellDoc.exists()) return null to "لا يمكن قبول الدعوة: البئر غير موجود في السحابة؛ اطلب إعادة مزامنة البئر"
-        val wellRaw = wellDoc.getString("json")
-            ?: return null to "بيانات البئر غير مكتملة في السحابة؛ اطلب من المطوّر مزامنة البئر"
-        val wellSeed = runCatching { json.decodeFromString(Well.serializer(), wellRaw) }.getOrElse {
-            return null to "تعذر قراءة بيانات البئر من السحابة"
-        }
-        if (wellSeed.id != wellId || wellSeed.orgId != preview.orgId) {
-            return null to "البئر المحفوظ في السحابة لا يطابق المؤسسة المرتبطة بالدعوة"
-        }
-
         val txErr = runCatching {
             db().runTransaction { tx ->
-                // أعد فحص المؤسسة والبئر داخل المعاملة نفسها لمنع حذفهما بين التحقق والقبول.
-                val orgInTransaction = tx.get(itemsRef(ws, "organizations").document(cloudDocId(preview.orgId)))
-                val wellInTransaction = tx.get(itemsRef(ws, "wells").document(cloudDocId(wellId)))
                 val snap = tx.get(lookupRef)
-                if (!orgInTransaction.exists() || !wellInTransaction.exists()) {
-                    throw IllegalStateException("تعذر قبول الدعوة لأن المؤسسة أو البئر لم يعد موجوداً في السحابة")
-                }
-                val transactionWellJson = wellInTransaction.getString("json").orEmpty()
-                val transactionWell = runCatching {
-                    json.decodeFromString(Well.serializer(), transactionWellJson)
-                }.getOrNull()
-                if (transactionWell == null || transactionWell.id != wellId || transactionWell.orgId != preview.orgId) {
-                    throw IllegalStateException("بيانات البئر تغيرت أو لم تعد تطابق المؤسسة المرتبطة بالدعوة")
-                }
                 val status = snap.getString("status").orEmpty()
                 val expiresAt = snap.getLong("expiresAtMs") ?: 0L
                 val attempts = (snap.getLong("failedAttempts") ?: 0L).toInt()
@@ -1022,6 +982,34 @@ class CloudSyncEngine(
                     )
                 ).awaitTask()
             }
+        }
+
+        // بعد إتمام معاملة العضوية أصبح للمستخدم حق القراءة؛ الآن نسحب البذور من الخادم
+        // ونتحقق منها قبل إنشاء النسخة المحلية حتى لا تُنشأ مؤسسة أو بئر وهميان.
+        val orgDoc = runCatching {
+            itemsRef(ws, "organizations").document(cloudDocId(preview.orgId)).get(Source.SERVER).awaitTask()
+        }.getOrElse { return null to "تم قبول الدعوة، لكن تعذر تحميل المؤسسة من السحابة: ${firestoreError(it)}" }
+        if (!orgDoc.exists()) return null to "تم قبول الدعوة، لكن المؤسسة غير موجودة في السحابة؛ تواصل مع المطوّر"
+        val orgRaw = orgDoc.getString("json")
+            ?: return null to "تم قبول الدعوة، لكن بيانات المؤسسة غير مكتملة في السحابة"
+        val orgSeed = runCatching { json.decodeFromString(Organization.serializer(), orgRaw) }.getOrElse {
+            return null to "تم قبول الدعوة، لكن تعذر قراءة بيانات المؤسسة من السحابة"
+        }
+        if (orgSeed.id != preview.orgId) return null to "بيانات المؤسسة السحابية لا تطابق الدعوة"
+
+        val wellId = preview.wellId?.trim().orEmpty()
+        if (wellId.isBlank() || wellId == "*") return null to "تم قبول الدعوة، لكن الدعوة لا تشير إلى بئر صالح"
+        val wellDoc = runCatching {
+            itemsRef(ws, "wells").document(cloudDocId(wellId)).get(Source.SERVER).awaitTask()
+        }.getOrElse { return null to "تم قبول الدعوة، لكن تعذر تحميل البئر من السحابة: ${firestoreError(it)}" }
+        if (!wellDoc.exists()) return null to "تم قبول الدعوة، لكن البئر غير موجود في السحابة؛ اطلب من المطوّر إصلاح بياناته"
+        val wellRaw = wellDoc.getString("json")
+            ?: return null to "تم قبول الدعوة، لكن بيانات البئر غير مكتملة في السحابة"
+        val wellSeed = runCatching { json.decodeFromString(Well.serializer(), wellRaw) }.getOrElse {
+            return null to "تم قبول الدعوة، لكن تعذر قراءة بيانات البئر من السحابة"
+        }
+        if (wellSeed.id != wellId || wellSeed.orgId != preview.orgId) {
+            return null to "تم قبول الدعوة، لكن البئر السحابي لا يطابق المؤسسة المرتبطة بها"
         }
 
         val parsedInput = InviteLinks.parseInviteTokenFromInput(tokenOrCodeRaw)
