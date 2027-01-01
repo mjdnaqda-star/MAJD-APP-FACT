@@ -161,19 +161,25 @@ jobs:
       - name: Prepare debug keystore
         run: |
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            python3 - <<'PY'
+          import base64
+          from pathlib import Path
+
+          encoded = "".join(Path("debug.keystore.base64").read_text(encoding="ascii").split())
+          try:
+              decoded = base64.b64decode(encoded, validate=True)
+          except Exception as exc:
+              raise SystemExit(f"Invalid debug.keystore.base64: {type(exc).__name__}")
+          if not decoded:
+              raise SystemExit("Decoded debug keystore is empty.")
+          Path("debug.keystore").write_bytes(decoded)
+          PY
           elif [ ! -f debug.keystore ]; then
-            echo "debug.keystore.base64 not found in repository; generating standard Android debug keystore for Debug APK only."
-            keytool -genkeypair -noprompt \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            echo "::error::debug.keystore.base64 is missing; refusing to generate a new signing key because that would break APK updates."
+            exit 1
           fi
+          chmod 600 debug.keystore
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
