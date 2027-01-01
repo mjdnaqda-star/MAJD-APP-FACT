@@ -41,7 +41,8 @@ fun FinanceScreen(vm: AppViewModel) {
             "المخزون" -> InventoryTab(vm)
             "الورديات" -> ShiftsTab(vm)
             "القيود والفواتير" -> AccountingTab(vm)
-            "التحصيل والعهدة" -> CollectionTab(vm)\n            "تحصيل مديونية المستفيد" -> BeneficiaryDebtCollectionTab(vm)
+            "التحصيل والعهدة" -> CollectionTab(vm)
+            "تحصيل مديونية المستفيد" -> BeneficiaryDebtCollectionTab(vm)
             "التقارير" -> ReportsTab(vm)
         }
     }
