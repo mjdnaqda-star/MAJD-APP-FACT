@@ -108,6 +108,25 @@ private fun DatabaseTransferActions(vm: AppViewModel) {
 }
 
 @Composable
+private fun DeletedSettingsBin(vm: AppViewModel) {
+    val state by vm.state.collectAsState()
+    val items = state.deletedSettingItems
+    AppCard {
+        SectionTitle("سلة المحذوفات", Icons.Default.DeleteSweep)
+        if (items.isEmpty()) Text("سلة المحذوفات فارغة.", style = MaterialTheme.typography.bodySmall)
+        items.sortedByDescending { it.deletedAt }.forEach { item ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.value, style = MaterialTheme.typography.bodyMedium)
+                    Text("${item.kind} · ${item.deletedBy} · ${formatTime(item.deletedAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { vm.showToast(vm.restoreDeletedSettingItem(item.id) ?: "تمت استعادة العنصر") }) { Text("استعادة") }
+            }
+        }
+    }
+}
+
+@Composable
 fun DataSearchField(value: String, onValueChange: (String) -> Unit, placeholder: String = "ابحث في السجلات") {
     OutlinedTextField(
         value = value,
@@ -992,6 +1011,7 @@ fun DeveloperScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 }
             }
             if (s.backups.isEmpty()) Text("لا توجد نسخ رجوع بعد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DeletedSettingsBin(vm)
             DatabaseTransferActions(vm)
         }
     }
@@ -1906,6 +1926,7 @@ fun SettingsScreen(vm: AppViewModel, onLoggedOut: () -> Unit) {
                         TextButton(onClick = { vm.showToast(vm.restoreBackup(b.id) ?: "تمت الاستعادة") }) { Text("استعادة") }
                     }
                 }
+                DeletedSettingsBin(vm)
                 DatabaseTransferActions(vm)
                 SecondaryButton("حذف بيانات الأعمال فقط", { purgeText = ""; showPurgeData = true }, icon = Icons.Default.DeleteSweep)
                 SecondaryButton("إعادة ضبط كاملة للمنصة", { resetText = ""; showReset = true }, icon = Icons.Default.Delete)
