@@ -538,24 +538,24 @@ class CloudSyncEngine(
     suspend fun refreshCloudData(): String? = guardAvailable {
         val (user, authErr) = refreshVerifiedUser()
         if (user == null) return@guardAvailable authErr
-        val ws = workspaceId ?: return@guardAvailable "لا توجد مساحة عمل مرتبطة بهذا الحساب"
-        if (!running) {
-            runOnWorker { refreshAuthPhase() }
-            return@guardAvailable "تم طلب الاتصال؛ أعد التحديث بعد اكتمال ربط مساحة العمل"
-        }
-        val wells = currentAllowedWells.filter { it != "*" }.distinct()
-        if (!fullWellAccess && wells.isEmpty()) return@guardAvailable "لا توجد آبار مصرح بها لجلب بياناتها"
+        val syncStatus = _status.value
+        val ws = syncStatus.workspaceId ?: return@guardAvailable "لا توجد مساحة عمل مرتبطة بهذا الحساب"
+        val appRole = syncStatus.appRole
+        val fullAccess = syncStatus.isOwner
+        val wells = syncStatus.allowedWellIds.filter { it != "*" }.distinct()
+        if (!fullAccess && wells.isEmpty()) return@guardAvailable "لا توجد آبار مصرح بها لجلب بياناتها"
+        val localDirty = pendingDirtyKeysSnapshot()
         return@guardAvailable try {
             cloudCollections.forEach { col ->
-                if (!roleCanReadCollection(currentAppRole, col.name)) return@forEach
+                if (!roleCanReadCollection(appRole, col.name)) return@forEach
                 val query: Query = when {
-                    fullWellAccess -> itemsRef(ws, col.name)
+                    fullAccess -> itemsRef(ws, col.name)
                     col.name == "organizations" -> itemsRef(ws, col.name)
-                    currentAppRole == "BENEFICIARY" && col.name == "wells" ->
+                    appRole == "BENEFICIARY" && col.name == "wells" ->
                         itemsRef(ws, col.name).whereIn("wellId", wells.take(10))
-                    currentAppRole == "BENEFICIARY" ->
+                    appRole == "BENEFICIARY" ->
                         itemsRef(ws, col.name).whereEqualTo("ownerUid", user.uid)
-                    col.name == "users" && currentAppRole in setOf("MANAGER", "TREASURER", "AUDITOR") ->
+                    col.name == "users" && appRole in setOf("MANAGER", "TREASURER", "AUDITOR") ->
                         itemsRef(ws, col.name)
                     else -> itemsRef(ws, col.name).whereIn("wellId", wells.take(10))
                 }
@@ -563,6 +563,7 @@ class CloudSyncEngine(
                 val upserts = LinkedHashMap<String, String>()
                 snapshot.documents.forEach { doc ->
                     val key = doc.getString("key") ?: return@forEach
+                    if (tag(col.name, key) in localDirty) return@forEach
                     val raw = doc.getString("json") ?: return@forEach
                     upserts[key] = raw
                 }
