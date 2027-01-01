@@ -11,6 +11,88 @@ import java.util.UUID
 sealed class ReceiptOutcome {
     data class Success(val state: AppState, val remaining: Long) : ReceiptOutcome()
     data class Denied(val reason: String) : ReceiptOutcome()
+
+    /** تحصيل دفعة واحدة على عدة سندات للمستفيد نفسه داخل التزام واحد. */
+    fun applyAcrossBeneficiary(
+        state: AppState, wellId: String, actor: Actor, beneficiaryId: String,
+        amount: Long, receiptNo: String, now: Long
+    ): ReceiptOutcome {
+        val normalizedReceipt = receiptNo.trim()
+        if (amount <= 0L) return ReceiptOutcome.Denied("أدخل مبلغ التحصيل الفعلي")
+        if (normalizedReceipt.isBlank()) return ReceiptOutcome.Denied("رقم إيصال التحصيل إلزامي")
+        val beneficiary = state.beneficiaries.firstOrNull {
+            it.id == beneficiaryId && it.wellId == wellId && !it.archived
+        } ?: return ReceiptOutcome.Denied("المستفيد غير موجود في البئر الحالي")
+        val key = receiptKey(normalizedReceipt)
+        if (key in state.executedTransactionIds ||
+            state.payments.any { it.wellId == wellId && it.receiptNo.equals(normalizedReceipt, true) }) {
+            return ReceiptOutcome.Denied("رقم إيصال التحصيل مستخدم مسبقاً")
+        }
+        val debts = state.vouchers.filter { v ->
+            v.wellId == wellId && v.beneficiaryId == beneficiaryId &&
+                v.type.category() == VoucherCategory.WATER_SALE &&
+                v.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+                v.remaining > 0L && !state.isConsolidatedIncrease(v)
+        }.sortedWith(compareBy<Voucher> { it.createdAt }.thenBy { it.number })
+        val totalDue = debts.sumOf { it.remaining }
+        if (debts.isEmpty() || totalDue <= 0L) return ReceiptOutcome.Denied("لا توجد سندات معتمدة عليها مديونية لهذا المستفيد")
+        if (amount > totalDue) return ReceiptOutcome.Denied("مبلغ التحصيل أكبر من إجمالي المديونية المتبقية")
+        var left = amount
+        val allocations = mutableListOf<Pair<String, Long>>()
+        debts.forEach { voucher ->
+            if (left > 0L) {
+                val part = minOf(left, voucher.remaining)
+                if (part > 0L) allocations += voucher.id to part
+                left -= part
+            }
+        }
+        if (left != 0L || allocations.sumOf { it.second } != amount) {
+            return ReceiptOutcome.Denied("تعذر توزيع المبلغ بالكامل — أعد تحميل الأرصدة قبل الاعتماد")
+        }
+        val allocationByVoucher = allocations.toMap()
+        val updatedVouchers = state.vouchers.map { voucher ->
+            val part = allocationByVoucher[voucher.id] ?: return@map voucher
+            voucher.copy(
+                paidAmount = voucher.paidAmount + part,
+                auditTrail = voucher.auditTrail + VoucherAudit(
+                    VoucherAction.COLLECTED, actor.id, actor.name, actor.role, now,
+                    voucher.status, part,
+                    "تحصيل مجمّع · إيصال " + normalizedReceipt + " · المستفيد " + beneficiary.name
+                )
+            )
+        }
+        val currency = state.wells.firstOrNull { it.id == wellId }?.currency ?: Currency.YER
+        val details = allocations.joinToString("؛ ") { allocation ->
+            val voucher = debts.first { it.id == allocation.first }
+            voucher.number + ": " + formatMoney(allocation.second)
+        }
+        val payment = Payment(
+            id = rid(), number = normalizedReceipt, wellId = wellId,
+            beneficiaryId = beneficiaryId, amount = amount, currency = currency,
+            method = PaymentMethod.CASH, kind = PaymentKind.COLLECTION,
+            beforeApproval = false, createdBy = actor.id, createdByName = actor.name,
+            createdAt = now, note = "تحصيل مديونية " + beneficiary.name + " · توزيع: " + details,
+            receiptNo = normalizedReceipt, operationId = "OP-COL-" + normalizedReceipt
+        )
+        val next = state.copy(
+            vouchers = updatedVouchers,
+            payments = state.payments + payment,
+            executedTransactionIds = state.executedTransactionIds + key,
+            audit = state.audit + AuditEntry(
+                rid(), actor.id, actor.name, "تحصيل مديونية مستفيد",
+                "إيصال قبض مجمّع", normalizedReceipt, wellId, now,
+                "المستفيد " + beneficiary.name + " · المحصّل " + formatMoney(amount) + " · " + details,
+                actor.role?.name, "نجاح"
+            )
+        ).let { st ->
+            st.copy(syncQueue = BeneficiaryExecution.appendSyncItem(
+                st, "Payment", payment.id, "RECEIPT_ALLOCATION", wellId, now,
+                state.session?.deviceId.orEmpty(), key
+            ))
+        }
+        return ReceiptOutcome.Success(next, totalDue - amount)
+    }
+
 }
 
 private fun rid() = "R-" + UUID.randomUUID().toString().take(10).uppercase()
