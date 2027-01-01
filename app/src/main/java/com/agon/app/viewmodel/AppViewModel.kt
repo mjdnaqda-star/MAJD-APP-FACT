@@ -10,6 +10,7 @@ import com.agon.app.data.cloud.CloudSyncEngine
 import com.agon.app.data.cloud.CloudSyncStatus
 import com.agon.app.data.cloud.ServerInvitePreview
 import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -2033,7 +2034,9 @@ class AppViewModel @JvmOverloads constructor(
     /** تصدير كامل لحالة قاعدة بيانات التطبيق بصيغة JSON — للمطوّر فقط. */
     fun exportDatabaseSnapshot(): String? {
         if (role != Role.DEVELOPER) return null
-        return repo.snapshot()
+        val safeSnapshot = state.value.copy(session = null, backups = emptyList())
+        return kotlinx.serialization.json.Json { encodeDefaults = true; prettyPrint = true }
+            .encodeToString(AppState.serializer(), safeSnapshot)
     }
 
     /** استيراد نسخة JSON بعد التحقق منها، مع أخذ نسخة رجوع قبل الاستبدال. */
