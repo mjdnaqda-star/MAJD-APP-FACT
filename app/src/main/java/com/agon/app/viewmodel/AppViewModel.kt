@@ -2047,10 +2047,13 @@ class AppViewModel @JvmOverloads constructor(
         if (parsed.organizations.any { it.id.isBlank() } || parsed.wells.any { it.id.isBlank() }) {
             return "الملف يحتوي على مؤسسة أو بئر بمعرّف غير صالح"
         }
+        val safeImported = parsed.copy(session = null)
+        val normalizedImport = kotlinx.serialization.json.Json { encodeDefaults = true }
+            .encodeToString(AppState.serializer(), safeImported)
         val beforeImport = repo.snapshot()
         val backupAt = nowMillis()
         val rollback = BackupSnapshot(uid("BK"), backupAt, actorName, beforeImport)
-        if (!repo.restore(raw)) return "فشل الاستيراد؛ لم يتم اعتماد الملف"
+        if (!repo.restore(normalizedImport)) return "فشل الاستيراد؛ لم يتم اعتماد الملف"
         repo.mutate { st ->
             st.copy(
                 backups = (st.backups + rollback).takeLast(15),
