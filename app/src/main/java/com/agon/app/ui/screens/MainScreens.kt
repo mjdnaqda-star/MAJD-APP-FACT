@@ -31,7 +31,7 @@ import com.agon.app.viewmodel.AppViewModel
 
 @Composable
 private fun DatabaseTransferActions(vm: AppViewModel) {
-    if (vm.role != Role.DEVELOPER) return
+    if (vm.role == null) return
     val context = LocalContext.current
     var pendingImport by remember { mutableStateOf<String?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -40,7 +40,7 @@ private fun DatabaseTransferActions(vm: AppViewModel) {
         if (uri != null) {
             val result = runCatching {
                 val snapshot = vm.exportDatabaseSnapshot()
-                    ?: error("التصدير متاح للمطوّر فقط")
+                    ?: error("تعذر تصدير بيانات الدور أو لا يوجد بئر نشط")
                 context.contentResolver.openOutputStream(uri)?.use { stream ->
                     stream.write(snapshot.toByteArray(Charsets.UTF_8))
                 } ?: error("تعذر فتح الملف للكتابة")
@@ -72,13 +72,15 @@ private fun DatabaseTransferActions(vm: AppViewModel) {
             Spacer(Modifier.width(6.dp))
             Text("تصدير قاعدة البيانات")
         }
-        OutlinedButton(
-            onClick = { importLauncher.launch(arrayOf("application/json", "text/json", "application/octet-stream")) },
-            modifier = Modifier.weight(1f)
-        ) {
-            Icon(Icons.Default.FileUpload, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("استيراد قاعدة البيانات")
+        if (vm.role == Role.DEVELOPER || vm.role == Role.MANAGER) {
+            OutlinedButton(
+                onClick = { importLauncher.launch(arrayOf("application/json", "text/json", "application/octet-stream")) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.FileUpload, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("استيراد قاعدة البيانات")
+            }
         }
     }
     Text(
