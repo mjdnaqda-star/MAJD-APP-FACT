@@ -1296,6 +1296,32 @@ class AppViewModel @JvmOverloads constructor(
         return if (ok) null else "تم تسجيل هذا الإيصال مسبقاً"
     }
 
+
+    /** تحصيل مديونية مستفيد واحدة وتوزيعها على أقدم سنداته أولاً. */
+    fun collectBeneficiaryDebt(beneficiaryId: String, amountText: String, receiptNo: String): String? {
+        if (role != Role.TREASURER || !can(Perm.COLLECT)) return "تحصيل المديونية متاح لأمين الصندوق فقط"
+        val wid = wellId ?: return "اختر البئر"
+        guard(Res.FUND, Cap.COLLECT, wid)?.let { return it }
+        val amount = parseMoney(amountText)
+        if (amount <= 0L) return "أدخل مبلغاً صحيحاً"
+        val normalizedReceipt = receiptNo.trim()
+        if (normalizedReceipt.isBlank()) return "أدخل رقم إيصال التحصيل"
+        val actor = state.value.actor()
+        val key = ReceiptExecution.receiptKey(normalizedReceipt)
+        val ok = repo.transactGuarded(key, actor, Res.FUND, Cap.COLLECT, wid) { current ->
+            val outcome = ReceiptExecution.applyAcrossBeneficiary(
+                current, wid, current.actor(), beneficiaryId, amount, normalizedReceipt, nowMillis()
+            )
+            if (outcome is ReceiptOutcome.Success) outcome.state else current
+        }
+        if (!ok) return "تعذر اعتماد التحصيل: قد تكون الأرصدة تغيرت أو استُخدم رقم الإيصال مسبقاً"
+        val committed = repo.state.value
+        val found = committed.payments.any {
+            it.wellId == wid && it.receiptNo == normalizedReceipt && it.beneficiaryId == beneficiaryId
+        }
+        return if (found) null else "رُفض التحصيل بسبب تغير الأرصدة أو عدم صلاحية العملية"
+    }
+
     /** تسجيل دفعة عامة: تحديد المستفيد أو السند أو المورد أو عملية الشراء. */
     fun recordPayment(voucherId: String?, beneficiaryId: String?, supplierId: String?, purchaseId: String?, expenseId: String?, amountText: String, note: String): String? {
         guard(Res.FUND, Cap.EXECUTE)?.let { return it }
