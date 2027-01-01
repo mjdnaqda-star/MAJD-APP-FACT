@@ -20,8 +20,8 @@ android {
         applicationId = "com.aistudio.watersystem.mjdwtr"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2)
+        versionName = "1.0.${System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2}"
         // بيانات المطوّر الأساسي الوحيدة — البصمة = SHA-256("wm|" + كلمة المرور)
         buildConfigField("String", "DEV_LOGIN", "\"dev@water.sys\"")
         buildConfigField("String", "DEV_PASSWORD_HASH", "\"9dc35ef4299bca02308a70f6bea9df96cb629a64081d20a9fd4fc44e271e674b\"")
