@@ -730,14 +730,14 @@ class CloudSyncAndAuthTest {
     fun destructiveResetAndBackupRestoreNotifyCloudCommitObserver() {
         val repo = newRepo("reset_observer")
         repo.mutate { seededTestState() }
+        val backup = repo.snapshot()
         var observed = 0
         repo.commitObserver = { _, _ -> observed++ }
 
         repo.purge { state -> state.copy(vouchers = emptyList(), payments = emptyList()) }
         assertEquals("حذف بيانات الأعمال يجب أن يصل إلى مراقب المزامنة", 1, observed)
 
-        val backup = repo.snapshot()
-        repo.restore(backup)
+        assertTrue(repo.restore(backup))
         assertEquals("استعادة النسخة يجب أن تصل إلى مراقب المزامنة", 2, observed)
     }
 
