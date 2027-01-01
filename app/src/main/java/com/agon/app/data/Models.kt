@@ -524,6 +524,8 @@ fun parseDecimalSafe(input: String): BigDecimal = try {
     val deviceId: String = "", val sessionId: String = ""
 )
 
+@Serializable data class DeletedSettingItem(val id: String, val kind: String, val value: String, val deletedBy: String, val deletedAt: Long)
+
 /** ملاحظة / مخالفة / تقرير رقابي — الإنشاء الوحيد المسموح للرقابة. */
 @Serializable data class AuditNote(
     val id: String, val wellId: String, val kind: String, val title: String,
@@ -751,7 +753,8 @@ fun parseDecimalSafe(input: String): BigDecimal = try {
     val deviceChangeRequests: List<DeviceChangeRequest> = emptyList(),
     val waterRequests: List<WaterOrderRequest> = emptyList(),
     val syncQueue: List<SyncQueueItem> = emptyList(),
-    val isRemoteSyncConfigured: Boolean = false
+    val isRemoteSyncConfigured: Boolean = false,
+    val deletedSettingItems: List<DeletedSettingItem> = emptyList()
 )
 
 /* ---------------- الحالة الابتدائية النظيفة للإنتاج (بدون بيانات تجريبية) ---------- */
