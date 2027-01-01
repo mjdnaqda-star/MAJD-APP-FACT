@@ -18,7 +18,7 @@ import com.agon.app.viewmodel.AppViewModel
 
 @Composable
 fun FinanceScreen(vm: AppViewModel) {
-    val visibleTabs = financeTabsFor(vm.role)
+    val visibleTabs = financeTabsFor(vm.role) + if (vm.role == Role.TREASURER && vm.allowed(Res.FUND, Cap.COLLECT)) listOf("تحصيل مديونية المستفيد") else emptyList()
     var tab by remember { mutableStateOf(financeTabNames[0]) }
     val currentTab = if (tab in visibleTabs) tab else visibleTabs.firstOrNull()
     FormScreen("المالية", "الواجهات المالية والمخزنية المسموح بها لدورك فقط — كل تبويب ونموذج محكوم بصلاحية صريحة") {
@@ -41,7 +41,7 @@ fun FinanceScreen(vm: AppViewModel) {
             "المخزون" -> InventoryTab(vm)
             "الورديات" -> ShiftsTab(vm)
             "القيود والفواتير" -> AccountingTab(vm)
-            "التحصيل والعهدة" -> CollectionTab(vm)
+            "التحصيل والعهدة" -> CollectionTab(vm)\n            "تحصيل مديونية المستفيد" -> BeneficiaryDebtCollectionTab(vm)
             "التقارير" -> ReportsTab(vm)
         }
     }
@@ -223,6 +223,139 @@ private fun PaymentsTab(vm: AppViewModel) {
             InfoRow("السند", s.vouchers.firstOrNull { it.id == p.voucherId }?.number ?: "-")
             InfoRow("الوقت", formatTime(p.createdAt))
             StatusChip(if (p.beforeApproval) "قبل الاعتماد" else "بعد الاعتماد", if (p.beforeApproval) Warning else Success)
+        }
+    }
+}
+
+
+/* ------------------------- تحصيل مديونية المستفيد ------------------------- */
+@Composable
+private fun BeneficiaryDebtCollectionTab(vm: AppViewModel) {
+    val state by vm.state.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var selectedBeneficiaryId by remember { mutableStateOf<String?>(null) }
+    var amountText by remember { mutableStateOf("") }
+    var receiptNo by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    if (vm.role != Role.TREASURER || !vm.allowed(Res.FUND, Cap.COLLECT)) {
+        EmptyState("هذه الصفحة مخصصة لأمين الصندوق المخوّل فقط.", Icons.Default.Lock)
+        return
+    }
+    val wellId = vm.wellId
+    val beneficiaries = state.beneficiaries.filter { beneficiary ->
+        beneficiary.wellId == wellId && !beneficiary.archived &&
+            (query.isBlank() || beneficiary.name.contains(query.trim(), true) ||
+                beneficiary.phone.contains(query.trim(), true))
+    }.sortedBy { it.name }
+    val selected = state.beneficiaries.firstOrNull {
+        it.id == selectedBeneficiaryId && it.wellId == wellId && !it.archived
+    }
+    val debts = if (selected == null) emptyList() else state.vouchers.filter { voucher ->
+        voucher.wellId == wellId && voucher.beneficiaryId == selected.id &&
+            voucher.type.category() == VoucherCategory.WATER_SALE &&
+            voucher.status in listOf(VoucherStatus.APPROVED, VoucherStatus.EXECUTED, VoucherStatus.CLOSED) &&
+            voucher.remaining > 0L && !state.isConsolidatedIncrease(voucher)
+    }.sortedWith(compareBy<Voucher> { it.createdAt }.thenBy { it.number })
+    val totalDue = debts.sumOf { it.remaining }
+    val amount = parseMoney(amountText)
+    var left = amount.coerceAtLeast(0L)
+    val preview = debts.mapNotNull { voucher ->
+        if (left <= 0L) null else {
+            val part = minOf(left, voucher.remaining)
+            left -= part
+            if (part > 0L) voucher to part else null
+        }
+    }
+    val canSubmit = selected != null && amount > 0L && amount <= totalDue &&
+        receiptNo.isNotBlank() && preview.sumOf { it.second } == amount && !saving
+
+    AppCard {
+        SectionTitle("تحصيل مديونية المستفيد", Icons.Default.ReceiptLong)
+        Text("ابحث عن المستفيد لعرض جميع سنداته غير المسددة في البئر الحالي. يوزّع النظام الدفعة على أقدم سند أولاً، ثم يعرض التوزيع قبل الاعتماد.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        DataSearchField(query, { query = it; selectedBeneficiaryId = null; amountText = ""; message = null },
+            "ابحث باسم المستفيد أو رقم الهاتف")
+        if (selected == null) {
+            if (beneficiaries.isEmpty()) {
+                EmptyState("لا يوجد مستفيد مطابق في البئر الحالي.", Icons.Default.PersonSearch)
+            } else {
+                beneficiaries.take(30).forEach { beneficiary ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text(beneficiary.name, style = MaterialTheme.typography.titleSmall)
+                            Text(beneficiary.phone.ifBlank { "لا يوجد هاتف" }, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = {
+                            selectedBeneficiaryId = beneficiary.id
+                            amountText = ""
+                            receiptNo = ""
+                            message = null
+                        }) { Text("اختيار") }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text(selected.name, style = MaterialTheme.typography.titleMedium)
+                    Text(selected.phone.ifBlank { "لا يوجد هاتف" }, style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(onClick = {
+                    selectedBeneficiaryId = null
+                    amountText = ""
+                    receiptNo = ""
+                    message = null
+                }) { Text("تغيير") }
+            }
+            InfoRow("عدد السندات المستحقة", debts.size.toString())
+            InfoRow("إجمالي المديونية", moneyWithCurrency(totalDue, vm.currentWell?.currency ?: Currency.YER))
+            if (debts.isEmpty()) {
+                EmptyState("لا توجد سندات معتمدة عليها مبالغ متبقية لهذا المستفيد.", Icons.Default.CheckCircle)
+            } else {
+                SectionTitle("السندات المستحقة", Icons.Default.ListAlt)
+                debts.forEach { voucher ->
+                    AppCard {
+                        InfoRow(voucher.number, moneyWithCurrency(voucher.remaining, voucher.currency))
+                        InfoRow("تاريخ السند", formatTime(voucher.createdAt))
+                        InfoRow("المبلغ الأصلي / المدفوع", formatMoney(voucher.amount - voucher.discount) + " / " + formatMoney(voucher.paidAmount))
+                    }
+                }
+                AppTextField(amountText, { amountText = it }, "مبلغ التحصيل المستلم فعلياً",
+                    icon = Icons.Default.Paid, keyboardType = KeyboardType.Decimal)
+                AppTextField(receiptNo, { receiptNo = it }, "رقم إيصال القبض")
+                if (amount > totalDue && amount > 0L) {
+                    Text("المبلغ المدخل أكبر من إجمالي المديونية.", color = MaterialTheme.colorScheme.error)
+                }
+                SectionTitle("معاينة توزيع الدفعة", Icons.Default.FactCheck)
+                if (preview.isEmpty()) {
+                    Text("أدخل مبلغ التحصيل لعرض كيفية توزيعه على السندات.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    preview.forEach { allocation ->
+                        InfoRow(allocation.first.number, "سيُخصم " + moneyWithCurrency(allocation.second, allocation.first.currency))
+                        InfoRow("المتبقي بعد التحصيل", moneyWithCurrency(allocation.first.remaining - allocation.second, allocation.first.currency))
+                    }
+                    InfoRow("إجمالي الدفعة", moneyWithCurrency(preview.sumOf { it.second }, vm.currentWell?.currency ?: Currency.YER))
+                    if (left > 0L) Text("المبلغ غير الموزع: " + formatMoney(left), color = MaterialTheme.colorScheme.error)
+                }
+                if (message != null) Text(message ?: "", color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+                PrimaryButton("اعتماد التحصيل وتحديث جميع السندات", {
+                    saving = true
+                    val error = vm.collectBeneficiaryDebt(selected.id, amountText, receiptNo)
+                    saving = false
+                    if (error != null) message = error else {
+                        message = null
+                        amountText = ""
+                        receiptNo = ""
+                        vm.showToast("تم اعتماد التحصيل وتحديث أرصدة السندات والصندوق")
+                    }
+                }, icon = Icons.Default.Check, enabled = canSubmit)
+            }
         }
     }
 }
