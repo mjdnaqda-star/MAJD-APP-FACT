@@ -40,6 +40,9 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
     val pendingInviteToken by vm.pendingInviteToken.collectAsState()
     val focusManager = LocalFocusManager.current
     var loginId by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        vm.loadRememberedLoginId { saved -> if (loginId.isBlank()) loginId = saved }
+    }
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var showInvite by remember { mutableStateOf(false) }
@@ -62,6 +65,7 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
                 error = err
             } else if (targetRoute != null) {
                 error = null
+                vm.rememberSuccessfulLoginId(loginId)
                 onLoggedIn(targetRoute)
             } else {
                 error = "تعذر تحديد وجهة الدخول — يرجى المحاولة مجدداً"
@@ -92,6 +96,7 @@ fun LoginScreen(vm: AppViewModel, onLoggedIn: (String) -> Unit) {
                 onImeAction = { focusManager.moveFocus(FocusDirection.Down) },
                 autoCorrect = false
             )
+            Text("سيُحفظ رقم الدخول بعد نجاح تسجيل الدخول، ولن تُحفظ كلمة المرور.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             AppTextField(
                 value = password,
                 onValueChange = { password = it; if (error != null) error = null },
