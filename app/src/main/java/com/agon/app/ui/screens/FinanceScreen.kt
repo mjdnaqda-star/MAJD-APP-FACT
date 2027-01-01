@@ -325,6 +325,7 @@ private fun CrossVoucherCard(vm: AppViewModel, v: Voucher) {
 /* ------------------------------- المصروفات -------------------------------- */
 @Composable
 private fun ExpensesTab(vm: AppViewModel) {
+    var searchQuery by remember { mutableStateOf("") }
     var amount by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("") }
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
@@ -347,7 +348,8 @@ private fun ExpensesTab(vm: AppViewModel) {
         Text("يُخصم من الصندوق مرة واحدة فقط بعد الاعتماد، داخل معاملة ذرية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     SectionTitle("سندات الصرف", Icons.Default.ListAlt)
-    val list = vm.financialVouchers(VoucherType.DISBURSEMENT).sortedByDescending { it.createdAt }
+    val list = vm.financialVouchers(VoucherType.DISBURSEMENT).filter { v -> searchQuery.isBlank() || listOf(v.number, v.beneficiaryName, v.supplierName, v.notes, v.createdByName).any { it.contains(searchQuery.trim(), true) } }.sortedByDescending { it.createdAt }
+    DataSearchField(searchQuery, { searchQuery = it }, "ابحث برقم سند الصرف أو البيان أو الطرف")
     if (list.isEmpty()) EmptyState("لا توجد سندات صرف.", Icons.Default.Receipt)
     list.forEach { CrossVoucherCard(vm, it) }
 }
@@ -355,6 +357,7 @@ private fun ExpensesTab(vm: AppViewModel) {
 /* ------------------------------- المشتريات -------------------------------- */
 @Composable
 private fun PurchasesTab(vm: AppViewModel) {
+    var searchQuery by remember { mutableStateOf("") }
     var supplierId by remember { mutableStateOf<String?>(null) }
     var supplierName by remember { mutableStateOf("") }
     var item by remember { mutableStateOf("") }
@@ -393,7 +396,8 @@ private fun PurchasesTab(vm: AppViewModel) {
         Text("لا يُحدّث المخزون قبل إثبات الاستلام الفعلي من المحصّل، ولا تُربط الفاتورة قبل اعتماد الطرف الآخر.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     SectionTitle("سندات المشتريات", Icons.Default.ListAlt)
-    val list = vm.financialVouchers(VoucherType.PURCHASE).sortedByDescending { it.createdAt }
+    val list = vm.financialVouchers(VoucherType.PURCHASE).filter { v -> searchQuery.isBlank() || listOf(v.number, v.supplierName, v.itemName, v.invoiceNumber, v.notes, v.createdByName).any { it.contains(searchQuery.trim(), true) } }.sortedByDescending { it.createdAt }
+    DataSearchField(searchQuery, { searchQuery = it }, "ابحث برقم الشراء أو المورد أو الصنف أو الفاتورة")
     if (list.isEmpty()) EmptyState("لا توجد سندات مشتريات.", Icons.Default.ShoppingCart)
     list.forEach { CrossVoucherCard(vm, it) }
 }
@@ -402,6 +406,7 @@ private fun PurchasesTab(vm: AppViewModel) {
 @Composable
 private fun SuppliersTab(vm: AppViewModel) {
     val s by vm.state.collectAsState()
+    var searchQuery by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
@@ -420,7 +425,9 @@ private fun SuppliersTab(vm: AppViewModel) {
         }, icon = Icons.Default.Add)
     }
     SectionTitle("كشف حساب الموردين", Icons.Default.ListAlt)
-    vm.suppliers().forEach { sup ->
+    val suppliers = vm.suppliers().filter { sup -> searchQuery.isBlank() || listOf(sup.name, sup.phone, sup.notes).any { it.contains(searchQuery.trim(), true) } }
+    DataSearchField(searchQuery, { searchQuery = it }, "ابحث باسم المورد أو الهاتف")
+    suppliers.forEach { sup ->
         val ps = s.purchases.filter { it.supplierId == sup.id && it.wellId == vm.wellId }
         val due = ps.sumOf { it.remaining }
         val paid = ps.sumOf { it.paid }
@@ -444,6 +451,7 @@ private fun SuppliersTab(vm: AppViewModel) {
 @Composable
 private fun InventoryTab(vm: AppViewModel) {
     val s by vm.state.collectAsState()
+    var searchQuery by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("قطعة") }
     var qty by remember { mutableStateOf("0") }
@@ -467,7 +475,8 @@ private fun InventoryTab(vm: AppViewModel) {
         }, icon = Icons.Default.Add)
     }
     SectionTitle("الأصناف والأرصدة", Icons.Default.ListAlt)
-    val items = vm.inventoryItems()
+    val items = vm.inventoryItems().filter { item -> searchQuery.isBlank() || listOf(item.name, item.unit, item.location).any { it.contains(searchQuery.trim(), true) } }
+    DataSearchField(searchQuery, { searchQuery = it }, "ابحث باسم الصنف أو الوحدة أو الموقع")
     if (items.isEmpty()) EmptyState("لا توجد أصناف مخزون.", Icons.Default.Inventory)
     items.forEach { item ->
         AppCard {
@@ -498,6 +507,7 @@ private fun InventoryTab(vm: AppViewModel) {
 /* -------------------------------- الورديات --------------------------------- */
 @Composable
 private fun ShiftsTab(vm: AppViewModel) {
+    var searchQuery by remember { mutableStateOf("") }
     var opening by remember { mutableStateOf("0") }
     var closeFor by remember { mutableStateOf<String?>(null) }
     var actual by remember { mutableStateOf("0") }
@@ -513,7 +523,8 @@ private fun ShiftsTab(vm: AppViewModel) {
         }, icon = Icons.Default.Add)
     }
     SectionTitle("الورديات", Icons.Default.ListAlt)
-    val shifts = vm.shifts().sortedByDescending { it.openedAt }
+    val shifts = vm.shifts().filter { sh -> searchQuery.isBlank() || listOf(sh.openedBy, sh.note, sh.status.name).any { it.contains(searchQuery.trim(), true) } }.sortedByDescending { it.openedAt }
+    DataSearchField(searchQuery, { searchQuery = it }, "ابحث باسم المسؤول أو حالة الوردية أو الملاحظة")
     if (shifts.isEmpty()) EmptyState("لا توجد ورديات.", Icons.Default.PlayArrow)
     shifts.forEach { sh ->
         AppCard {
