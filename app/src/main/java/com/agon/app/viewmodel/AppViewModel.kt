@@ -2193,6 +2193,8 @@ class AppViewModel @JvmOverloads constructor(
     fun removeListItem(kind: String, value: String) {
         guard(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)?.let { return }
         if (!can(Perm.MANAGE_SETTINGS)) return
+        val actor = state.value.actor()
+        val deletedId = uid("DEL")
         repo.mutate { s ->
             val st = s.settings
             val updated = when (kind) {
@@ -2203,8 +2205,29 @@ class AppViewModel @JvmOverloads constructor(
                 "maintenance" -> st.copy(maintenanceTypes = st.maintenanceTypes - value)
                 else -> st.copy(paymentMethods = st.paymentMethods - value)
             }
-            s.copy(settings = updated, audit = s.audit + audit("إيقاف عنصر قائمة", "إعدادات", kind, value, well = null))
+            s.copy(settings = updated, deletedSettingItems = s.deletedSettingItems + DeletedSettingItem(deletedId, kind, value, actor.name, nowMillis()),
+                audit = s.audit + audit("نقل عنصر إلى سلة المحذوفات", "إعدادات", deletedId, "$kind · $value", well = null))
         }
+    }
+
+    fun restoreDeletedSettingItem(id: String): String? {
+        guard(Res.WELL_SETTINGS, Cap.MANAGE_SETTINGS)?.let { return it }
+        if (!can(Perm.MANAGE_SETTINGS)) return "غير مصرح باستعادة عناصر الإعدادات"
+        val item = state.value.deletedSettingItems.firstOrNull { it.id == id } ?: return "العنصر غير موجود"
+        repo.mutate { s ->
+            val st = s.settings
+            val restored = when (item.kind) {
+                "time" -> st.copy(timeUnits = (st.timeUnits + item.value).distinct())
+                "quantity" -> st.copy(quantityUnits = (st.quantityUnits + item.value).distinct())
+                "expense" -> st.copy(expenseTypes = (st.expenseTypes + item.value).distinct())
+                "purchase" -> st.copy(purchaseTypes = (st.purchaseTypes + item.value).distinct())
+                "maintenance" -> st.copy(maintenanceTypes = (st.maintenanceTypes + item.value).distinct())
+                else -> st.copy(paymentMethods = (st.paymentMethods + item.value).distinct())
+            }
+            s.copy(settings = restored, deletedSettingItems = s.deletedSettingItems.filterNot { it.id == id },
+                audit = s.audit + audit("استعادة عنصر من سلة المحذوفات", "إعدادات", id, item.value, well = null))
+        }
+        return null
     }
 
     /** حذف بيانات الأعمال فقط مع حفظ إعدادات النظام وسجل نسخة احتياطية وإبقاء جلسة المطوّر. */
