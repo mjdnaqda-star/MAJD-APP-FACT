@@ -2030,6 +2030,33 @@ class AppViewModel @JvmOverloads constructor(
         return null
     }
 
+    /** تصدير كامل لحالة قاعدة بيانات التطبيق بصيغة JSON — للمطوّر فقط. */
+    fun exportDatabaseSnapshot(): String? {
+        if (role != Role.DEVELOPER) return null
+        return repo.snapshot()
+    }
+
+    /** استيراد نسخة JSON بعد التحقق منها، مع أخذ نسخة رجوع قبل الاستبدال. */
+    fun importDatabaseSnapshot(raw: String): String? {
+        if (role != Role.DEVELOPER) return "استيراد قاعدة البيانات للمطوّر فقط"
+        if (raw.isBlank() || raw.length > 50_000_000) return "الملف فارغ أو حجمه أكبر من الحد المسموح"
+        val parsed = runCatching {
+            kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+                .decodeFromString<AppState>(raw)
+        }.getOrNull() ?: return "ملف غير صالح أو لا يطابق بنية قاعدة بيانات النظام"
+        if (parsed.organizations.any { it.id.isBlank() } || parsed.wells.any { it.id.isBlank() }) {
+            return "الملف يحتوي على مؤسسة أو بئر بمعرّف غير صالح"
+        }
+        createManualBackup()?.let { return it }
+        if (!repo.restore(raw)) return "فشل الاستيراد؛ لم يتم اعتماد الملف"
+        repo.mutate { st ->
+            st.copy(audit = st.audit + audit(
+                "استيراد قاعدة البيانات", "نظام", "IMPORT", "استيراد نسخة JSON بعد التحقق", null
+            ))
+        }
+        return null
+    }
+
     fun createManualBackup(): String? {
         if (role != Role.DEVELOPER && !can(Perm.MANAGE_SYSTEM_SETTINGS)) return "النسخ الاحتياطي للمطوّر فقط"
         val now = nowMillis()
