@@ -40,6 +40,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     var beneficiaryName by remember { mutableStateOf("") }
     var duration by remember { mutableStateOf("1") }
     var discount by remember { mutableStateOf("0") }
+    var partialPaidText by remember { mutableStateOf("") }
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
     var qty by remember { mutableStateOf("1") }
     var notes by remember { mutableStateOf("") }
@@ -73,7 +74,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     }
     FormScreen(
         "سندات المياه والسندات",
-        "إنشاء سند المياه واعتماده من أمين الصندوق مباشرة — والتحصيل مستقل عن الاعتماد",
+        "تحديد النقدي أو الجزئي أو الآجل قبل اعتماد السند",
         fab = {
             if (vm.canCreateWaterVoucher()) FloatingActionButton(
                 onClick = { msg = null; showCreateDialog = true },
@@ -202,7 +203,7 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
     })
     if (showCreateDialog) AlertDialog(
         onDismissRequest = { showCreateDialog = false },
-        title = { Text("إنشاء سند مياه واعتماده") },
+        title = { Text("بيانات السند والدفع قبل الاعتماد") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("نوع السند", style = MaterialTheme.typography.labelLarge)
@@ -236,21 +237,31 @@ fun VouchersScreen(vm: AppViewModel, onNavigate: (String) -> Unit) {
                 val autoTotal = vm.calculateWaterVoucherTotal(well, qtyInt, durInt)
                 val netTotal = (autoTotal - parseMoney(discount)).coerceAtLeast(0L)
                 InfoRow("الصافي المستحق", moneyWithCurrency(netTotal, well?.currency ?: Currency.YER))
-                Text("لا يُسجّل قبض نقدي عند الاعتماد.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("طريقة الدفع قبل الاعتماد", style = MaterialTheme.typography.labelLarge)
                 ChipSelector(PaymentMethod.entries.map { it.label() }, method.label(), { label -> method = PaymentMethod.entries.first { it.label() == label } })
+                val initialPaidPreview = when (method) {
+                    PaymentMethod.CASH -> netTotal
+                    PaymentMethod.DEFERRED -> 0L
+                    PaymentMethod.PARTIAL -> parseMoney(partialPaidText)
+                }
+                if (method == PaymentMethod.PARTIAL) {
+                    AppTextField(partialPaidText, { partialPaidText = it }, "المبلغ المدفوع الآن", keyboardType = KeyboardType.Decimal)
+                }
+                InfoRow("المدفوع عند الاعتماد", moneyWithCurrency(initialPaidPreview.coerceIn(0L, netTotal), well?.currency ?: Currency.YER))
+                InfoRow("المتبقي بعد الاعتماد", moneyWithCurrency((netTotal - initialPaidPreview).coerceAtLeast(0L), well?.currency ?: Currency.YER))
                 AppTextField(notes, { notes = it }, "ملاحظات", maxLines = 3, singleLine = false)
                 if (msg != null) Text(msg ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
             Button(onClick = {
-                val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes, linkedBaseId)
+                val res = vm.createAndApproveWaterVoucher(type, beneficiaryId, beneficiaryName, method, qty, duration, discount, notes, linkedBaseId, partialPaidText)
                 res.onSuccess { v ->
-                    beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; notes = ""
+                    beneficiaryName = ""; beneficiaryId = null; linkedBaseId = null; qty = "1"; duration = "1"; discount = "0"; partialPaidText = ""; method = PaymentMethod.CASH; notes = ""
                     msg = null; showCreateDialog = false
                     vm.showToast("تم حفظ واعتماد السند ${v.number} وظهر مباشرة في القائمة")
                 }.onFailure { err -> msg = err.message ?: "تعذّر حفظ واعتماد السند" }
-            }) { Text("حفظ واعتماد السند") }
+            }) { Text("اعتماد السند وتثبيت الدفعة") }
         },
         dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("إلغاء") } }
     )
