@@ -658,7 +658,7 @@ class CloudSyncAndAuthTest {
         repoB.mutate { seededTestState() }
         val vmB = AppViewModel(app, repoB)
         assertNull(vmB.login("0500000003", "123456"))
-        val resB = vmB.createAndApproveWaterVoucher(VoucherType.WATER, "B-BEN", "مستفيد الاختبار", PaymentMethod.CASH, "1")
+        val resB = vmB.createAndApproveWaterVoucher(VoucherType.WATER, "B-BEN", "مستفيد الاختبار", PaymentMethod.DEFERRED, "1")
         assertTrue(resB.isSuccess)
         val vB = resB.getOrThrow()
         assertNull(vmB.recordPayment(vB.id, "B-BEN", null, null, null, "300", "دفعة جهاز B"))
