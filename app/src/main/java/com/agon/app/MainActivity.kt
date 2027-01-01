@@ -255,7 +255,8 @@ fun RootApp(vm: AppViewModel) {
                                         }
                                     }
                                 },
-                                enabled = !refreshingCloud
+                                enabled = !refreshingCloud,
+                                modifier = Modifier.testTag("btn_refresh_cloud_data_role")
                             ) {
                                 if (refreshingCloud) {
                                     CircularProgressIndicator(
