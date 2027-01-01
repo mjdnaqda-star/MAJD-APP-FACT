@@ -98,6 +98,7 @@ class AppViewModel @JvmOverloads constructor(
     fun cloudRemoveMember(email: String, onDone: (String?) -> Unit) = cloudAction(onDone) { removeMember(email) }
     fun cloudVerifyConnectivity(onDone: (String?) -> Unit) = cloudAction(onDone) { verifyServerConnectivity() }
     fun cloudRetryPendingSync(onDone: (String?) -> Unit) = cloudAction(onDone) { retryPendingSync() }
+    fun cloudRefreshData(onDone: (String?) -> Unit) = cloudAction(onDone) { refreshCloudData() }
 
     fun cloudEnsureDeveloperHosting(orgId: String? = null, onDone: (String?) -> Unit) {
         viewModelScope.launch {
